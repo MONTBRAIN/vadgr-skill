@@ -1,0 +1,227 @@
+"""The work-in-progress snapshot: a commit that holds every uncommitted change of
+one worktree, taken without touching it, and pushed to the snapshot store once
+its record is on the ledger remote."""
+
+from __future__ import annotations
+
+import os
+import re
+import tempfile
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+
+from ledger import gitcmd
+from ledger.records import Record
+from ledger.store import Ledger, PushOutcome
+from supervisor.state import State
+
+STATE_FILE = "snapshots"
+_TIMEOUT_S = 600
+# What git allows in one part of a ref name, and nothing more than is needed.
+_PART = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$")
+
+
+class SnapshotError(Exception):
+    """The worktree cannot be read, which is never the same as nothing to keep."""
+
+
+@dataclass(frozen=True)
+class Worktree:
+    path: Path
+    repo: str
+    item: str
+    branch: str
+    epoch: int
+
+    @property
+    def key(self) -> str:
+        return f"{self.repo}/{self.item}/{self.branch}/{self.epoch}"
+
+
+@dataclass(frozen=True)
+class Taken:
+    commit: str
+    parent: str
+    tree: str
+    left_out: list[str] = field(default_factory=list)   # nested repositories
+
+
+@dataclass(frozen=True)
+class Outcome:
+    kind: str          # stored, nothing, epoch, secret, ledger, store or error
+    why: str = ""
+    commit: str = ""
+
+
+def ref(worktree: Worktree, host_id: str, slot: int) -> str:
+    for part in (worktree.repo, worktree.item, worktree.branch, host_id):
+        if not _PART.match(part) or ".." in part or part.endswith((".", ".lock")) or ".lock/" in part:
+            raise ValueError(f"{part!r} makes no ref name")
+    return f"refs/vadgr/wip/{worktree.key}/{host_id}/{slot}"
+
+
+def take(worktree: Worktree, host_id: str) -> Taken | None:
+    """None when there is nothing to keep: no change, and no commit that its
+    remote does not have."""
+    path = Path(worktree.path)
+
+    def git(*args: str, check: bool = True, **env: str) -> str:
+        identity = {"GIT_AUTHOR_NAME": host_id, "GIT_AUTHOR_EMAIL": f"{host_id}@vadgr.invalid",
+                    "GIT_COMMITTER_NAME": host_id, "GIT_COMMITTER_EMAIL": f"{host_id}@vadgr.invalid",
+                    "GIT_OPTIONAL_LOCKS": "0"}
+        # No hook of the repository runs for a snapshot.
+        return gitcmd.run(path, "-c", f"core.hooksPath={os.devnull}", *args, timeout=_TIMEOUT_S, check=check,
+                          env={**identity, **env}).stdout.strip()
+
+    try:
+        if not (path / ".git").exists():
+            raise SnapshotError(f"{path.name} is not a worktree")
+        head = git("rev-parse", "--verify", "HEAD^{commit}")
+        with tempfile.TemporaryDirectory(prefix="vadgr-index-") as folder:
+            index = {"GIT_INDEX_FILE": str(Path(folder) / "index")}
+            git("read-tree", head, **index)
+            for attempt in range(3):
+                try:
+                    git("add", "-A", "--", ".", **index)
+                    break
+                except gitcmd.GitError as exc:
+                    # A file got shorter while git read it: a session writes in the worktree.
+                    if attempt == 2 or "short read" not in str(exc):
+                        raise
+            tree = git("write-tree", **index)
+            links = [line.partition("\t")[2] for line in git("ls-files", "--stage", **index).splitlines()
+                     if line.startswith("160000 ")]
+        committed = {line.partition("\t")[2] for line in git("ls-tree", "-r", head).splitlines()
+                     if line.startswith("160000 ")}
+        if tree == git("rev-parse", f"{head}^{{tree}}") and not git(
+                "rev-list", "--max-count=1", head, "--not", "--remotes"):
+            return None
+        commit = git("commit-tree", tree, "-p", head, "-m", f"snapshot of {worktree.key}")
+        return Taken(commit, head, tree, sorted(set(links) - committed))
+    except (gitcmd.GitError, OSError) as exc:
+        raise SnapshotError(str(exc)) from exc
+
+
+class Snapshots:
+    def __init__(
+        self,
+        home: Path,
+        ledger: Ledger,
+        store_url: str,
+        host_id: str,
+        *,
+        scan: Callable[[Path, str, str], str | None],
+        holds: Callable[[Worktree], bool],
+        interval_s: int,
+        now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+    ):
+        self._state, self._ledger, self._store = State(home), ledger, store_url
+        self._host, self._scan, self._holds = host_id, scan, holds
+        self.interval_s, self._now = interval_s, now
+
+    # -- when ------------------------------------------------------------------
+
+    def _kept(self) -> dict:
+        keys = (self._state.read(STATE_FILE) or {}).get("keys")
+        return keys if isinstance(keys, dict) else {}
+
+    def due(self, worktrees: list[Worktree]) -> list[Worktree]:
+        now, kept, out = self._now().timestamp(), self._kept(), []
+        for w in worktrees:
+            last = kept.get(w.key)
+            # A refused store push counts as an attempt: due again only after the interval.
+            at = (last.get("tried") or last.get("at")) if isinstance(last, dict) else None
+            # A time in the future, as after a clock step, is due at once.
+            if type(at) not in (int, float) or not 0 <= now - at < self.interval_s:
+                out.append(w)
+        return out
+
+    def _next_slot(self, worktree: Worktree) -> int:
+        """The slot that the last stored snapshot did not use."""
+        last = self._kept().get(worktree.key)
+        if isinstance(last, dict) and last.get("slot") in (0, 1):
+            return 1 - last["slot"]
+        # With no such file, the store itself says which one is the newest.
+        refs = stored_refs(self._store, worktree, self._host, Path(worktree.path))
+        records = self._ledger.records(self._host)
+        found = newest(records, refs, worktree, self._host)
+        if found is None:
+            return 0
+        used = [name for name, commit in refs.items() if commit == found[0]]
+        return 1 - int(used[0].rpartition("/")[2])
+
+    # -- what -------------------------------------------------------------------
+
+    def run(self, worktree: Worktree) -> Outcome:
+        try:
+            return self._run(worktree)
+        except (SnapshotError, gitcmd.GitError, OSError, ValueError) as exc:
+            return Outcome("error", str(exc))
+
+    def _run(self, worktree: Worktree) -> Outcome:
+        if not self._holds(worktree):
+            return Outcome("epoch", f"this host does not hold epoch {worktree.epoch}")
+        taken = take(worktree, self._host)
+        if taken is None:
+            return Outcome("nothing")
+        secret = self._scan(Path(worktree.path), taken.parent, taken.commit)
+        if secret is not None:
+            return Outcome("secret", secret)
+        try:
+            slot = self._next_slot(worktree)
+        except gitcmd.GitError as exc:
+            return Outcome("store", str(exc))
+        name = ref(worktree, self._host, slot)
+        # The record first: the store never holds work that no record names.
+        self._ledger.append("snapshot", {"key": worktree.key, "slot": slot, "commit": taken.commit,
+                                         "parent": taken.parent, "left_out": taken.left_out})
+        try:
+            failed = self._store_after_record(worktree, taken.commit, name)
+        except Exception:
+            self._tried(worktree)           # a time-out of either push is an attempt too
+            raise
+        if failed is not None:
+            # The last stored snapshot and its slot stay as they were; only the
+            # time of the attempt is kept, so the next one waits for the interval.
+            self._tried(worktree)
+            return failed
+        self._state.write(STATE_FILE, {"keys": {**self._kept(), worktree.key: {
+            "at": self._now().timestamp(), "slot": slot, "commit": taken.commit}}})
+        return Outcome("stored", commit=taken.commit)
+
+    def _store_after_record(self, worktree: Worktree, commit: str, name: str) -> Outcome | None:
+        """The outcome that ends an attempt whose record is appended, or None when stored."""
+        pushed = self._ledger.push()
+        if pushed is not PushOutcome.PUSHED:
+            return Outcome("ledger", f"the ledger push is {pushed.value}")
+        # Again, because that push can take its whole retry window.
+        if not self._holds(worktree):
+            return Outcome("epoch", f"this host no longer holds epoch {worktree.epoch}")
+        stored = gitcmd.run(Path(worktree.path), "push", "-q", "--no-verify", self._store, f"+{commit}:{name}",
+                            timeout=_TIMEOUT_S, check=False)
+        return None if stored.returncode == 0 else Outcome("store", stored.stderr.strip())
+
+    def _tried(self, worktree: Worktree) -> None:
+        self._state.write(STATE_FILE, {"keys": {**self._kept(), worktree.key: {
+            **(self._kept().get(worktree.key) or {}), "tried": self._now().timestamp()}}})
+
+
+def stored_refs(store_url: str, worktree: Worktree, host_id: str, cwd: Path) -> dict[str, str]:
+    names = [ref(worktree, host_id, slot) for slot in (0, 1)]
+    out = gitcmd.run(cwd, "ls-remote", store_url, *names, timeout=_TIMEOUT_S).stdout
+    return {line.split("\t")[1]: line.split("\t")[0] for line in out.splitlines() if "\t" in line}
+
+
+def newest(records: list[Record], refs: dict[str, str], worktree: Worktree, host_id: str) -> tuple[str, str] | None:
+    """The newest snapshot of this host, worktree and epoch that a ref of the
+    store really holds. Any host can write a ref, so a ref alone proves nothing."""
+    held = {refs.get(ref(worktree, host_id, slot)) for slot in (0, 1)} - {None}
+    for r in reversed(records):
+        if r.kind != "snapshot" or r.opaque or r.host != host_id or r.body.get("key") != worktree.key:
+            continue
+        commit, parent = r.body.get("commit"), r.body.get("parent")
+        if isinstance(commit, str) and isinstance(parent, str) and commit in held:
+            return commit, parent
+    return None

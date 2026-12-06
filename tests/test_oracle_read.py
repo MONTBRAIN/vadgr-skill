@@ -1,0 +1,162 @@
+"""One reading of the oracle, on real clones under the home and a fake GitHub."""
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from tests.support import discard, git
+from tests.test_effects_kinds import FakeApi
+from tests.test_oracle_signals import forget
+
+from ledger.records import Record
+from oracle.read import read
+
+FULL = "MONTBRAIN/vadgr"
+DOCS = "MONTBRAIN/vadgr-docs"
+NOW = "2026-12-20T00:00:00Z"
+NO_RUNS = {"total_count": 0, "workflow_runs": []}
+PRIVATE = "refs/vadgr-work/oracle/vadgr/tags/"
+PLAN = """# Plan
+
+## Phase 4: Fourth
+
+### The iterations in this phase
+
+| # | `vadgr` | `vadgr-computer-use` | `vadgr-mobile` |
+|---|---|---|---|
+| 1 | `0.7.0` | - | - |
+| 2 | `0.8.0` | - | - |
+"""
+PATCHES = "| Patch | Repo | Phase | Found by | What it fixed |\n|---|---|---|---|---|\n"
+
+
+def commit(repo: Path, files: dict, when: str = "2026-12-06T00:00:00Z") -> str:
+    for name, text in files.items():
+        target = repo / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    git(repo, "add", "-A")
+    with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": when, "GIT_AUTHOR_DATE": when}):
+        git(repo, "commit", "-q", "-m", "change")
+    return git(repo, "rev-parse", "HEAD").stdout.strip()
+
+
+class ReadCase(unittest.TestCase):
+    """The documents and one product, each an upstream the home's clone fetches from; the product's
+    clone is of a fork, with the upstream as a second remote."""
+
+    def setUp(self):
+        forget()
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(discard, self.tmp)
+        self.home = self.tmp / "home"
+        docs = self.tmp / "docs"
+        git(self.tmp, "init", "-q", "-b", "master", str(docs))
+        commit(docs, {"PLANS.md": PLAN, "general/PATCHES.md": PATCHES})
+        git(self.tmp, "clone", "-q", str(docs), str(self.home / "repos" / "vadgr-docs"))
+        self.up = self.tmp / "vadgr"
+        git(self.tmp, "init", "-q", "-b", "master", str(self.up))
+        self.first = commit(self.up, {"src/a.rs": "0"})
+        self.tagged = commit(self.up, {"src/a.rs": "1"})
+        git(self.up, "tag", "v0.9.0")
+        fork = self.tmp / "fork"
+        git(self.tmp, "clone", "-q", str(self.up), str(fork))
+        git(fork, "tag", "v9.9.9")
+        self.clone = self.home / "repos" / "vadgr"
+        git(self.tmp, "clone", "-q", str(fork), str(self.clone))
+        git(self.clone, "remote", "add", "upstream", str(self.up))
+        git(self.clone, "tag", "v8.8.8")
+        self.api = FakeApi()
+        self.api.answers[f"repos/{FULL}"] = {"default_branch": "master"}
+        self.api.answers[f"repos/{FULL}/pulls?state=closed&base=master&sort=updated&direction=desc&per_page=100&page=1"] = []
+        self.untimed("v0.9.0", self.tagged)
+        self.api.answers[f"repos/{FULL}/commits/{self.first}/pulls"] = []
+
+    def untimed(self, tag: str, sha: str) -> None:
+        """A tag with no release and no push run, whose commit a merged pull request brought."""
+        self.api.answers[f"repos/{FULL}/actions/runs?branch={tag}&per_page=100&page=1"] = NO_RUNS
+        self.api.answers[f"repos/{FULL}/commits/{sha}/pulls"] = [{"merged_at": "2026-12-06T00:00:00Z", "base": {"ref": "master"}}]
+
+    def read(self, records=None, first_seen=None):
+        return read(self.home, {"docs": DOCS, "products": [FULL]}, self.api, records, NOW, first_seen)
+
+    def private(self) -> set[str]:
+        out = git(self.clone, "for-each-ref", "--format=%(refname)", PRIVATE).stdout.split()
+        return {ref[len(PRIVATE):] for ref in out}
+
+
+class UntimedTests(ReadCase):
+    def test_an_untimed_tag_counts_now_and_at_its_first_seen_time_when_given(self):
+        reading = self.read()
+        self.assertEqual((reading.untimed, reading.now), ((("vadgr", "v0.9.0"),), NOW))
+        self.assertEqual([(d.key, d.at) for d in reading.defects], [("patch:v0.9.0", NOW)])
+        seen = self.read(first_seen={("vadgr", "v0.9.0"): "2026-12-07T00:00:00Z", ("vadgr", "v0.1.0"): "2026-12-06T00:00:00Z"})
+        self.assertEqual([(d.key, d.at) for d in seen.defects], [("patch:v0.9.0", "2026-12-07T00:00:00Z")])
+
+    def test_a_first_seen_time_is_never_earlier_than_the_tags_commit(self):
+        seen = self.read(first_seen={("vadgr", "v0.9.0"): "2026-12-05T01:00:00Z"})
+        self.assertEqual([(d.key, d.at) for d in seen.defects], [("patch:v0.9.0", "2026-12-06T00:00:00Z")])
+
+
+class TagTests(ReadCase):
+    def test_only_the_upstreams_tags_are_read_into_the_private_refs(self):
+        reading = self.read()
+        self.assertEqual(self.private(), {"v0.9.0"})
+        self.assertEqual([d.key for d in reading.defects], ["patch:v0.9.0"])
+        self.assertFalse(any("v9.9.9" in p or "v8.8.8" in p for p in self.api.asked))
+
+    def test_a_tag_deleted_upstream_is_pruned(self):
+        later = commit(self.up, {"src/a.rs": "2"})
+        git(self.up, "tag", "v0.9.1")
+        self.untimed("v0.9.1", later)
+        self.assertEqual({d.key for d in self.read().defects}, {"patch:v0.9.0", "patch:v0.9.1"})
+        git(self.up, "tag", "-d", "v0.9.1")
+        reading = self.read()
+        self.assertEqual(self.private(), {"v0.9.0"})
+        self.assertEqual([d.key for d in reading.defects], ["patch:v0.9.0"])
+
+
+RUNS = f"repos/{FULL}/actions/workflows/candidate.yml/runs?created=%3E%3D2026-12-05&per_page=100&page=1"
+
+
+class CandidateTests(ReadCase):
+    def test_the_candidate_runs_are_read_only_when_the_tip_has_the_workflow(self):
+        self.read()
+        self.assertNotIn(RUNS, self.api.asked)
+        tip = commit(self.up, {".github/workflows/candidate.yml": "on: push\n"})
+        self.api.answers[f"repos/{FULL}/commits/{tip}/pulls"] = []
+        self.api.answers[RUNS] = {"total_count": 1, "workflow_runs": [
+            {"id": 7, "run_number": 1, "run_attempt": 1, "head_sha": tip, "status": "completed", "conclusion": "failure",
+             "created_at": "2026-12-08T00:00:00Z", "path": ".github/workflows/candidate.yml"}]}
+        reading = self.read()
+        self.assertIn(RUNS, self.api.asked)
+        self.assertIn("failed-gate:7", [s for d in reading.defects for s in d.sources])
+
+
+class RegressionTests(ReadCase):
+    def records(self):
+        def item(name, minor):
+            return {"item": name, "epoch": 1, "state": "released", "head": name * 40, "from": "", "why": "", "phase": 4,
+                    "iteration": 1, "repo": FULL, "minor": minor}
+
+        def cell(name, result):
+            return {"item": name, "platform": "linux", "head": name * 40, "qualified": "q" + name,
+                    "cells": {"A1": {"result": result}}, "definitions": {"A1": "d1"}}
+
+        rows = [("item", item("a", "0.7.0")), ("cell", cell("a", "pass")), ("item", item("b", "0.8.0")), ("cell", cell("b", "fail"))]
+        return [Record(f"h1-{n}", "h1", kind, "2026-12-05T00:00:00Z", body) for n, (kind, body) in enumerate(rows)]
+
+    def test_records_none_reads_no_regression(self):
+        for minor, at in (("0.7.0", "2026-12-08T00:00:00Z"), ("0.8.0", "2026-12-12T00:00:00Z")):
+            self.api.answers[f"repos/{FULL}/releases/tags/v{minor}"] = {"published_at": at}
+        self.assertIn("regression:b:linux:A1", [d.key for d in self.read(self.records()).defects])
+        asked = len(self.api.asked)
+        reading = self.read(None)
+        self.assertNotIn("regression", [k for d in reading.defects for k in d.kinds])
+        self.assertFalse(any("releases/tags/v0.8.0" in p for p in self.api.asked[asked:]))
+
+
+if __name__ == "__main__":
+    unittest.main()

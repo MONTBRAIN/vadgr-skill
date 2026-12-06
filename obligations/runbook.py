@@ -1,0 +1,138 @@
+"""The runbook of a minor: its parts, its cells, and what its own matrix excludes for a
+platform. What cannot be read is an error and never an empty list."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass
+
+PLATFORMS = ("windows", "linux", "macos", "wsl")
+_PART = re.compile(r"^## Part ([A-Z][A-Z0-9]*)\b.*$", re.MULTILINE)
+_ID = re.compile(r"\A[A-Z][A-Z0-9]*(-[A-Z0-9]+)*[a-z]?\Z")
+_MATRIX = re.compile(r"^## Per-OS results\b.*$", re.MULTILINE)
+_NOT_NEEDED = re.compile(r"\Anot-needed\b[:.,\s]*", re.IGNORECASE)
+
+
+class Unreadable(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class Cell:
+    id: str
+    part: str
+    definition: str
+
+
+@dataclass(frozen=True)
+class Runbook:
+    cells: list[Cell]
+    excluded: dict[tuple[str, str], str]
+
+    def parts(self) -> dict[str, list[str]]:
+        found: dict[str, list[str]] = {}
+        for cell in self.cells:
+            found.setdefault(cell.part, []).append(cell.id)
+        return found
+
+    def owed(self, platform: str) -> list[str]:
+        if platform not in PLATFORMS:
+            raise KeyError(platform)
+        return [part for part in self.parts() if (part, platform) not in self.excluded]
+
+
+def _row(line: str) -> list[str]:
+    parts = re.split(r"(?<!\\)\|", line.strip().removeprefix("|"))
+    if parts and not parts[-1].strip():
+        parts.pop()
+    return [" ".join(part.replace("**", "").split()) for part in parts]
+
+
+def _tables(text: str) -> list[tuple[list[str], list[list[str]]]]:
+    """Each table, as its header and its rows."""
+    found, block = [], []
+    for line in [*text.splitlines(), ""]:
+        if line.lstrip().startswith("|"):
+            block.append(line)
+            continue
+        if len(block) > 1 and re.fullmatch(r"[|:\-\s]+", block[1]):
+            found.append((_row(block[0]), [_row(row) for row in block[2:]]))
+        block = []
+    return found
+
+
+def _section(text: str, start: int) -> str:
+    end = text.find("\n## ", start)
+    return text[start:] if end < 0 else text[start:end]
+
+
+def _cells(part: str, text: str) -> list[Cell]:
+    found = []
+    for header, rows in _tables(text):
+        if header[0].lower() not in ("#", "cell"):
+            continue
+        status = [n for n, name in enumerate(header) if name.lower() in ("status", "result")]
+        for row in rows:
+            if len(row) != len(header):
+                raise Unreadable(f"Part {part}: a row of {len(row)} columns under {len(header)}: {row[0]}")
+            if not _ID.match(row[0]):
+                raise Unreadable(f"Part {part}: {row[0]!r} is not the id of a cell")
+            kept = [[header[n], value] for n, value in enumerate(row) if n not in status]
+            found.append(Cell(row[0], part, hashlib.sha256(json.dumps(kept).encode()).hexdigest()))
+    if not found:
+        raise Unreadable(f"Part {part} has no cell")
+    return found
+
+
+def _platform(title: str) -> str | None:
+    words = title.lower()
+    return next((p for p in ("wsl", "macos", "linux", "windows") if p in words), None)
+
+
+def _excluded(text: str, parts: set[str]) -> dict[tuple[str, str], str]:
+    found = _MATRIX.search(text)
+    tables = [t for t in _tables(_section(text, found.end())) if t[0][0].lower() == "part"] if found else []
+    if not tables:
+        raise Unreadable("there is no table of results per platform")
+    header, rows = tables[0]
+    columns = {n: p for n, p in ((n, _platform(title)) for n, title in enumerate(header)) if n and p}
+    if len(set(columns.values())) != len(columns):
+        raise Unreadable("a platform has two columns")
+    excluded: dict[tuple[str, str], str] = {}
+    seen: set[str] = set()
+    for row in rows:
+        name = row[0].removeprefix("Part ").partition(":")[0].strip()
+        if name not in parts:
+            continue                      # such as the overall row, which says nothing of a cell
+        for n, platform in columns.items():
+            value = row[n] if n < len(row) else ""
+            said = _NOT_NEEDED.match(value)
+            if said is None:
+                continue
+            if not value[said.end():].strip():
+                raise Unreadable(f"{row[0]}: a Not-Needed of {platform} gives no reason")
+            excluded[(name, platform)] = value[said.end():].strip()
+        if name in seen:
+            raise Unreadable(f"Part {name} has two rows")
+        seen.add(name)
+    return excluded
+
+
+def parse(text: str) -> Runbook:
+    cells: list[Cell] = []
+    parts: list[str] = []
+    for found in _PART.finditer(text):
+        part = found.group(1)
+        if part in parts:
+            raise Unreadable(f"Part {part} is there twice")
+        parts.append(part)
+        cells += _cells(part, _section(text, found.end()))
+    if not cells:
+        raise Unreadable("there is no part")
+    ids = [c.id for c in cells]
+    twice = sorted({i for i in ids if ids.count(i) > 1})
+    if twice:
+        raise Unreadable(f"{', '.join(twice)} is there twice")
+    return Runbook(cells, _excluded(text, set(parts)))

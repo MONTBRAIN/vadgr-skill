@@ -1,0 +1,297 @@
+import copy
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from tests.support import SKILL_ROOT
+
+from ledger.control import DEFAULT_CONSTANTS, ControlCopy, validate_constants, validate_hosts, write_durably
+
+
+def host_map() -> dict:
+    return {
+        "schema": 1,
+        "machine_account": "vadgr-machine",
+        "phone_bridge_machine": "macbook-air",
+        "machines": [
+            {"machine_id": "windows-pc"},
+            {"machine_id": "macbook-air"},
+        ],
+        "hosts": [
+            {"host_id": "vadgr-win-01", "hostname": "VADGR-WINDOWS", "machine_id": "windows-pc", "platform": "windows",
+             "profile": "native", "architecture": "x86_64", "role": "primary", "port_range": [20000, 20099]},
+            {"host_id": "vadgr-wsl-01", "hostname": "vadgr-windows", "machine_id": "windows-pc", "platform": "wsl",
+             "profile": "cli", "architecture": "x86_64", "role": "primary", "port_range": [20100, 20199]},
+            {"host_id": "vadgr-linux-01", "hostname": "vadgr-linux-guest", "machine_id": "windows-pc", "platform": "linux",
+             "profile": "native", "architecture": "x86_64", "role": "primary", "port_range": [20200, 20299]},
+            {"host_id": "vadgr-macos-01", "hostname": "vadgr-macbook", "machine_id": "macbook-air", "platform": "macos",
+             "profile": "native", "architecture": "arm64", "role": "primary", "port_range": [20000, 20099]},
+        ],
+    }
+
+
+class ConstantsValidationTests(unittest.TestCase):
+    def test_the_design_defaults_are_valid(self):
+        self.assertEqual(validate_constants(copy.deepcopy(DEFAULT_CONSTANTS)), [])
+
+    def test_the_design_defaults_carry_the_design_values(self):
+        c = DEFAULT_CONSTANTS
+        self.assertEqual(
+            (c["lease_duration_s"], c["holder_safety_window_s"], c["observer_takeover_window_s"],
+             c["lease_renewal_interval_s"], c["ledger_push_retry_s"], c["supervisor_call_timeout_s"],
+             c["failed_start_limit"], c["absence_window_s"]),
+            (900, 480, 900, 120, 120, 120, 3, 21 * 86400),
+        )
+
+    def _problems(self, **changes) -> list:
+        c = copy.deepcopy(DEFAULT_CONSTANTS)
+        c.update(changes)
+        return validate_constants(c)
+
+    def test_safety_window_must_be_shorter_than_takeover_window(self):
+        problems = self._problems(holder_safety_window_s=900)
+        self.assertTrue(any("holder_safety_window_s" in p and "observer_takeover_window_s" in p for p in problems))
+
+    def test_takeover_window_must_equal_lease_duration(self):
+        problems = self._problems(observer_takeover_window_s=1000)
+        self.assertTrue(any("lease_duration_s" in p for p in problems))
+
+    def test_two_renewals_must_fit_in_the_safety_window(self):
+        self.assertTrue(self._problems(lease_renewal_interval_s=240))
+        self.assertEqual(self._problems(lease_renewal_interval_s=239), [])
+
+    def test_heartbeat_must_be_shorter_than_stale_limit(self):
+        self.assertTrue(self._problems(heartbeat_period_s=1200))
+
+    def test_first_backoff_not_longer_than_last(self):
+        self.assertTrue(self._problems(backoff_initial_s=7200))
+
+    def test_missing_and_unknown_keys_are_problems(self):
+        c = copy.deepcopy(DEFAULT_CONSTANTS)
+        del c["stale_limit_s"]
+        c["stale_limt_s"] = 1200
+        problems = validate_constants(c)
+        self.assertTrue(any("stale_limit_s" in p and "missing" in p for p in problems))
+        self.assertTrue(any("stale_limt_s" in p and "unknown" in p for p in problems))
+
+    def test_values_must_be_positive_integers(self):
+        for bad in (0, -5, 1.5, True, "60", None):
+            with self.subTest(bad=bad):
+                self.assertTrue(self._problems(stuck_grace_s=bad))
+
+    def test_not_an_object_is_a_problem(self):
+        self.assertTrue(validate_constants([1, 2]))
+
+
+class HostMapValidationTests(unittest.TestCase):
+    def test_the_first_version_map_is_valid(self):
+        self.assertEqual(validate_hosts(host_map()), [])
+
+    def _with(self, change) -> list:
+        m = host_map()
+        change(m)
+        return validate_hosts(m)
+
+    def test_duplicate_host_id(self):
+        self.assertTrue(self._with(lambda m: m["hosts"][1].update(host_id="vadgr-win-01")))
+
+    def test_duplicate_machine_id(self):
+        self.assertTrue(self._with(lambda m: m["machines"][1].update(machine_id="windows-pc")))
+
+    def test_host_on_an_unlisted_machine(self):
+        self.assertTrue(self._with(lambda m: m["hosts"][3].update(machine_id="mini-pc")))
+
+    def test_unknown_platform(self):
+        self.assertTrue(self._with(lambda m: m["hosts"][0].update(platform="freebsd")))
+
+    def test_wsl_must_be_command_line_only(self):
+        self.assertTrue(self._with(lambda m: m["hosts"][1].update(profile="native")))
+
+    def test_other_platforms_must_be_native(self):
+        self.assertTrue(self._with(lambda m: m["hosts"][2].update(profile="cli")))
+
+    def test_two_primaries_on_one_platform(self):
+        def add(m):
+            m["machines"].append({"machine_id": "mini-pc"})
+            m["hosts"].append({"host_id": "vadgr-linux-02", "hostname": "vadgr-mini", "machine_id": "mini-pc", "platform": "linux",
+                               "profile": "native", "architecture": "x86_64", "role": "primary",
+                               "port_range": [20000, 20099]})
+        self.assertTrue(self._with(add))
+
+    def test_a_backup_beside_a_primary_is_valid(self):
+        def add(m):
+            m["machines"].append({"machine_id": "mini-pc"})
+            m["hosts"].append({"host_id": "vadgr-linux-02", "hostname": "vadgr-mini", "machine_id": "mini-pc", "platform": "linux",
+                               "profile": "native", "architecture": "x86_64", "role": "backup",
+                               "port_range": [20000, 20099]})
+        self.assertEqual(self._with(add), [])
+
+    def test_a_platform_with_no_primary(self):
+        self.assertTrue(self._with(lambda m: m["hosts"][3].update(role="backup")))
+
+    def test_overlapping_ports_on_one_machine(self):
+        self.assertTrue(self._with(lambda m: m["hosts"][1].update(port_range=[20050, 20150])))
+
+    def test_port_range_out_of_bounds_or_reversed(self):
+        for bad in ([80, 200], [20000, 70000], [20099, 20000], [20000], "20000-20099"):
+            with self.subTest(bad=bad):
+                self.assertTrue(self._with(lambda m, b=bad: m["hosts"][0].update(port_range=b)))
+
+    def test_phone_bridge_on_an_unlisted_machine(self):
+        self.assertTrue(self._with(lambda m: m.update(phone_bridge_machine="phone-shelf")))
+
+    def test_every_host_row_needs_its_own_host_name(self):
+        for bad in (None, "", " ", 4):
+            self.assertTrue(self._with(lambda m, b=bad: m["hosts"][2].update(hostname=b)), bad)
+        self.assertTrue(self._with(lambda m: m["hosts"][2].pop("hostname")))
+
+    def test_a_host_name_and_platform_name_one_host(self):
+        # Setup finds its row by these two, ignoring case, so they must decide.
+        def same(m):
+            m["hosts"].append(dict(m["hosts"][2], host_id="vadgr-linux-02", role="backup",
+                                   hostname="VADGR-Linux-Guest", port_range=[20300, 20399]))
+        self.assertTrue(self._with(same))
+
+    def test_a_wsl_host_shares_its_windows_name(self):
+        m = host_map()
+        self.assertEqual(m["hosts"][0]["hostname"].lower(), m["hosts"][1]["hostname"].lower())
+        self.assertEqual(validate_hosts(m), [])
+
+    def test_a_wrong_type_anywhere_is_a_problem_never_an_error(self):
+        wrong = ([], {}, None, 1.5, True, [[]], "")
+        for key in host_map():
+            for value in wrong:
+                self.assertTrue(self._with(lambda m, k=key, v=value: m.update({k: v})), (key, value))
+        for key in host_map()["hosts"][0]:
+            for value in wrong:
+                self.assertTrue(self._with(lambda m, k=key, v=value: m["hosts"][0].update({k: v})), (key, value))
+        for value in wrong:
+            self.assertTrue(self._with(lambda m, v=value: m["machines"][0].update(machine_id=v)), value)
+            self.assertTrue(self._with(lambda m, v=value: m["hosts"].append(v)), value)
+            self.assertTrue(self._with(lambda m, v=value: m["machines"].append(v)), value)
+
+    def test_missing_host_field(self):
+        self.assertTrue(self._with(lambda m: m["hosts"][0].pop("architecture")))
+
+
+class ConstantsTypeTests(unittest.TestCase):
+    def test_a_wrong_type_anywhere_is_a_problem_never_an_error(self):
+        for key in DEFAULT_CONSTANTS:
+            for value in ([], {}, None, 1.5, True, "900", 0, -1):
+                self.assertTrue(validate_constants(dict(DEFAULT_CONSTANTS, **{key: value})), (key, value))
+
+
+class ControlCopyTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = Path(tempfile.mkdtemp(prefix="vadgr-control-"))
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_valid_file_is_used_and_kept(self):
+        text = json.dumps(DEFAULT_CONSTANTS)
+        loaded = ControlCopy(self.dir).load("constants.json", text)
+        self.assertEqual(loaded.value, DEFAULT_CONSTANTS)
+        self.assertEqual(loaded.problems, [])
+        self.assertFalse(loaded.from_copy)
+        self.assertEqual(json.loads((self.dir / "constants.json").read_text(encoding="utf-8")), DEFAULT_CONSTANTS)
+
+    def test_a_file_too_deep_to_read_keeps_last_valid(self):
+        store = ControlCopy(self.dir)
+        store.load("constants.json", json.dumps(DEFAULT_CONSTANTS))
+        loaded = store.load("constants.json", "[" * 200000)
+        self.assertTrue(loaded.from_copy)
+        self.assertEqual(loaded.value, DEFAULT_CONSTANTS)
+
+    def test_bad_control_file_keeps_last_valid(self):
+        store = ControlCopy(self.dir)
+        store.load("constants.json", json.dumps(DEFAULT_CONSTANTS))
+        bad = dict(DEFAULT_CONSTANTS, holder_safety_window_s=1000)
+        loaded = store.load("constants.json", json.dumps(bad))
+        self.assertEqual(loaded.value, DEFAULT_CONSTANTS)
+        self.assertTrue(loaded.problems)
+        self.assertTrue(loaded.from_copy)
+        self.assertEqual(json.loads((self.dir / "constants.json").read_text(encoding="utf-8")), DEFAULT_CONSTANTS)
+
+    def test_unparsable_and_missing_files_keep_last_valid(self):
+        store = ControlCopy(self.dir)
+        store.load("hosts.json", json.dumps(host_map()))
+        for text in ("{oops", None):
+            with self.subTest(text=text):
+                loaded = store.load("hosts.json", text)
+                self.assertEqual(loaded.value, host_map())
+                self.assertTrue(loaded.problems)
+                self.assertTrue(loaded.from_copy)
+
+    def test_no_valid_copy_at_all_fails_closed(self):
+        loaded = ControlCopy(self.dir).load("constants.json", "{oops")
+        self.assertIsNone(loaded.value)
+        self.assertTrue(loaded.problems)
+        self.assertFalse(loaded.from_copy)
+
+    def test_unknown_control_file_name_is_refused(self):
+        with self.assertRaises(ValueError):
+            ControlCopy(self.dir).load("no-such-file", "{}")
+
+
+class DurableWriteTests(unittest.TestCase):
+    """Two processes may keep the same file at the same time."""
+
+    WRITER = "\n".join((
+        "import sys; sys.path.insert(0, sys.argv[1])",
+        "from pathlib import Path; from ledger.control import write_durably",
+        "for n in range(40): write_durably(Path(sys.argv[2]), sys.argv[3] * 20000 + chr(10))"))
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="vadgr-durable-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_writers_at_the_same_time_never_mix_and_never_fail(self):
+        target = self.tmp / "file"
+        running = [subprocess.Popen([sys.executable, "-B", "-c", self.WRITER, str(SKILL_ROOT), str(target), mark],
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for mark in "abcd"]
+        seen = set()
+        while any(p.poll() is None for p in running):
+            try:
+                seen.add(target.read_text(encoding="utf-8"))
+            except OSError:
+                pass
+        for p in running:
+            out, _ = p.communicate()
+            self.assertEqual((p.returncode, out), (0, ""))
+        seen.add(target.read_text(encoding="utf-8"))
+        self.assertLessEqual(seen, {mark * 20000 + "\n" for mark in "abcd"})
+        self.assertEqual([f.name for f in self.tmp.iterdir()], ["file"])
+
+    def test_a_write_that_fails_leaves_the_old_file_and_nothing_else(self):
+        target = self.tmp / "file"
+        write_durably(target, "old")
+        with mock.patch("ledger.control.os.replace", side_effect=OSError("no")), self.assertRaises(OSError):
+            write_durably(target, "new")
+        self.assertEqual((target.read_text(), [f.name for f in self.tmp.iterdir()]), ("old", ["file"]))
+
+    def test_a_rename_that_a_reader_stops_is_tried_again_and_not_for_ever(self):
+        target, real, calls = self.tmp / "file", os.replace, []
+
+        def busy(source, to):
+            calls.append(1)
+            if len(calls) < 3:
+                raise PermissionError("in use")
+            return real(source, to)
+
+        with mock.patch("ledger.control.os.replace", busy):
+            write_durably(target, "x")
+        self.assertEqual((target.read_text(), len(calls)), ("x", 3))
+        with mock.patch("ledger.control.os.replace", side_effect=PermissionError("in use")),                 self.assertRaises(PermissionError):
+            write_durably(target, "y", patience_s=0.2)
+        self.assertEqual(target.read_text(), "x")
+
+
+if __name__ == "__main__":
+    unittest.main()

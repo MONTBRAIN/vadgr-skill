@@ -1,0 +1,38 @@
+name: ci
+
+# The skill's suites on Linux, Windows and macOS. Standard runners cost nothing on a
+# public repository; each job's timeout and the cancel below keep a stuck or replaced
+# run short.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  suite:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            minutes: 30
+          - os: macos-latest
+            minutes: 60
+          - os: windows-latest
+            minutes: 180
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.minutes }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: The suite
+        run: python -m unittest discover -s tests -t .

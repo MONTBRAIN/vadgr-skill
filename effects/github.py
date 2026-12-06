@@ -1,0 +1,220 @@
+"""The effects on GitHub that the loop reaches: how each one is
+looked up, and how it is made. No answer is never an absence."""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Callable
+
+from effects.kind import Found, Kind, key
+from ledger.records import is_host_id
+
+_REPO = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*$")
+_NUMBER = re.compile(r"^[1-9][0-9]*$")
+_BRANCH = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]*$")
+_COMMIT = re.compile(r"\A[0-9a-f]{40}\Z")
+_LOGIN = re.compile(r"\A[A-Za-z0-9](?:[A-Za-z0-9_-]{0,38})\Z")      # managed users carry an underscore
+_LABEL = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.:-]{0,49}\Z")
+_PAGE, _PAGES = 100, 20
+# Never the target of a host, at any level.
+_FORBIDDEN = {"master", "main", "control", "ledger"}
+
+UNKNOWN = "unknown"
+
+
+class Unreadable(Exception):
+    pass
+
+
+def _checked(fields: dict) -> None:
+    if not _REPO.match(fields["repo"]):
+        raise ValueError(f"{fields['repo']!r} is not a repository")
+    if "number" in fields and not _NUMBER.match(fields["number"]):
+        raise ValueError(f"{fields['number']!r} is not a number")
+    # Each of these reaches a ref, an option position or a query string.
+    for name in ("commit", "head"):
+        if name in fields and not _COMMIT.match(fields[name]):
+            raise ValueError(f"{fields[name]!r} is not a full commit id")
+    if "owner" in fields and not _LOGIN.match(fields["owner"]):
+        raise ValueError(f"{fields['owner']!r} is not an account name")
+    if "base" in fields and (not _BRANCH.match(fields["base"]) or ".." in fields["base"]):
+        raise ValueError(f"{fields['base']!r} is not a branch")
+    if "label" in fields and not _LABEL.match(fields["label"]):
+        raise ValueError(f"{fields['label']!r} is not a label")
+    if "host" in fields and not is_host_id(fields["host"]):
+        raise ValueError(f"{fields['host']!r} is not a host id")
+    branch = fields.get("branch")
+    if branch is not None and (not _BRANCH.match(branch) or ".." in branch or branch in _FORBIDDEN
+                               or branch.startswith("owner/")):
+        raise ValueError(f"a host never writes the branch {branch!r}")
+
+
+def _object(tools, path: str, missing: bool = False) -> dict | None:
+    """None for a 404 that the caller takes for an absence."""
+    answer = tools.api.get(path)
+    if missing and answer.status == 404:
+        return None
+    if answer.status != 200 or not isinstance(answer.body, dict):
+        raise Unreadable(f"{path}: {answer.status}")
+    return answer.body
+
+
+def _text(obj: Any, *names: str) -> str:
+    for name in names:
+        obj = obj.get(name) if isinstance(obj, dict) else None
+    if not isinstance(obj, str):
+        raise Unreadable(f"{'.'.join(names)} is missing")
+    return obj
+
+
+def _rows(tools, path: str):
+    """Every row of a list, page after page."""
+    for page in range(1, _PAGES + 1):
+        answer = tools.api.get(f"{path}{'&' if '?' in path else '?'}per_page={_PAGE}&page={page}")
+        if answer.status != 200 or not isinstance(answer.body, list) or not all(isinstance(r, dict) for r in answer.body):
+            raise Unreadable(f"{path}: {answer.status}")
+        yield from answer.body
+        if len(answer.body) < _PAGE:
+            return
+    raise Unreadable(f"{path}: more than {_PAGES} pages")
+
+
+def _done(detail: str = "") -> Found:
+    return Found("done", detail)
+
+
+_ABSENT = Found("absent", "")
+
+
+def _same(a: str, b: str) -> bool:
+    return a.replace("\r\n", "\n") == b.replace("\r\n", "\n")
+
+
+def _marked(name: str, fields: dict) -> str:
+    return f"{fields['body']}\n\n<!-- vadgr {key(name, fields)} -->"
+
+
+def _api(method: str, path: str, *values: str) -> list[str]:
+    # -f and never -F, which would read a value that starts with @ as a file.
+    return ["gh", "api", "-X", method, path, *(part for v in values for part in ("-f", v))]
+
+
+def branch_repo(tools, repo: str) -> str:
+    """The repository that holds its branches: the machine account's fork, or itself."""
+    found = re.search(r"[/:]([^/:]+/[^/:]+?)(\.git)?$", tools.push_url(repo).replace("\\", "/"))
+    if found is None or not _REPO.match(found.group(1)):
+        raise ValueError(f"the place of the branches of {repo} is no repository")
+    return found.group(1)
+
+
+# -- the lookups -------------------------------------------------------------------
+
+def _push_look(tools, f: dict) -> Found:
+    repo = branch_repo(tools, f["repo"])
+    ref = _object(tools, f"repos/{repo}/git/ref/heads/{f['branch']}", missing=True)
+    if ref is None:
+        return _ABSENT
+    if _text(ref, "object", "sha") == f["commit"]:
+        return _done(f["commit"])
+    # The branch went on from this commit, or never had it.
+    compared = _object(tools, f"repos/{repo}/compare/{f['commit']}...{f['branch']}", missing=True)
+    if compared is None:
+        return _ABSENT
+    return _done("the branch contains it") if _text(compared, "status") in ("ahead", "identical") else _ABSENT
+
+
+def _delete_look(tools, f: dict) -> Found:
+    ref = _object(tools, f"repos/{branch_repo(tools, f['repo'])}/git/ref/heads/{f['branch']}", missing=True)
+    if ref is None:
+        return _done("there is no such branch")
+    _text(ref, "object", "sha")
+    return _ABSENT
+
+
+def _open_look(tools, f: dict) -> Found:
+    for r in _rows(tools, f"repos/{f['repo']}/pulls?head={f['owner']}:{f['branch']}&state=all"):
+        if (_text(r, "base", "ref") == f["base"] and _text(r, "head", "ref") == f["branch"]
+                and _text(r, "head", "user", "login").lower() == f["owner"].lower()):
+            return _done(f"#{r.get('number')}")
+    return _ABSENT
+
+
+def _edit_look(tools, f: dict) -> Found:
+    pull = _object(tools, f"repos/{f['repo']}/pulls/{f['number']}")
+    body = pull.get("body") or ""
+    if not isinstance(body, str):
+        raise Unreadable("the body is missing")
+    return _done() if _text(pull, "title") == f["title"] and _same(body, f["body"]) else _ABSENT
+
+
+def _closed_look(what: str) -> Callable[[Any, dict], Found]:
+    def look(tools, f: dict) -> Found:
+        return _done() if _text(_object(tools, f"repos/{f['repo']}/{what}/{f['number']}"), "state") == "closed" else _ABSENT
+    return look
+
+
+def _signature(f: dict) -> str:
+    return f"reviewing host: {f['host']}"
+
+
+def _review_look(tools, f: dict) -> Found:
+    for r in _rows(tools, f"repos/{f['repo']}/pulls/{f['number']}/reviews"):
+        state, commit, body = _text(r, "state"), _text(r, "commit_id"), _text(r, "body")
+        if state == "COMMENTED" and commit == f["head"] and body.rstrip().splitlines()[-1:] == [_signature(f)]:
+            return _done()
+    return _ABSENT
+
+
+def _marker_look(name: str, path: Callable[[dict], str]) -> Callable[[Any, dict], Found]:
+    def look(tools, f: dict) -> Found:
+        wanted = _marked(name, f)
+        for r in _rows(tools, path(f)):
+            if "body" not in r:
+                raise Unreadable("a body is missing")
+            if isinstance(r["body"], str) and _same(r["body"].rstrip(), wanted):
+                return _done(f"#{r['number']}" if "number" in r else "")
+        return _ABSENT
+    return look
+
+
+def _kind(name: str, fields: tuple[str, ...], look, command) -> Kind:
+    def safe_look(tools, f: dict) -> Found:
+        try:
+            _checked(f)
+            return look(tools, f)
+        except (Unreadable, ValueError) as exc:
+            return Found(UNKNOWN, str(exc))
+
+    def safe_command(tools, f: dict) -> list[str]:
+        _checked(f)
+        return command(tools, f)
+
+    return Kind(name, fields, False, safe_look, safe_command)
+
+
+GITHUB: dict[str, Kind] = {k.name: k for k in (
+    _kind("push-branch", ("repo", "branch", "commit"), _push_look,
+          lambda t, f: ["git", "-C", t.worktree(f["repo"]), "push", t.push_url(f["repo"]),
+                        f"{f['commit']}:refs/heads/{f['branch']}"]),
+    _kind("delete-branch", ("repo", "branch"), _delete_look,
+          lambda t, f: _api("DELETE", f"repos/{branch_repo(t, f['repo'])}/git/refs/heads/{f['branch']}")),
+    _kind("open-pull-request", ("repo", "owner", "branch", "base", "title", "body"), _open_look,
+          lambda t, f: _api("POST", f"repos/{f['repo']}/pulls", f"head={f['owner']}:{f['branch']}", f"base={f['base']}",
+                            f"title={f['title']}", f"body={f['body']}")),
+    _kind("edit-pull-request", ("repo", "number", "title", "body"), _edit_look,
+          lambda t, f: _api("PATCH", f"repos/{f['repo']}/pulls/{f['number']}", f"title={f['title']}", f"body={f['body']}")),
+    _kind("close-pull-request", ("repo", "number"), _closed_look("pulls"),
+          lambda t, f: _api("PATCH", f"repos/{f['repo']}/pulls/{f['number']}", "state=closed")),
+    _kind("submit-review", ("repo", "number", "head", "host", "body"), _review_look,
+          lambda t, f: _api("POST", f"repos/{f['repo']}/pulls/{f['number']}/reviews", "event=COMMENT",
+                            f"commit_id={f['head']}", f"body={f['body']}\n\n{_signature(f)}")),
+    _kind("comment", ("repo", "number", "body"),
+          _marker_look("comment", lambda f: f"repos/{f['repo']}/issues/{f['number']}/comments"),
+          lambda t, f: _api("POST", f"repos/{f['repo']}/issues/{f['number']}/comments", f"body={_marked('comment', f)}")),
+    _kind("issue", ("repo", "label", "title", "body"),
+          _marker_look("issue", lambda f: f"repos/{f['repo']}/issues?labels={f['label']}&state=all"),
+          lambda t, f: _api("POST", f"repos/{f['repo']}/issues", f"title={f['title']}", f"body={_marked('issue', f)}",
+                            f"labels[]={f['label']}")),
+    _kind("close-issue", ("repo", "number"), _closed_look("issues"),
+          lambda t, f: _api("PATCH", f"repos/{f['repo']}/issues/{f['number']}", "state=closed")),
+)}

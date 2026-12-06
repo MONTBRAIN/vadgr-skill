@@ -1,0 +1,266 @@
+"""The gates of the delivery, read from GitHub and from the default branches: what the owner
+did, and what the checks of a pull request say. One JSON answer.
+
+    delivery.py <gate> --item <id> --head <commit> [--pr <number>] --nonce <n> --token <t>
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from commands import host as H  # noqa: E402
+from commands.probes import run_tool  # noqa: E402
+from commands.protections import Api  # noqa: E402
+from effects.github import Unreadable, branch_repo  # noqa: E402
+from effects.run import tools  # noqa: E402
+from gates.desk import Desk, Refused, Unjudged  # noqa: E402
+from gates.items import Item, current as current_item  # noqa: E402
+from gates.mode import approval, current, digest, listed, settings_of  # noqa: E402
+from ledger.control import MODE, mode_of  # noqa: E402
+from ledger import gitcmd  # noqa: E402
+from supervisor.worktrees import Registry  # noqa: E402
+
+_HEAD = re.compile(r"\A[0-9a-f]{40}\Z")
+_NUMBER = re.compile(r"\A[1-9][0-9]*\Z")
+_PAGE, _PAGES, _TIMEOUT_S = 100, 20, 600
+_GREEN = ("success", "skipped", "neutral")
+
+
+def now_text() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def api_of() -> Any:
+    return Api(run_tool)
+
+
+def fork_of(desk: Desk, repo: str) -> str:
+    return branch_repo(tools(desk.home, run_tool), repo)
+
+
+class Delivery:
+    def __init__(self, desk: Desk, item: Item, head: str, number: str | None):
+        self.desk, self.item, self.head, self.number, self.api = desk, item, head, number, api_of()
+        self.more: dict = {}         # what the gate record also says
+        self.name = item.repo.rpartition("/")[2]
+
+    # -- reading -----------------------------------------------------------------------
+
+    def read(self, path: str, missing: bool = False) -> dict | None:
+        """None for a 404 that the caller takes for an absence. No answer is none."""
+        answer = self.api.get(path)
+        if missing and answer.status == 404:
+            return None
+        if answer.status != 200 or not isinstance(answer.body, dict):
+            raise Unjudged(f"{path}: {answer.status}")
+        return answer.body
+
+    def pull(self, repo: str | None = None) -> dict:
+        """The pull request of this head to the default branch of the item's repository, or of repo."""
+        repo = repo or self.item.repo
+        if not self.number or not _NUMBER.match(self.number):
+            raise Unjudged("give the number of the pull request")
+        pull = self.read(f"repos/{repo}/pulls/{self.number}")
+        head, base = pull.get("head"), pull.get("base")
+        base_repo = base.get("repo") if isinstance(base, dict) else None
+        if not isinstance(head, dict) or not isinstance(base_repo, dict):
+            raise Unjudged("the pull request cannot be read")
+        if head.get("sha") != self.head:
+            raise Refused(f"#{self.number} is of another head")
+        if base_repo.get("full_name") != repo or not base.get("ref") or base["ref"] != base_repo.get("default_branch"):
+            raise Refused(f"#{self.number} does not go to the default branch of {repo}")
+        return pull
+
+    def fetched(self, name: str, *refs: str) -> Path:
+        clone = self.desk.home / "repos" / name
+        remote = "upstream" if "upstream" in self.git(clone, "remote").split() else "origin"
+        self.git(clone, "fetch", "-q", "--no-tags", "--refmap=", remote, *refs)
+        return clone
+
+    @staticmethod
+    def git(clone: Path, *args: str) -> str:
+        return gitcmd.run(clone, *args, timeout=_TIMEOUT_S).stdout.strip()
+
+    def holds(self, clone: Path, ref: str, commit: str) -> bool:
+        return gitcmd.run(clone, "merge-base", "--is-ancestor", commit, ref, timeout=_TIMEOUT_S, check=False).returncode == 0
+
+    # -- the gates -----------------------------------------------------------------------
+
+    def ci(self) -> str:
+        if self.pull().get("state") != "open":
+            raise Refused(f"#{self.number} is not open")
+        rows: list[dict] = []
+        for page in range(1, _PAGES + 1):
+            got = self.read(f"repos/{self.item.repo}/commits/{self.head}/check-runs?per_page={_PAGE}&page={page}")
+            some = got.get("check_runs")
+            if not isinstance(some, list) or not all(isinstance(r, dict) for r in some):
+                raise Unjudged("the checks cannot be read")
+            rows += some
+            if len(some) < _PAGE:
+                break
+        if len(rows) != got.get("total_count"):
+            raise Unjudged("not every check was listed")
+        older = self.read(f"repos/{self.item.repo}/commits/{self.head}/status")
+        states = [older.get("state")] if older.get("total_count") else []
+        bad = sorted(str(r.get("name")) for r in rows if r.get("status") == "completed" and r.get("conclusion") not in _GREEN)
+        if bad or any(s not in ("success", "pending") for s in states):
+            raise Refused("not green: " + ", ".join(bad or ["the commit status"]))
+        if any(r.get("status") != "completed" for r in rows) or "pending" in states:
+            raise Unjudged("a check still runs")
+        if not any(r.get("conclusion") == "success" for r in rows):
+            raise Refused("no check succeeded on that head")
+        return ""
+
+    def _merge(self, clone: Path) -> str:
+        pull = self.pull()
+        commit = pull.get("merge_commit_sha")
+        if pull.get("merged") is not True or not isinstance(commit, str) or not _HEAD.match(commit):
+            raise Refused(f"#{self.number} is not merged")
+        if not self.holds(clone, "refs/vadgr-work/delivered", commit):
+            raise Refused(f"the merge of #{self.number} is not on the default branch")
+        return commit
+
+    def merged(self) -> str:
+        self._merge(self.fetched(self.name, "+HEAD:refs/vadgr-work/delivered"))
+        return ""
+
+    def released(self) -> str:
+        tag = f"v{self.item.minor}"
+        commit = self._merge(self.fetched(self.name, "+HEAD:refs/vadgr-work/delivered"))
+        release = self.read(f"repos/{self.item.repo}/releases/tags/{tag}", missing=True)
+        if release is None or release.get("draft") is not False or release.get("prerelease") is True:
+            raise Refused(f"{tag} is not published")
+        try:
+            clone = self.fetched(self.name, f"+refs/tags/{tag}:refs/vadgr-work/tag")
+        except gitcmd.GitError as exc:
+            # Only the remote's own answer is an absence; a time-out says nothing.
+            if "couldn't find remote ref" not in str(exc):
+                raise Unjudged(f"the tag {tag} cannot be read: {exc}")
+            raise Refused(f"there is no tag {tag}")
+        if not self.holds(clone, "refs/vadgr-work/tag", commit):
+            raise Refused(f"{tag} does not hold the merge of #{self.number}")
+        return ""
+
+    def tracker(self) -> str:
+        clone = self.fetched(self.desk.config.home_repo.rpartition("/")[2], "+HEAD:refs/vadgr-work/delivered")
+        try:
+            text = self.git(clone, "show", "refs/vadgr-work/delivered:PROGRESS.md")
+        except gitcmd.GitError:
+            raise Refused("there is no PROGRESS.md")
+        for line in text.partition("\n## Shipped")[2].partition("\n## ")[0].splitlines():
+            cells = [part.strip().strip("*") for part in line.strip().strip("|").split("|")]
+            if cells[:2] == [f"`{self.name}`", f"`{self.item.minor}`"]:
+                return ""
+        raise Refused(f"PROGRESS.md has no shipped row of {self.name} {self.item.minor}")
+
+    # -- the owner's approvals, in an A iteration ---------------------------
+
+    def _iteration(self) -> str:
+        return f"{self.item.phase}.{self.item.iteration}"
+
+    def _b_iteration(self) -> str | None:
+        """Why his approval is not needed in a B iteration; None in an A iteration."""
+        record = self.desk.view.control_text(MODE)
+        self.found = current(self.desk.home, self.desk.view, self.api, now_text())
+        modes = self.found.modes
+        if self._iteration() not in modes:
+            raise Refused(f"PLANS.md at the tip of the documents has no iteration {self._iteration()}")
+        if modes[self._iteration()] == "A":
+            return None
+        # A pass of a B iteration holds only while the record of his mode that it read stands.
+        self.more = {"mode": digest(record)}
+        return f"a B iteration: {self._iteration()} needs no approval of the owner"
+
+    def _approved(self, repo: str, pull: dict, branch: re.Pattern) -> str:
+        if pull.get("state") != "open" and pull.get("merged") is not True:
+            raise Refused(f"#{self.number} is closed")
+        if not branch.match(str(pull["head"].get("ref", ""))):
+            raise Refused(f"#{self.number} is not on a branch of iteration {self._iteration()}")
+        merged, record = pull.get("merged_at"), mode_of(self.desk.view.control_text(MODE))
+        if pull.get("merged") is True and record.mode == "A" and isinstance(merged, str) and merged < str(record.since) \
+                and self.found.schedule.get(self._iteration()) == "B":
+            # His mode A asks his approval of what is not merged yet; this merged before it, in an
+            # iteration that the schedule made B.
+            return f"#{self.number} merged before his mode A of {record.since}, in a B iteration"
+        at = approval(listed(self.api, f"repos/{repo}/pulls/{self.number}/reviews?"), settings_of(self.desk.view)["owner"],
+                      self.head)
+        if at is None:
+            raise Refused(f"the owner has not approved {self.head[:12]} of #{self.number}")
+        if pull.get("merged") is True and (not isinstance(merged, str) or at > merged):
+            raise Refused(f"#{self.number} merged before the owner approved it")
+        return ""
+
+    def owner_design(self) -> str:
+        why = self._b_iteration()
+        if why is not None:
+            return why
+        docs = settings_of(self.desk.view)["docs"]
+        return self._approved(docs, self.pull(docs), re.compile(rf"\Avadgr/{re.escape(self._iteration())}/design\Z"))
+
+    def owner_merge(self) -> str:
+        why = self._b_iteration()
+        if why is not None:
+            return why
+        return self._approved(self.item.repo, self.pull(), re.compile(rf"\Avadgr/{re.escape(self._iteration())}/.+\Z"))
+
+    def clean(self) -> str:
+        left = [w.key for w in Registry(self.desk.home).read() if w.item == self.item.item]
+        branches = set()
+        for r in self.desk.view.all_records():
+            claim = r.body.get("claim") if isinstance(r.body, dict) else None
+            if r.kind != "intent" or r.opaque or not isinstance(claim, dict) or claim.get("item") != self.item.item \
+                    or r.body.get("kind") != "push-branch":
+                continue
+            fields = r.body.get("fields")
+            if not isinstance(fields, dict) or not all(isinstance(fields.get(k), str) for k in ("repo", "branch")):
+                raise Unjudged("a push of this item cannot be read")
+            branches.add((fields["repo"], fields["branch"]))
+        for repo, branch in sorted(branches):
+            if self.read(f"repos/{fork_of(self.desk, repo)}/git/ref/heads/{branch}", missing=True) is not None:
+                left.append(f"{repo} {branch}")
+        if left:
+            raise Refused("left: " + ", ".join(left))
+        return ""
+
+
+GATES: dict[str, Callable[[Delivery], str]] = {
+    "ci": Delivery.ci, "merged-upstream": Delivery.merged, "released-upstream": Delivery.released, "tracker": Delivery.tracker,
+    "clean-trees": Delivery.clean, "owner-design": Delivery.owner_design, "owner-merge": Delivery.owner_merge}
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="gates/delivery.py")
+    parser.add_argument("gate", choices=sorted(GATES))
+    parser.add_argument("--home", type=Path, default=H.default_home())
+    for name in ("item", "head", "nonce", "token"):
+        parser.add_argument(f"--{name}", required=True)
+    parser.add_argument("--pr")
+    args = parser.parse_args(argv)
+    host, code = H.opened(args.home)
+    if host is None:
+        return code
+    try:
+        desk = Desk(args.home, host, args.nonce, args.token)
+        desk.refresh()
+        item = current_item(desk.view.all_records(), args.item)
+        if item is None or not _HEAD.match(args.head):
+            raise Unjudged("give a planned item, and the whole commit")
+        desk.mine(item.item, item.epoch)
+        one = Delivery(desk, item, args.head, args.pr)
+        got = desk.judged(item.item, item.epoch, args.gate, args.head, lambda: GATES[args.gate](one), lambda: one.more)
+    except (Unjudged, Unreadable, ValueError, gitcmd.GitError, OSError) as exc:
+        got = {"result": "error", "why": str(exc)}
+    print(json.dumps(got))
+    return 0 if got["result"] == "pass" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,200 @@
+"""The plumbing of one tick, which a session calls and never decides. One
+JSON answer on standard output.
+
+    tick.py begin                    go, wait, end or leave
+    tick.py declare --kind <kind> --item <id> --seconds <n>
+    tick.py finish [--busy] [--assignable] [--unassigned]       wait, exit or leave
+    tick.py wait --seconds <n>       done, waiting or leave
+    each with --nonce <n> --token <t>
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+from time import monotonic, sleep
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from commands import host as H  # noqa: E402
+from commands.machine_lock import host_platform  # noqa: E402
+from commands.probes import Probe, run_tool  # noqa: E402
+from commands.view import LedgerView  # noqa: E402
+from effects.run import runner_of  # noqa: E402
+from ledger import lease as L  # noqa: E402
+from obligations.named import named  # noqa: E402
+from supervisor import children, exits, facts, lead, ticks  # noqa: E402
+from supervisor.handover import REQUEST  # noqa: E402
+from supervisor.machine import boot_id  # noqa: E402
+from supervisor.preflight import UNREADABLE, check  # noqa: E402
+from supervisor.config import Config, read_config  # noqa: E402
+from supervisor.sessions import Sessions  # noqa: E402
+from supervisor.state import State  # noqa: E402
+from supervisor.tokens import main_problem  # noqa: E402
+
+UNREACHABLE = "unreachable"
+_RETRY_S, _POLL_S = 60, 5
+# Below what one call of a shell tool may last.
+_LONGEST_WAIT_S = 540
+
+
+@dataclass
+class Session:
+    home: Path
+    nonce: str
+    token: str
+    host: H.Host
+    config: Config
+    constants: dict
+
+    def __post_init__(self):
+        self.state, self.platform = State(self.home), host_platform()
+        self.boot = boot_id(self.platform)
+        self.ticks = ticks.read(self.state, self.token)
+
+    def problem(self) -> str | None:
+        return main_problem(self.home, self.platform, self.nonce, self.token)
+
+    def exit(self, code: int, reason: str, planned: bool, until=None) -> None:
+        reset = None if until is None else until.strftime("%Y-%m-%dT%H:%M:%SZ")
+        exits.write(self.state, exits.ExitRecord(self.token, code, reason, planned, self.ticks.completed, reset))
+
+
+def _unreachable_for(s: Session) -> float:
+    now, there = monotonic(), s.state.read(UNREACHABLE) or {}
+    if there.get("boot") != s.boot or type(there.get("mono")) not in (int, float):
+        s.state.write(UNREACHABLE, {"schema": 1, "boot": s.boot, "mono": now})
+        return 0.0
+    return now - there["mono"]
+
+
+def _assignments(s: Session, view: LedgerView) -> list[dict]:
+    newest: dict[str, dict] = {}
+    for r in view.all_records():
+        b = r.body if isinstance(r.body, dict) else {}
+        if r.kind != "assignment" or r.opaque or not isinstance(b.get("item"), str) or type(b.get("epoch")) is not int:
+            continue
+        if b["item"] not in newest or b["epoch"] > newest[b["item"]]["epoch"]:
+            newest[b["item"]] = b
+    return [{"item": b["item"], "epoch": b["epoch"], "repos": b.get("repos", [])} for b in newest.values()
+            if b.get("host") == s.host.host_id]
+
+
+def asked(view: LedgerView, host_id: str) -> list[dict]:
+    """What other hosts asked of this one and is open."""
+    try:
+        return [{"id": a.id, "left": a.left, **{k: a.body[k] for k in ("what", "item", "head", "repo")}}
+                for a in named(view.all_records(), host_id) if a.left]
+    except ValueError as exc:
+        return [{"what": "unreadable", "why": str(exc)}]
+
+
+def _children(s: Session) -> list[dict]:
+    found = Sessions(s.home, s.platform, s.nonce, None).every_child()
+    return [{"token": e.token, "kind": e.kind, "item": e.item, "state": children.outcome(s.home, e.token) or "live"}
+            for e in found]
+
+
+def begin(s: Session) -> dict:
+    ready = Probe("pass", "")
+    inputs = facts.inputs(s.home, s.host.host_id, s.config.control_branch, run=run_tool, model=lambda: ready,
+                          agent=lambda: ready)
+    verdict = check(inputs)
+    if verdict.code == UNREADABLE:
+        if _unreachable_for(s) <= s.constants["ledger_unreachable_window_s"]:
+            return {"state": "wait", "seconds": _RETRY_S, "why": verdict.reason}
+    else:
+        s.state.remove(UNREACHABLE)
+    if verdict.code > 0:
+        s.exit(verdict.code, verdict.reason, False, verdict.until)
+        return {"state": "end", "code": verdict.code, "why": verdict.reason}
+    got: dict = {"state": "go", "tick": s.ticks.completed + 1}
+    got["reconciled"] = [asdict(r) for r in runner_of(s.home, s.host, s.config, s.nonce, s.token).reconcile()]
+    got["conductor"], claimable = lead.believed(s.state, s.boot, monotonic())
+    if claimable is not None:
+        got["claimed"] = L.claim(s.host.ledger, claimable).value
+    view = LedgerView(s.host.ledger.clone, control_branch=s.config.control_branch)
+    got["assignments"], got["asked"] = _assignments(s, view), asked(view, s.host.host_id)
+    got["children"] = _children(s)
+    return got
+
+
+def declare(s: Session, kind: str, item: str, seconds: int) -> dict:
+    now = monotonic()
+    ticks.write(s.state, replace(s.ticks, boot=s.boot or "", doing=ticks.Doing(kind, item, now, now + seconds)))
+    return {"state": "declared"}
+
+
+def finish(s: Session, busy: bool, assignable: bool, unassigned: bool) -> dict:
+    s.ticks = replace(s.ticks, completed=s.ticks.completed + 1, boot=s.boot or "", mono=monotonic(), assignable=assignable,
+                      unassigned=unassigned, doing=None)
+    ticks.write(s.state, s.ticks)
+    asked = s.state.path(REQUEST).exists() or s.ticks.completed >= s.constants["session_restart_ticks"]
+    closing = any(c["kind"] == "closing" and c["state"] == "live" for c in _children(s))
+    if asked and not closing:
+        s.exit(0, "a planned exit", True)
+        return {"state": "exit"}
+    return {"state": "wait", "seconds": 0 if busy else s.constants["tick_interval_idle_s"]}
+
+
+def wait(s: Session, seconds: int) -> dict:
+    end = monotonic() + min(seconds, _LONGEST_WAIT_S)
+    while True:
+        why = s.problem()
+        if why is not None:
+            return {"state": "leave", "why": why}
+        if s.state.path(REQUEST).exists():
+            return {"state": "done", "left": 0}
+        left = end - monotonic()
+        if left <= 0:
+            more = seconds - _LONGEST_WAIT_S
+            return {"state": "waiting", "left": more} if more > 0 else {"state": "done", "left": 0}
+        sleep(min(_POLL_S, left))
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="supervisor/tick.py")
+    sub = parser.add_subparsers(dest="what", required=True)
+    made = {name: sub.add_parser(name) for name in ("begin", "declare", "finish", "wait")}
+    for p in made.values():
+        p.add_argument("--home", type=Path, default=H.default_home())
+        p.add_argument("--nonce", required=True)
+        p.add_argument("--token", required=True)
+    made["declare"].add_argument("--kind", required=True, choices=ticks.KINDS)
+    made["declare"].add_argument("--item", required=True)
+    for name in ("declare", "wait"):
+        made[name].add_argument("--seconds", required=True, type=int)
+    for flag in ("--busy", "--assignable", "--unassigned"):
+        made["finish"].add_argument(flag, action="store_true")
+    args = parser.parse_args(argv)
+    host, code = H.opened(args.home)
+    if host is None:
+        return code
+    config = read_config(args.home)
+    if config is None:
+        print("the supervisor's configuration cannot be read")
+        return H.UNREADABLE
+    constants = LedgerView(host.ledger.clone, control_branch=config.control_branch).constants()
+    if args.what == "declare" and not 0 < args.seconds <= constants["longest_declared_duration_s"]:
+        parser.error("the duration is not one that may be declared")
+    session = Session(args.home, args.nonce, args.token, host, config, constants)
+    why = session.problem()
+    if why is not None:
+        got = {"state": "leave", "why": why}
+    elif args.what == "begin":
+        got = begin(session)
+    elif args.what == "declare":
+        got = declare(session, args.kind, args.item, args.seconds)
+    elif args.what == "finish":
+        got = finish(session, args.busy, args.assignable, args.unassigned)
+    else:
+        got = wait(session, args.seconds)
+    print(json.dumps(got))
+    return 1 if got["state"] in ("leave", "end") else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

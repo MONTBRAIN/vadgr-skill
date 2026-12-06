@@ -1,0 +1,90 @@
+"""What the records of the cells say is proved."""
+
+from __future__ import annotations
+
+import re
+
+from ledger.records import Record
+from obligations.runbook import Runbook
+
+SHA = re.compile(r"\A[0-9a-f]{64}\Z")
+_FILE = re.compile(r"\A[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
+
+_FIELDS = {"platform": str, "head": str, "qualified": str, "part": str, "result": str, "cells": dict, "definitions": dict}
+
+
+def _rows(records: list[Record], item: str, platform: str) -> list[dict]:
+    """Of that platform, the oldest first. One that cannot be read is an error."""
+    found = []
+    for r in records:
+        if r.kind != "cell":
+            continue
+        if r.opaque or not isinstance(r.body.get("item"), str):
+            raise ValueError("a result cannot be read")
+        if r.body["item"] != item:
+            continue
+        if not all(isinstance(r.body.get(k), t) for k, t in _FIELDS.items()):
+            raise ValueError(f"a result of {item} cannot be read")
+        if r.body["platform"] == platform:
+            found.append((r.at or "", r.body))
+    return [body for _, body in sorted(found, key=lambda row: row[0])]
+
+
+def _newest(records: list[Record], item: str) -> tuple[int | None, str | None]:
+    """The newest epoch of that item, and who holds it when exactly one host does."""
+    found = [r.body for r in records if r.kind == "assignment" and not r.opaque and r.body.get("item") == item
+             and type(r.body.get("epoch")) is int]
+    newest = max((b["epoch"] for b in found), default=None)
+    hosts = {b.get("host") for b in found if b["epoch"] == newest}
+    return newest, hosts.pop() if len(hosts) == 1 else None
+
+
+def holder(records: list[Record], item: str, epoch: int | None = None) -> str | None:
+    """Who holds the newest epoch of that item, when it is that epoch or none is named."""
+    newest, who = _newest(records, item)
+    return who if newest is not None and epoch in (None, newest) else None
+
+
+def _whole_archive(b: dict, qualified: str) -> bool:
+    name = b.get("name")
+    return isinstance(name, str) and bool(_FILE.match(name)) and not name.endswith(".") and isinstance(b.get("sha256"), str) \
+        and bool(SHA.match(b["sha256"])) and b.get("place") == f"artifacts/{qualified[:16]}/{name}"
+
+
+def archive(records: list[Record], item: str, qualified: str) -> Record | None:
+    """The newest WSL archive of that head, of a host that the holder asked to build it."""
+    epoch, who = _newest(records, item)
+    builders = {r.body.get("host") for r in records if r.kind == "obligation" and not r.opaque and r.host == who
+                and r.body.get("epoch") == epoch
+                and r.body.get("what") == "wsl-archive" and r.body.get("item") == item and r.body.get("qualified") == qualified}
+    found = sorted((r.at or "", n, r) for n, r in enumerate(records) if r.kind == "archive" and not r.opaque and r.host in builders
+                   and r.body.get("item") == item and r.body.get("qualified") == qualified and _whole_archive(r.body, qualified))
+    return found[-1][2] if found else None
+
+
+def newest(records: list[Record], item: str, platform: str, qualified: str) -> dict[str, dict]:
+    """The newest result of each part on that head. One of WSL is of the newest archive."""
+    built = archive(records, item, qualified) if platform == "wsl" else None
+    return {body["part"]: body for body in _rows(records, item, platform) if body["qualified"] == qualified
+            and (platform != "wsl" or (built is not None and body.get("artifact") == built.body["sha256"]))}
+
+
+def unproved(book: Runbook, records: list[Record], item: str, platform: str, qualified: str, parts: list[str]) -> list[str]:
+    now = newest(records, item, platform, qualified)
+    return [part for part in parts if part not in now or now[part]["result"] != "pass"
+            or any(now[part]["definitions"].get(c.id) != c.definition for c in book.cells if c.part == part)]
+
+
+def last_proved(records: list[Record], item: str, platform: str) -> tuple[str, dict[str, str]] | None:
+    """The newest head of which this platform passed a part, and the definition of each
+    cell that it passed there."""
+    at, head, proved = None, "", {}
+    for body in _rows(records, item, platform):
+        if body["result"] == "pass":
+            if body["qualified"] != at:
+                at, proved = body["qualified"], {}
+            head = body["head"]
+            proved = {**proved, **body["definitions"]}
+        elif body["qualified"] == at:
+            proved = {name: d for name, d in proved.items() if name not in body["definitions"]}
+    return None if at is None else (head, proved)

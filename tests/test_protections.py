@@ -1,0 +1,379 @@
+import copy
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+from tests.control_support import VERSION_ONE
+from tests.fake_github import (BOT, CEILING, DOCS, LOCKED, OWNER, PR_RULE, PRODUCTS, READ, RECORDED, SETTINGS,
+                               STORE, WRITE, FakeGitHub, FakeView, content, empty_home, rules, tag_ruleset)
+
+from commands import protections as P
+from commands.probes import Call
+
+MOBILE = "ORG/vadgr-mobile"
+
+
+def repositories(github) -> list[str]:
+    return P.check_repositories(P.Api(github), SETTINGS, BOT)
+
+
+class ProtectedStateTests(unittest.TestCase):
+    def test_the_protected_state_passes(self):
+        github = FakeGitHub()
+        self.assertEqual(repositories(github), [])
+        self.assertEqual(P.check_token(P.Api(github), BOT), [])
+        self.assertEqual(P.check_agent(github), [])
+        self.assertEqual(P.check_records(FakeView(VERSION_ONE)), (SETTINGS, []))
+
+
+class MissingProtectionTests(unittest.TestCase):
+    def broken(self, path: str, change) -> list[str]:
+        github = FakeGitHub()
+        self.assertIn(path, github.answers)
+        github.answers[path] = change(copy.deepcopy(github.answers[path]))
+        return repositories(github)
+
+    def one_reason(self, path, change, *words):
+        reasons = self.broken(path, change)
+        self.assertEqual(len(reasons), 1, reasons)
+        for word in words:
+            self.assertIn(word, reasons[0])
+
+    def test_default_branch_rules(self):
+        for repo in PRODUCTS + [DOCS]:
+            path = f"repos/{repo}/rules/branches/main?per_page=100"
+            self.one_reason(path, lambda r: rules("update"), repo, "pull request")
+            self.one_reason(path, lambda r: [PR_RULE], repo, "update")
+            for key in PR_RULE["parameters"]:
+                weak = {"type": "pull_request", "parameters": dict(PR_RULE["parameters"], **{key: False})}
+                self.one_reason(path, lambda r, w=weak: [w] + rules("update"), repo, key)
+                gone = {"type": "pull_request", "parameters": {k: v for k, v in PR_RULE["parameters"].items() if k != key}}
+                self.one_reason(path, lambda r, g=gone: [g] + rules("update"), repo, key)
+
+    def test_one_of_two_pull_request_rules_is_enough(self):
+        weak = {"type": "pull_request", "parameters": {}}
+        self.assertEqual(self.broken(f"repos/{DOCS}/rules/branches/main?per_page=100",
+                                     lambda r: [weak, PR_RULE] + rules("update")), [])
+
+    def test_ledger_branch(self):
+        path = f"repos/{DOCS}/rules/branches/ledger?per_page=100"
+        self.one_reason(path, lambda r: rules("deletion"), "ledger", "non_fast_forward")
+        self.one_reason(path, lambda r: rules("non_fast_forward"), "ledger", "deletion")
+        for blocked in ("update", "creation", "pull_request", "required_status_checks"):
+            self.one_reason(path, lambda r, b=blocked: r + rules(b), "ledger", blocked)
+
+    def test_control_and_owner_branches(self):
+        for name in ("control", "owner%2Fprobe"):
+            path = f"repos/{DOCS}/rules/branches/{name}?per_page=100"
+            for kind in ("creation", "update", "deletion"):
+                self.one_reason(path, lambda r, k=kind: [x for x in r if x["type"] != k], kind)
+        self.one_reason(f"repos/{DOCS}/rules/branches/control?per_page=100", lambda r: r + [PR_RULE],
+                        "control", "pull request")
+
+    def test_tags(self):
+        for repo in PRODUCTS + [DOCS]:
+            path = f"repos/{repo}/rulesets/7"
+            self.one_reason(path, lambda r: dict(r, enforcement="evaluate"), repo, "tag")
+            self.one_reason(path, lambda r: dict(r, enforcement="disabled"), repo, "tag")
+            self.one_reason(path, lambda r: dict(r, target="branch"), repo, "tag")
+            self.one_reason(path, lambda r: tag_ruleset(["refs/tags/claims/**"]), repo, "tag")
+            excluded = tag_ruleset(["~ALL"])
+            excluded["conditions"]["ref_name"]["exclude"] = ["refs/tags/v9*"]
+            self.one_reason(path, lambda r, e=excluded: e, repo, "tag")
+            for kind in ("creation", "update", "deletion"):
+                fewer = dict(tag_ruleset(["~ALL"]), rules=[x for x in LOCKED if x["type"] != kind])
+                self.one_reason(path, lambda r, f=fewer: f, repo, "tag")
+            self.one_reason(f"repos/{repo}/rulesets?targets=tag&per_page=100", lambda r: [], repo, "tag")
+        for repo in (MOBILE, DOCS):
+            self.one_reason(f"repos/{repo}/rulesets/7", lambda r: tag_ruleset(["refs/tags/v*"]), repo, "every tag")
+
+    def test_workflow_push_rule(self):
+        path = f"repos/{DOCS}/rulesets/9"
+        self.one_reason(path, lambda r: dict(r, enforcement="evaluate"), "workflows")
+        self.one_reason(path, lambda r: dict(r, target="branch"), "workflows")
+        self.one_reason(path, lambda r: dict(r, rules=[]), "workflows")
+        for paths in ([], ["src/**"], [".github/workflows/ci.yml"], [".github/workflows/*"]):
+            rule = {"type": "file_path_restriction", "parameters": {"restricted_file_paths": paths}}
+            self.one_reason(path, lambda r, x=rule: dict(r, rules=[x]), "workflows")
+
+    def test_code_owners(self):
+        for repo in PRODUCTS + [DOCS]:
+            self.one_reason(f"repos/{repo}/codeowners/errors", lambda r: {"errors": [{"line": 1}]}, repo, "code owners")
+        path = f"repos/{DOCS}/contents/.github/CODEOWNERS"
+        for text, missing in (
+            ("", "vadgr-skill"), (f"/vadgr-skill/ @{OWNER}\n", "scripts"),
+            (f"/vadgr-skill/ @{OWNER}\n/scripts/ @{OWNER}\n", ".github"),
+            (f"* @{OWNER}\n/scripts/\n", "scripts"), (f"* @{OWNER}\n/scripts/ @{BOT}\n", "scripts"),
+            (f"* @{OWNER}\n/scripts/ @{OWNER} @{BOT}\n", "scripts"),
+            (f"# * @{OWNER}\n", "vadgr-skill"), (f"*.md @{OWNER}\n", "vadgr-skill"),
+        ):
+            self.assertTrue(any(missing in r for r in self.broken(path, lambda c, t=text: content(t))), text)
+        for text in (f"* @{OWNER}\n", f"/vadgr-skill/ @{OWNER}\n/scripts/ @{OWNER}\n/.github/ @{OWNER}\n",
+                     f"vadgr-skill/ @{OWNER.upper()}\nscripts/ @{OWNER}\n.github/ @{OWNER} # all of it\n"):
+            self.assertEqual(self.broken(path, lambda c, t=text: content(t)), [], text)
+
+    def test_the_accounts_own_role(self):
+        for repo in PRODUCTS:
+            for key in ("push", "maintain", "admin", "triage"):
+                self.one_reason(f"repos/{repo}", lambda r, k=key: dict(r, permissions=dict(READ, **{k: True})), repo)
+            self.one_reason(f"repos/{repo}", lambda r: dict(r, permissions=dict(READ, pull=False)), repo)
+            self.one_reason(f"repos/{repo}", lambda r: dict(r, allow_forking=False), repo, "fork")
+        for repo in (DOCS, STORE):
+            for key in ("maintain", "admin"):
+                self.one_reason(f"repos/{repo}", lambda r, k=key: dict(r, permissions=dict(WRITE, **{k: True})), repo)
+            self.one_reason(f"repos/{repo}", lambda r: dict(r, permissions=READ), repo)
+            self.one_reason(f"repos/{repo}", lambda r: dict(r, private=False), repo, "private")
+
+    def test_other_principals(self):
+        for repo in PRODUCTS + [DOCS, STORE]:
+            path = f"repos/{repo}/collaborators?affiliation=all&per_page=100"
+            for role in ("write", "maintain", "admin", "triage", "a-custom-role"):
+                self.one_reason(path, lambda r, x=role: r + [{"login": "stranger", "role_name": x}], repo)
+            self.assertEqual(self.broken(path, lambda r: r + [{"login": "stranger", "role_name": "read"}]), [])
+            self.one_reason(path, lambda r: [{"login": BOT, "role_name": "admin"}], repo)
+            if repo in PRODUCTS:
+                self.one_reason(path, lambda r: [{"login": BOT, "role_name": "write"}], repo)
+            self.one_reason(f"repos/{repo}/teams?per_page=100", lambda r: [{"slug": "t", "permission": "push"}], repo)
+            self.assertEqual(self.broken(f"repos/{repo}/teams?per_page=100",
+                                         lambda r: [{"slug": "t", "permission": "pull"}]), [])
+            self.one_reason(f"repos/{repo}/keys?per_page=100", lambda r: [{"id": 1, "read_only": False}], repo)
+            self.assertEqual(self.broken(f"repos/{repo}/keys?per_page=100",
+                                         lambda r: [{"id": 1, "read_only": True}]), [])
+
+    def test_a_full_page_is_not_read_as_the_whole_list(self):
+        path = f"repos/{DOCS}/collaborators?affiliation=all&per_page=100"
+        self.assertTrue(self.broken(path, lambda r: [{"login": f"u{n}", "role_name": "read"} for n in range(100)]))
+
+    def test_workflows(self):
+        for repo in PRODUCTS + [DOCS]:
+            path = f"repos/{repo}/contents/.github/workflows/ci.yml"
+            for text in ("on: pull_request_target\n", "on:\n  workflow_run:\n", "on: [push, pull_request_target]\n",
+                         '"on": {"workflow_run": {}}\n',
+                         "on: issue_comment\njobs: x refs/pull/1/head\n",
+                         "on: pull_request_review\njobs: ${{ github.event.pull_request.head.sha }}\n",
+                         "on: issues\njobs: gh pr checkout 3\n"):
+                self.one_reason(path, lambda c, t=text: content(t), repo, "ci.yml")
+            read_only = "on: issue_comment\npermissions:\n  contents: read\njobs: ${{ github.event.pull_request.head.sha }}\n"
+            for more in ("\n      issues: write\n", "\npermissions: write-all\n", "\n x: ${{ secrets.TOKEN }}\n",
+                         "\n    environment: release\n"):
+                self.one_reason(path, lambda c, t=read_only + more: content(t), repo, "ci.yml")
+            self.assertEqual(self.broken(path, lambda c: content(read_only)), [])
+            for text in ("on: push # pull_request_target\n", "on: issue_comment\njobs: echo hi\n",
+                         "on: push\njobs: refs/pull/1/head\n"):
+                self.assertEqual(self.broken(path, lambda c, t=text: content(t)), [], text)
+
+    def test_a_repository_without_workflows_passes(self):
+        github = FakeGitHub()
+        github.status[f"repos/{DOCS}/contents/.github/workflows"] = 404
+        self.assertEqual(repositories(github), [])
+
+
+class UnreadableTests(unittest.TestCase):
+    HIDDEN = ("/collaborators?", "/teams?", "/keys?")
+
+    def test_an_unreadable_answer_refuses(self):
+        paths = [p for p in FakeGitHub().answers if p != "user"]
+        for path in paths:
+            for status in (403, 404, 500, None):
+                github = FakeGitHub()
+                github.status[path] = status
+                reasons = repositories(github)
+                hidden = any(h in path for h in self.HIDDEN) and status in (403, 404)
+                absent = path.endswith("/contents/.github/workflows") and status == 404
+                if hidden or absent:
+                    self.assertEqual(reasons, [], (path, status))
+                else:
+                    self.assertTrue(reasons, (path, status))
+
+    def test_a_good_looking_body_with_an_error_status_refuses(self):
+        for path in [p for p in FakeGitHub().answers if p != "user"]:
+            github = FakeGitHub()
+            github.good_body_on_errors = True
+            github.status[path] = 500
+            self.assertTrue(repositories(github), path)
+        github = FakeGitHub()
+        github.good_body_on_errors = True
+        github.status["user"] = 500
+        self.assertTrue(P.check_token(P.Api(github), BOT))
+
+    def test_malformed_text_refuses(self):
+        for path in [p for p in FakeGitHub().answers if p != "user"]:
+            for body in ("not json", "null", "7", '"x"', "[7]", '{"x": 1}', "[[]]", '[{"x": 1}]'):
+                github = FakeGitHub()
+                github.answers[path] = body
+                self.assertTrue(repositories(github), (path, body))
+
+    def test_every_answer_is_used(self):
+        github = FakeGitHub()
+        repositories(github)
+        self.assertEqual(set(github.answers) - set(github.asked), {"user"})
+
+
+class TokenTests(unittest.TestCase):
+    def check(self, **changes) -> list[str]:
+        github = FakeGitHub()
+        for key, value in changes.items():
+            setattr(github, key, value)
+        return P.check_token(P.Api(github), BOT)
+
+    def test_scopes_are_exact(self):
+        for scopes in ("repo", "workflow", "", "repo, workflow, gist", "repo, workflow, read:org", "admin:org"):
+            self.assertEqual(len(self.check(scopes=scopes)), 1, scopes)
+        self.assertEqual(self.check(scopes="workflow,repo"), [])
+
+    def test_a_missing_scope_is_named_and_an_extra_one_too(self):
+        self.assertIn("workflow", self.check(scopes="repo")[0])
+        self.assertIn("gist", self.check(scopes="repo, workflow, gist")[0])
+
+    def test_login(self):
+        self.assertEqual(len(self.check(answers={"user": {"login": OWNER}})), 1)
+        self.assertNotIn(OWNER, self.check(answers={"user": {"login": OWNER}})[0])
+        self.assertTrue(self.check(answers={}))
+        self.assertTrue(self.check(status={"user": None}))
+        self.assertTrue(self.check(answers={"user": {"login": 4}}))
+
+    def test_a_token_without_the_scope_header_refuses(self):
+        github = FakeGitHub()
+        answer = github(["gh", "api", "--include", "user"], 1)
+        bare = lambda args, t: Call(0, answer.out.replace("X-Oauth-Scopes", "X-Other"), "")  # noqa: E731
+        self.assertTrue(P.check_token(P.Api(bare), BOT))
+
+
+class RecordTests(unittest.TestCase):
+    def check(self, name: str, value) -> list[str]:
+        view = FakeView(VERSION_ONE)
+        if value is None:
+            del view.texts[name]
+        else:
+            view.texts[name] = value if isinstance(value, str) else json.dumps(value)
+        return P.check_records(view)[1]
+
+    def test_ceiling(self):
+        for value in ("{", "[]", {}, dict(CEILING, ceiling="L5"), dict(CEILING, ceiling=2), dict(CEILING, ceiling="l2"),
+                      dict(CEILING, schema=2), dict(CEILING, frozen="no"), dict(CEILING, extra=1)):
+            self.assertEqual(len(self.check("authority/ceiling.json", value)), 1, value)
+        for level in ("L0", "L1", "L2", "L3", "L4"):
+            self.assertEqual(self.check("authority/ceiling.json", dict(CEILING, ceiling=level)), [])
+        # No ceiling is the default, L4.
+        self.assertEqual(self.check("authority/ceiling.json", None), [])
+        self.assertEqual(self.check("authority/ceiling.json", dict(CEILING, frozen=True)), [])
+
+    def test_settings(self):
+        for value in (None, "{", "[]", {}, dict(SETTINGS, schema=2), dict(SETTINGS, owner=""),
+                      dict(SETTINGS, owner=[]), dict(SETTINGS, products=[]), dict(SETTINGS, products="x"),
+                      dict(SETTINGS, products=[3]), dict(SETTINGS, docs="nodash"), dict(SETTINGS, store="a/b/c"),
+                      dict(SETTINGS, recorded=[]), dict(SETTINGS, extra=1), dict(SETTINGS, docs=SETTINGS["store"]),
+                      dict(SETTINGS, products=["ORG/x?y"])):
+            settings, reasons = None, self.check("authority/settings.json", value)
+            self.assertTrue(reasons, value)
+
+    def test_each_recorded_setting(self):
+        for key in RECORDED:
+            for bad in (None, "", "yes", "2026-13-01", "2026-12-01T00:00:00Z", True, 20261201):
+                recorded = dict(SETTINGS["recorded"])
+                if bad is None:
+                    del recorded[key]
+                else:
+                    recorded[key] = bad
+                reasons = self.check("authority/settings.json", dict(SETTINGS, recorded=recorded))
+                self.assertEqual(len(reasons), 1, (key, bad))
+                self.assertIn(key, reasons[0])
+        self.assertTrue(self.check("authority/settings.json",
+                                   dict(SETTINGS, recorded=dict(SETTINGS["recorded"], unknown="2026-12-01"))))
+
+
+class MachineTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="vadgr-user-"))
+        self.user = empty_home(self.root)
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def check(self, platform="windows", **changes) -> list[str]:
+        github = FakeGitHub()
+        for key, value in changes.items():
+            setattr(github, key, value)
+        return P.check_owner_credentials(github, self.user, platform, BOT)
+
+    def test_a_clean_machine_passes(self):
+        for platform in ("windows", "wsl", "linux", "macos"):
+            self.assertEqual(self.check(platform), [])
+
+    def test_another_github_login_refuses_and_is_not_named(self):
+        reasons = self.check(logins=[BOT, OWNER])
+        self.assertEqual(len(reasons), 1)
+        self.assertNotIn(OWNER, reasons[0])
+        self.assertEqual(self.check(logins=[BOT.upper()]), [])
+
+    def test_an_unreadable_login_list_refuses(self):
+        for call in (Call(None, "", "absent"), Call(0, "x", ""), Call(0, "[]", ""), Call(0, '{"hosts": 3}', ""),
+                     Call(0, '{"hosts": {"github.com": [{"login": 3}]}}', ""), Call(1, "{}", ""),
+                     Call(1, json.dumps({"hosts": {"github.com": [{"login": BOT}]}}), "")):
+            github = FakeGitHub()
+            run = lambda a, t, c=call: c if a[:2] == ["gh", "auth"] else github(a, t)  # noqa: E731
+            self.assertTrue(P.check_owner_credentials(run, self.user, "linux", BOT), call)
+
+    def test_an_ssh_private_key_refuses_and_a_public_one_does_not(self):
+        ssh = self.user / ".ssh"
+        ssh.mkdir()
+        (ssh / "known_hosts").write_text("x", encoding="utf-8")
+        (ssh / "id_ed25519.pub").write_text("ssh-ed25519 AAAA", encoding="utf-8")
+        self.assertEqual(self.check(), [])
+        (ssh / "work_key").write_text("-----BEGIN OPENSSH " + "PRIVATE KEY-----" + chr(10) + "x", encoding="utf-8")
+        reasons = self.check()
+        self.assertEqual(len(reasons), 1)
+        self.assertNotIn("work_key", reasons[0])
+
+    def test_a_stored_git_credential_refuses(self):
+        (self.user / ".git-credentials").write_text("https://x:y@github.com", encoding="utf-8")
+        reasons = self.check()
+        self.assertEqual(len(reasons), 1)
+        self.assertNotIn("x:y", reasons[0])
+
+    def test_a_windows_credential_of_another_login_refuses(self):
+        entry = "    Target: LegacyGeneric:target=git:https://github.com" + chr(10) + "    Type: Generic" + chr(10) + \
+                "    User: {}" + chr(10) + chr(10)
+        self.assertEqual(self.check(cmdkey=entry.format(BOT)), [])
+        reasons = self.check(cmdkey=entry.format(BOT) + entry.format(OWNER))
+        self.assertEqual(len(reasons), 1)
+        self.assertNotIn(OWNER, reasons[0])
+        self.assertEqual(len(self.check(cmdkey=entry.replace("    User: {}" + chr(10), ""))), 1)
+        self.assertEqual(self.check("linux", cmdkey=entry.format(OWNER)), [])
+
+    def test_an_unreadable_credential_store_refuses(self):
+        github = FakeGitHub()
+        run = lambda a, t: Call(None, "", "absent") if a[0] == "cmdkey" else github(a, t)  # noqa: E731
+        self.assertTrue(P.check_owner_credentials(run, self.user, "windows", BOT))
+
+
+class AgentTests(unittest.TestCase):
+    def check(self, **changes) -> list[str]:
+        github = FakeGitHub()
+        for key, value in changes.items():
+            setattr(github, key, value)
+        return P.check_agent(github)
+
+    def test_a_connector_refuses_and_is_not_named(self):
+        reasons = self.check(mcp="Checking" + chr(10) + chr(10) + "claude.ai Secret Docs: https://x - Connected" + chr(10))
+        self.assertEqual(len(reasons), 1)
+        self.assertNotIn("Secret", reasons[0])
+
+    def test_a_local_server_is_not_a_connector(self):
+        self.assertEqual(self.check(mcp="vadgr-cua: vadgr-cua - Connected" + chr(10)), [])
+
+    def test_not_logged_in_and_unreadable(self):
+        self.assertEqual(len(self.check(agent={"loggedIn": False})), 1)
+        github = FakeGitHub()
+        for call in (Call(None, "", "absent"), Call(1, "", "failed")):
+            run = lambda a, t, c=call: c if a[:2] == ["claude", "mcp"] else github(a, t)  # noqa: E731
+            self.assertTrue(P.check_agent(run))
+
+    def test_no_value_is_printed(self):
+        self.assertNotIn("secret.example", repr(self.check(agent={"loggedIn": False, "email": "fleet@secret.example"})))
+
+
+if __name__ == "__main__":
+    unittest.main()

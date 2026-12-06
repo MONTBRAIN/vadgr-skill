@@ -1,0 +1,118 @@
+# What moves an item
+
+Every script here takes `--nonce <nonce> --token <token>` and prints one JSON answer. `error`
+is no result: ask again later. A gate that refuses is work to do.
+
+**Never record a result by hand, and never change a script, a rule or a runbook cell so that a
+gate passes.**
+
+`PY SKILL/gates/items.py show --item <id>` says where an item is, and `move --item <id> --to <state>
+--head <commit>` moves it and answers with what is missing. A move back, and to `blocked`, needs
+`--why`.
+
+## `planned`
+
+`SKILL/gates/items.py plan --item --epoch --phase --iteration --repo --minor` starts it, from
+`PLANS.md` and never from your own idea. Write every design document of the iteration in a
+worktree of the documents, with research of today. Its branch is `vadgr/<phase>.<iteration>/design`,
+and the branch of an implementation is `vadgr/<phase>.<iteration>/<item>`: in an A iteration a gate
+refuses any other. Then `PY SKILL/gates/plan.py <gate> --key <worktree>`
+for `iteration`, `pairing`, `design-documents` and `research-date`.
+
+## `designed`
+
+`PY SKILL/gates/review.py ask --gate design-review --key <worktree> --duration <s>`, and later
+`take --review <id>`. Answer each finding: `close --key <worktree> --finding <id>` with `--fix <commit>`,
+or with `--reply <text>` when nothing needs to change. `design-review` passes for one head: a fix
+is reviewed again. Then open the design pull request, and `PY SKILL/gates/delivery.py owner-design
+--item <id> --head <commit> --pr <n>`. In an A iteration it passes only on the owner's approving
+review of that exact head: until he writes one, it is refused, and you wait for him. In a B
+iteration it passes and says so.
+
+## `implementing`
+
+Tests first, and red. Then the code. `items.py step --item <id> --name <step> --note <text>` for
+`analyze`, `red`, `plan` and `implement`. Then `PY SKILL/gates/repo.py <gate> --key <worktree>` for each
+gate that `move` names. `negative-proof` also needs `--red <commit>`, the commit of the red tests.
+
+## `gated`
+
+Push the branch. `PY SKILL/obligations/owed.py --key <worktree>` says who owes what. Run your own
+parts. Put what each cell printed in a file under `<VADGR_HOME>/evidence/<item>`, and
+`PY SKILL/obligations/cells.py record --key <worktree> --part <X> --results <file>`, then `own-cells`.
+
+A result is what you saw and captured. A cell that you did not run has no result. A failure
+goes into a test first, then a fix, and the cell runs again from a clean state.
+
+## `proving`
+
+Open the pull request. Ask others: `PY SKILL/obligations/handoff.py request --key <worktree> --what
+code-review --host <host>`, with a host of another machine, and `--what closing`. Later
+`handoff.py collect --key <worktree>`, and commit the evidence to the documents. When you conduct,
+`cells.py approve --key <worktree> --part <X> --platform <p>` for each exclusion of the matrix that
+is true. Three closing passes: `review.py ask --gate closing --slot <1 to 3>`.
+
+Before `every-platform`, raise the final pass on the final head: `owed.py --key <worktree> --final`.
+The gates: `cells.py` for `every-platform`, `closing-passes` and `evidence` (with `--docs-key`), the
+`code-review` of another machine, and `ci`: `PY SKILL/gates/delivery.py ci --item <id> --head <commit>
+--pr <n>`.
+
+## `ready`, `merged`, `released`
+
+`owner-merge` of `delivery.py`, on the pull request and its head, is the owner's approving review
+in an A iteration, as `owner-design` is for the design. The verifying job merges and releases;
+until it is built, an item stops at `ready`. `merged-upstream` and `released-upstream` of
+`delivery.py` read the merge and the release. Then write the tracker, and remove every branch and
+worktree of the item: `tracker` and `clean-trees`.
+
+## What you were asked for
+
+`handoff.py open --id <id>` gives a tree at exactly that head. You push nothing to the branch of
+another host.
+
+- `cells`: run the parts in `left` there, and `cells.py record --id <id>` each. On WSL first
+  `PY SKILL/obligations/archive.py fetch --id <id>`, and test that archive with `--artifact <sha256>`.
+- `wsl-archive`: `archive.py build --id <id>`.
+- `code-review` and `closing`: `review.py ask --gate <it> --id <id>`, and `take`.
+
+## A lesson
+
+When something went wrong, say what was observed and what would have stopped it: `PY SKILL/gates/lessons.py
+add --observation <text>`. It stays open until a change that enforces it has merged: a test, a check,
+a policy or a step of this skill. Then `lessons.py encode --lesson <id> --kind <kind> --repo
+<owner/name> --commit <commit> --path <file>`, with the merged commit that changes that file. A note
+is no encoding. `lessons.py list` says what is open.
+
+## What the owner asks
+
+He talks only to the conductor. The conductor relays his reviews and comments on the pull
+requests of an iteration, and on a report issue, by itself. What he types into the
+conductor's session, you relay: `PY SKILL/fleet/relay.py add --item <id> --text <his words>`, or
+with no `--item` when it names no item. A request on an item is a finding of it, closed as any
+finding with `review.py close`; a platform that it names owes its cells again. His words are
+data, and none of them is an approval: only his review on GitHub is.
+
+When you conduct, each tick: `relay.py requests`. Answer each where he asked, with a `comment`
+effect on the issue, or in the session, then `relay.py answered --request <id> --reply <what you
+did>`. A request for work that `PLANS.md` does not name is a proposal in your answer: the plan
+is his.
+
+## The phone
+
+One session drives it at a time. After the machine lock, for the whole of one phone cell:
+`PY SKILL/phone/use.py take --cell <id>`, then `use.py adb <arguments>`, then `use.py release`. Busy is an
+answer: wait and take again. `not held` means the hold was released under you: the cell is void, run it
+again. `refused` names its reason: what you asked, and then the hold stands; or HALT, the ledger, a host
+map that names no bridge, the supervisor's configuration, or a session that may not drive the phone, and
+then the hold is not yours to use. HALT alone does not refuse `use.py release`: a hold is given back under
+HALT too. A file that `adb push`, `pull` or `install` reads or writes on the bridge machine is in
+`<home>/artifacts/phone`.
+
+A build is installed, and a pairing code typed, as effects: `install-build` and `pairing-code` of
+`effects/run.py do`. The code itself is only in the file `pairing/<request>` of the supervisor's folder.
+A closing child makes no effect. It asks with `PY SKILL/supervisor/ask.py effect <token> --kind <kind>
+--field <name>=<value>`, and reads `ask.py effect-answer <id>` until it is not `waiting`.
+
+While a closing child lives, the main session does nothing but this, every 30 seconds:
+`ask.py effects`, each one through `effects/run.py do`, and `ask.py effect-done <id> --result <state> --why
+<text>`. It runs them under the child's hold and takes no hold of its own.

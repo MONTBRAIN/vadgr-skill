@@ -1,0 +1,282 @@
+import hashlib
+import json
+import shutil
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from tests.support import git
+from tests.test_effects_run import HOST
+from tests.test_obligations_handoff import WSL, HandoffCase, Other
+
+from obligations import archive, cells, heads, state
+
+LINUX = "vadgr-linux-01"
+BUILD = ("import os, sys\n"
+         "if os.path.exists('E2E') or os.path.exists('.git'): sys.exit(3)\n"
+         "if any(k in os.environ for k in ('GH_TOKEN', 'ANTHROPIC_API_KEY')) or not os.environ.get('TMPDIR'): sys.exit(4)\n"
+         "if os.path.exists('broken'): sys.exit(5)\n"
+         "os.makedirs('out')\n"
+         "open('out/vadgr-' + sys.argv[1] + '.tar.gz', 'wb').write(b'archive of ' + open('src/a.rs', 'rb').read())\n")
+
+
+class ArchiveCase(HandoffCase):
+    def setUp(self):
+        super().setUp()
+        self.linux, self.wsl = Other(self, LINUX, "linux"), Other(self, WSL, "wsl")
+        patch = mock.patch.dict(archive.PRODUCERS, {"vadgr": archive.Producer([sys.executable, "build.py", "{minor}"], "out/*.tar.gz")})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.copies, self.answer = [], None
+        patch = mock.patch.object(archive, "copy", self.copy)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.there = True
+        patch = mock.patch.object(archive, "present", lambda peer, place: self.there)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.head = self.write({"build.py": BUILD})
+        self.publish()
+        self.owes()
+
+    def copy(self, peer, place, dest):
+        """What the tailnet does: from the Linux host's artifacts, read alone."""
+        self.copies.append((peer, place))
+        if self.answer is not None:
+            return self.answer
+        source = self.linux.home / place
+        if not source.exists():
+            return "no such file"
+        shutil.copy(source, dest)
+        return None
+
+    def build(self):
+        (row,) = [r for r in self.linux.open() if r["what"] == "wsl-archive"]
+        return self.linux.call(archive, "build", "--id", row["id"])
+
+    def fetch(self):
+        (row,) = [r for r in self.wsl.open() if r["what"] == "cells"]
+        return self.wsl.call(archive, "fetch", "--id", row["id"])
+
+    def archives(self):
+        return [r.body for r in self.linux.ledger.records(LINUX) if r.kind == "archive"]
+
+
+class BuildTests(ArchiveCase):
+    def test_it_is_built_from_a_sealed_export_and_its_hash_is_recorded(self):
+        with mock.patch.dict("os.environ", {"GH_TOKEN": "x", "ANTHROPIC_API_KEY": "x"}):
+            code, got = self.build()
+        self.assertEqual((code, got["result"]), (0, "built"), got)
+        (one,) = self.archives()
+        data = b"archive of a"
+        self.assertEqual((one["sha256"], one["size"], one["head"], one["qualified"], one["name"]),
+                         (hashlib.sha256(data).hexdigest(), len(data), self.head, heads.qualified(self.path, self.head), "vadgr-0.9.9.tar.gz"))
+        self.assertEqual((self.linux.home / one["place"]).read_bytes(), data)
+        self.assertEqual([r for r in self.linux.open() if r["what"] == "wsl-archive"], [])
+
+    def test_a_build_that_fails_records_none_and_stays_owed(self):
+        self.head = self.write({"broken": "x"})
+        self.publish()
+        self.owes()
+        code, got = self.build()
+        self.assertEqual((code, got["result"], "exit 5" in got["why"]), (1, "error", True))
+        self.assertEqual(self.archives(), [])
+        self.head = self.write({"broken": "x", "build.py": BUILD.replace("'broken'", "'other'")})
+        self.publish()
+        self.owes()
+        self.assertEqual(self.build()[1]["result"], "built")
+
+    def test_each_attempt_has_a_folder_of_its_own(self):
+        with mock.patch.object(archive.Producer, "run", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.build()
+        self.assertEqual(self.build()[1]["result"], "built")
+
+    def test_a_build_that_makes_none_or_two_is_an_error(self):
+        for change in ("os.makedirs('out')\n", BUILD.split("open('out")[0] + "open('out/a.tar.gz','w').write('1'); open('out/b.tar.gz','w').write('2')\n"):
+            self.head = self.write({"build.py": change if "import" in change else "import os\n" + change})
+            self.publish()
+            self.owes()
+            self.assertEqual(self.build()[1]["result"], "error")
+
+    def test_a_product_with_no_producer_says_so(self):
+        with mock.patch.dict(archive.PRODUCERS, clear=True):
+            self.assertIn("no producer", self.build()[1]["why"])
+
+    def test_only_a_linux_host_builds(self):
+        self.linux.platform = "wsl"
+        with mock.patch.object(archive, "host_platform", lambda: "wsl"):
+            (row,) = [r for r in self.linux.open() if r["what"] == "wsl-archive"]
+            self.assertEqual(self.linux.call(archive, "build", "--id", row["id"])[1]["result"], "error")
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(archive, "host_platform", lambda: "linux")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+
+class FetchTests(ArchiveCase):
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(archive, "host_platform", lambda: "linux")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_the_bytes_that_were_recorded(self):
+        self.build()
+        code, got = self.fetch()
+        self.assertEqual((code, got["result"]), (0, "fetched"), got)
+        self.assertEqual(Path(got["path"]).read_bytes(), b"archive of a")
+        self.assertEqual(self.copies, [("M1-GUEST", self.archives()[0]["place"])])
+
+    def test_one_that_is_here_is_not_copied_again(self):
+        self.build()
+        self.fetch()
+        self.assertEqual(self.fetch()[1]["result"], "fetched")
+        self.assertEqual(len(self.copies), 1)
+
+    def test_none_is_built_yet(self):
+        self.assertEqual(self.fetch()[1]["why"], "no producer for the WSL archive")
+
+    def torn(self):
+        place = self.linux.home / self.archives()[0]["place"]
+        place.write_bytes(b"torn")
+
+    def test_another_hash_is_refused_and_a_rebuild_is_owed(self):
+        self.build()
+        self.torn()
+        got = self.fetch()[1]
+        self.assertEqual((got["result"], "hash" in got["why"]), ("error", True))
+        self.assertFalse(any((self.wsl.home / "archives").glob("**/*.tar.gz")))
+        (row,) = [r for r in self.linux.open() if r["what"] == "wsl-archive"]
+        self.assertEqual(self.build()[1]["result"], "built")
+        self.assertEqual(self.fetch()[1]["result"], "fetched")
+
+    def test_a_copy_that_is_gone_owes_a_rebuild_too(self):
+        self.build()
+        (self.linux.home / self.archives()[0]["place"]).unlink()
+        self.there = False
+        self.assertEqual(self.fetch()[1]["result"], "error")
+        self.assertEqual(len([r for r in self.linux.open() if r["what"] == "wsl-archive"]), 1)
+
+    def test_no_answer_of_the_network_owes_nothing(self):
+        self.build()
+        self.answer, self.there = "connection timed out", None
+        self.assertEqual(self.fetch()[1]["result"], "error")
+        self.assertEqual([r for r in self.linux.open() if r["what"] == "wsl-archive"], [])
+
+    def test_a_copy_that_fails_while_the_file_is_there_is_tried_again(self):
+        self.build()
+        self.answer = "No space left on device"
+        self.assertEqual(self.fetch()[1]["result"], "error")
+        self.assertEqual([r for r in self.linux.open() if r["what"] == "wsl-archive"], [])
+
+    def test_a_rebuild_of_the_same_bytes_answers_the_refusal(self):
+        # A reproducible producer makes the same hash again.
+        self.build()
+        self.torn()
+        self.fetch()
+        self.assertEqual(self.build()[1]["result"], "built")
+        self.assertEqual([r for r in self.linux.open() if r["what"] == "wsl-archive"], [])
+        self.assertEqual(self.fetch()[1]["result"], "fetched")
+
+    def test_a_record_with_a_bad_hash_or_place_is_no_archive(self):
+        self.build()
+        good = self.archives()[0]
+        for bad in ({"sha256": ".."}, {"sha256": "A" * 64}, {"place": "../../etc/passwd"}, {"name": "../x.tar.gz"}, {"place": "elsewhere/x"}):
+            self.linux.ledger.append("archive", {**good, **bad})
+        self.linux.ledger.push()
+        got = self.fetch()[1]
+        self.assertEqual((got["result"], got.get("sha256")), ("fetched", good["sha256"]), got)
+
+    def test_a_rebuild_is_asked_by_the_host_that_owes_the_wsl_cells_and_by_no_other(self):
+        self.build()
+        rows = [r.body for r in self.mine.records(HOST) if r.kind == "obligation" and r.body["what"] == "wsl-archive"]
+        for stranger in (self.mac.ledger, self.joined("vadgr-zzz-01")):
+            stranger.append("obligation", {**rows[-1], "refused": [self.archives()[0]["sha256"]]})
+            stranger.push()
+            self.assertEqual([r for r in self.linux.open() if r["what"] == "wsl-archive"], [])
+
+    def test_a_refusal_counts_whatever_the_order_of_the_records_is(self):
+        self.build()
+        self.torn()
+        self.fetch()
+        from obligations.named import named
+        rows = self.mine.records(HOST) + self.linux.ledger.records(LINUX) + self.wsl.ledger.records(WSL)
+        for records in (rows, rows[::-1]):
+            self.assertEqual([a.left for a in named(records, LINUX) if a.body["what"] == "wsl-archive"], [["wsl-archive"]])
+
+
+class BindTests(ArchiveCase):
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(archive, "host_platform", lambda: "linux")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def run_wsl(self, artifact=None):
+        (row,) = [r for r in self.wsl.open() if r["what"] == "cells"]
+        folder = self.wsl.home / "evidence" / "item-1"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "a.txt").write_text("ran")
+        results = self.tmp / "wsl.json"
+        results.write_text(json.dumps({i: {"result": "pass", "observed": "x", "evidence": ["a.txt"]} for i in ("A1", "AW2")}))
+        more = ("--artifact", artifact) if artifact else ()
+        return self.wsl.call(cells, "record", "--id", row["id"], "--part", "A", "--results", str(results), *more)[1]
+
+    def unproved(self):
+        from obligations.runbook import parse
+        book = parse((self.path / f"E2E/{self.minor}/e2e.md").read_text(encoding="utf-8"))
+        records = self.mine.records(HOST) + self.linux.ledger.records(LINUX) + self.wsl.ledger.records(WSL)
+        return state.unproved(book, records, "item-1", "wsl", heads.qualified(self.path, self.head), ["A"])
+
+    def test_a_wsl_result_names_the_archive_that_it_tested(self):
+        self.build()
+        self.fetch()
+        sha = self.archives()[0]["sha256"]
+        for artifact, want in ((None, "error"), ("f" * 64, "error"), (sha, "pass")):
+            self.assertEqual(self.run_wsl(artifact)["result"], want, artifact)
+        self.assertEqual(self.unproved(), [])
+
+    def test_with_no_archive_there_is_no_result(self):
+        self.assertEqual(self.run_wsl("f" * 64)["why"], "no producer for the WSL archive")
+
+    def test_a_rebuild_voids_what_the_old_one_proved(self):
+        self.build()
+        self.fetch()
+        sha = self.archives()[0]["sha256"]
+        self.run_wsl(sha)
+        self.linux.ledger.append("archive", {**self.archives()[0], "sha256": "e" * 64})
+        self.linux.ledger.push()
+        self.assertEqual(self.unproved(), ["A"])
+
+    def test_a_result_needs_the_bytes_of_the_archive_on_this_host(self):
+        self.build()
+        sha = self.archives()[0]["sha256"]
+        got = self.run_wsl(sha)
+        self.assertEqual((got["result"], "fetch" in got["why"]), ("error", True), got)
+        self.fetch()
+        self.assertEqual(self.run_wsl(sha)["result"], "pass")
+
+    def test_an_archive_of_a_host_that_was_not_asked_proves_nothing(self):
+        self.build()
+        self.fetch()
+        good = self.archives()[0]
+        for stranger in (self.wsl.ledger, self.mac.ledger):
+            stranger.append("archive", {**good, "sha256": "a" * 64})
+            stranger.push()
+        self.assertEqual(state.archive(self.mine.records(HOST) + self.linux.ledger.records(LINUX) + self.wsl.ledger.records(WSL)
+                                       + self.mac.ledger.records("vadgr-macos-01"), "item-1", good["qualified"]).body["sha256"], good["sha256"])
+        self.assertEqual(self.run_wsl("a" * 64)["result"], "error")
+
+    def test_another_platform_needs_no_archive(self):
+        from ledger.records import Record
+        body = {"item": "item-1", "epoch": 4, "head": "h", "qualified": "q", "part": "A", "result": "pass", "cells": {}, "definitions": {}}
+        for platform, want in (("linux", ["A"]), ("wsl", [])):
+            records = [Record(id="1", host=LINUX, kind="cell", at="2026-12-04T00:00:00Z", body={**body, "platform": platform})]
+            self.assertEqual(list(state.newest(records, "item-1", platform, "q")), want, platform)
+
+
+if __name__ == "__main__":
+    unittest.main()

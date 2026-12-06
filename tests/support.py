@@ -1,0 +1,91 @@
+"""Shared fixtures for the ledger tests: a bare repository that stands in
+for GitHub, and real git everywhere else."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SKILL_ROOT = Path(__file__).resolve().parents[1]
+if str(SKILL_ROOT) not in sys.path:
+    sys.path.insert(0, str(SKILL_ROOT))
+
+
+_IDENTITY = Path(tempfile.gettempdir()) / "vadgr-test-identity.gitconfig"
+
+
+def git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+    """A git outside the library, with an identity of its own at the lowest rank,
+    a global config file: a test that commits in a clone stands for another
+    writer, and a repository's own identity still wins. A test that names its
+    own global file keeps it."""
+    if not _IDENTITY.exists():
+        _IDENTITY.write_text("[user]\n\tname = test\n\temail = test@vadgr.invalid\n", encoding="utf-8")
+    env = {**os.environ}
+    env.setdefault("GIT_CONFIG_GLOBAL", str(_IDENTITY))
+    return subprocess.run(
+        ["git", *args], cwd=cwd, check=check, capture_output=True, text=True, env=env
+    )
+
+
+def discard(path: Path) -> None:
+    """Git's object files are read-only, which Windows refuses to delete."""
+    def writable(function, failed, _):
+        os.chmod(failed, stat.S_IWRITE)
+        function(failed)
+
+    try:
+        shutil.rmtree(path, onerror=writable)
+    except OSError:
+        pass
+
+
+class FakeClock:
+    """A monotonic clock and a sleep that only move when told to."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+class RemoteCase(unittest.TestCase):
+    """Each test starts with an empty bare remote and no clones."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="vadgr-ledger-"))
+        self.remote = self.tmp / "remote.git"
+        git(self.tmp, "init", "--bare", "-q", str(self.remote))
+        self.remote_url = self.remote.as_uri()
+
+    def tearDown(self) -> None:
+        discard(self.tmp)
+
+    def ledger(self, host_id: str, **kwargs):
+        from ledger.store import Ledger
+
+        return Ledger(self.tmp / host_id, host_id, self.remote_url, **kwargs)
+
+    def joined(self, host_id: str, holder: str = "vadgr-win-01", **kwargs):
+        from ledger.records import Lease
+
+        led = self.ledger(host_id, **kwargs)
+        led.create_or_join(Lease(holder=holder, fencing_number=1, sequence=0, duration_s=900))
+        return led
+
+    def remote_records(self, host_id: str) -> list:
+        from ledger.store import Ledger
+
+        probe = Ledger(self.tmp / ("probe-" + host_id), "probe-" + host_id, self.remote_url)
+        probe.create_or_join(None)
+        return probe.records(host_id)

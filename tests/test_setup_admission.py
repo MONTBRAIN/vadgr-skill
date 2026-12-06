@@ -1,0 +1,219 @@
+import os
+import unittest
+from unittest import mock
+
+from tests import support  # noqa: F401  puts the skill on the path
+
+from commands.machine_lock import Holder, MachineLock, read_holder
+
+from tests.fake_github import DOCS
+from tests.test_setup_steps import LOCK_PLATFORM, StepsCase
+from tests.test_toolchain import Machine
+
+from commands import setup
+from commands.admission import Outcome
+
+PASS = [Outcome("a", "pass", "", "h1", 3, 12), Outcome("b", "pass", "", "h1", 1, 0)]
+FAIL = [PASS[0], Outcome("b", "fail", "exit 1", "h1", 1, 0)]
+BLOCKED = [PASS[0], Outcome("b", "blocked", "no producer", "", 0, 0)]
+
+
+class AdmissionCase(StepsCase):
+    def admitted_by(self, outcomes, *extra, **kwargs):
+        self.calls = []
+
+        def admit(work, platform, products):
+            self.calls.append((work.host_id, platform, products, (self.home / "enabled").exists()))
+            return outcomes
+
+        self.admit = admit
+        return self.run_setup(*extra, **kwargs)
+
+    def enabled(self) -> bool:
+        return (self.home / "enabled").exists()
+
+    def setup_states(self, host_id="vadgr-win-01") -> list[str]:
+        return [r["body"]["state"] for r in self.record(host_id) if r["kind"] == "setup"]
+
+
+class AdmissionTests(AdmissionCase):
+    def test_setup_admits_only_on_a_full_pass(self):
+        code, out = self.admitted_by(PASS)
+        self.assertEqual((code, self.states()[10]), (0, "pass"), out)
+        self.assertTrue(self.enabled())
+        self.assertEqual(self.setup_states(), ["waiting", "admitted"])
+        cells = [r["body"] for r in self.record() if r["kind"] == "admission"]
+        self.assertEqual(cells, [
+            {"cell": "a", "result": "pass", "why": "", "head": "h1", "seconds": 3, "count": 12},
+            {"cell": "b", "result": "pass", "why": "", "head": "h1", "seconds": 1, "count": 0}])
+
+    def test_a_failed_cell_is_not_a_host(self):
+        code, _ = self.admitted_by(FAIL)
+        self.assertEqual((code, self.states()[10]), (1, "refused"))
+        self.assertFalse(self.enabled())
+        self.assertEqual(self.setup_states(), ["waiting", "not a host"])
+        self.assertIn("b", self.reasons(10)[0])
+
+    def test_a_blocked_cell_waits(self):
+        code, _ = self.admitted_by(BLOCKED)
+        self.assertEqual((code, self.states()[10]), (1, "blocked"))
+        self.assertFalse(self.enabled())
+        self.assertEqual(self.setup_states()[-1], "waiting")
+        self.assertIn("no producer", self.reasons(10)[0])
+
+    def test_a_failure_wins_over_a_block(self):
+        self.admitted_by([FAIL[1], BLOCKED[1]])
+        self.assertEqual(self.setup_states()[-1], "not a host")
+
+    def test_no_cell_at_all_admits_nobody(self):
+        self.admitted_by([])
+        self.assertFalse(self.enabled())
+        self.assertNotEqual(self.setup_states()[-1], "admitted")
+
+    def test_a_second_run_keeps_the_admission_and_runs_no_cell(self):
+        self.admitted_by(PASS)
+        before = self.record()
+        code, _ = self.admitted_by(FAIL)
+        self.assertEqual((code, self.calls), (0, []))
+        self.assertTrue(self.enabled())
+        self.assertEqual(self.setup_states()[-1], "admitted")
+        # Only the steps record may differ, since step 10 of the first run was not in it.
+        self.assertEqual([r for r in self.record() if r["kind"] != "setup-steps"],
+                         [r for r in before if r["kind"] != "setup-steps"])
+
+    def test_readmit_removes_enabled_first_and_runs_again(self):
+        self.admitted_by(PASS)
+        code, _ = self.admitted_by(FAIL, "--readmit")
+        self.assertEqual(self.calls[0][3], False)
+        self.assertFalse(self.enabled())
+        self.assertEqual(self.setup_states()[-1], "not a host")
+        self.admitted_by(PASS, "--readmit")
+        self.assertTrue(self.enabled())
+        self.assertEqual(self.setup_states()[-1], "admitted")
+
+    def test_readmit_on_a_machine_that_is_now_refused_leaves_it_not_enabled(self):
+        self.admitted_by(PASS)
+        self.machine.github.scopes = "repo"
+        self.admitted_by(PASS, "--readmit")
+        self.assertFalse(self.enabled())
+
+    def test_a_plain_run_that_is_refused_does_not_remove_enabled(self):
+        self.admitted_by(PASS)
+        self.machine.github.scopes = "repo"
+        self.admitted_by(PASS)
+        self.assertTrue(self.enabled())
+
+    def test_a_blocked_step_is_never_admitted_and_runs_no_cell(self):
+        self.machine.machine = Machine(absent=["node"])
+        self.admitted_by(PASS, elevated=False)
+        self.assertEqual(self.calls, [])
+        self.assertFalse(self.enabled())
+        self.assertEqual(self.states()[10], "blocked")
+
+    def test_wsl_waits_for_an_archive(self):
+        self.admitted_by(PASS, "--host-id", "vadgr-wsl-01", platform="wsl")
+        self.assertEqual((self.calls, self.states()[10]), ([], "blocked"))
+        self.assertIn("archive", self.reasons(10)[0])
+        self.assertEqual(self.setup_states("vadgr-wsl-01"), ["waiting"])
+        self.assertIn("archive", [r for r in self.record("vadgr-wsl-01") if r["kind"] == "setup"][-1]["body"]["reason"])
+
+    def test_an_admission_that_cannot_be_recorded_enables_nothing(self):
+        real = setup.register.register
+
+        def register(ledger, state, reason, steps):
+            return "the ledger push is pending" if state == "admitted" else real(ledger, state, reason, steps)
+
+        with mock.patch.object(setup.register, "register", register):
+            code, _ = self.admitted_by(PASS)
+        self.assertEqual((code, self.states()[10]), (1, "blocked"))
+        self.assertFalse(self.enabled())
+
+    def test_a_ledger_that_refuses_the_cell_records_is_a_reason_not_a_crash(self):
+        real = setup.Ledger.append
+
+        def append(ledger, kind, body):
+            if kind == "admission":
+                raise setup.LedgerConflict("a stray file in the ledger clone")
+            return real(ledger, kind, body)
+
+        with mock.patch.object(setup.Ledger, "append", append):
+            code, _ = self.admitted_by(PASS)
+        self.assertEqual((code, self.states()[10]), (1, "blocked"))
+        self.assertIn("a stray file in the ledger clone", " ".join(self.reasons(10)))
+        self.assertFalse(self.enabled())
+
+    def test_a_readmit_that_cannot_read_the_control_branch_keeps_enabled(self):
+        # Nothing has run, so the host stays what the ledger says it is.
+        self.admitted_by(PASS)
+        (self.hub / f"{DOCS}.git").rename(self.tmp / "docs-gone.git")
+        code, _ = self.admitted_by(PASS, "--readmit")
+        self.assertEqual(code, 7)
+        self.assertTrue(self.enabled())
+
+    def test_an_admitted_host_with_a_step_now_blocked_stays_admitted_and_records_the_step(self):
+        # Only --readmit, a retirement or the host map take enabled away.
+        self.admitted_by(PASS)
+        self.machine.machine = Machine(absent=["node"])
+        code, _ = self.admitted_by(PASS, elevated=False)
+        self.assertEqual((code, self.calls), (1, []))
+        self.assertTrue(self.enabled())
+        self.assertEqual(self.setup_states()[-1], "admitted")
+        steps = [r for r in self.record() if r["kind"] == "setup-steps"][-1]["body"]["steps"]
+        self.assertEqual({s["step"]: s["state"] for s in steps}[4], "blocked")
+
+    def test_the_cells_run_under_the_machine_lock(self):
+        held = []
+
+        def admit(work, platform, products):
+            holder = read_holder(self.home)
+            held.append((holder.host_id, holder.cell) if holder else None)
+            return PASS
+
+        self.admit = admit
+        self.run_setup()
+        self.assertEqual(held, [("vadgr-win-01", "setup")])
+        self.assertIsNone(read_holder(self.home))
+
+    def test_the_tools_are_installed_under_the_machine_lock(self):
+        self.machine.machine = Machine(absent=["node"])
+        node = next(t for t in setup.toolchain.TOOLS if t.name == "node").install["windows"].commands
+        real, held = self.machine.machine, []
+
+        def machine(args, timeout_s):
+            if args in node:
+                holder = read_holder(self.home)
+                held.append(holder.cell if holder else None)
+            return real(args, timeout_s)
+
+        self.machine.machine = machine
+        self.run_setup()
+        self.assertEqual(held, ["setup"])
+
+    def test_a_machine_lock_held_by_another_cell_stops_setup_before_any_step(self):
+        # Another heavy cell, or a second setup on this home: nothing runs,
+        # and the next run starts again.
+        other = Holder(host_id="vadgr-win-01", session="s", cell="install", started_at="2026-12-03T00:00:00Z",
+                       pid=os.getpid())
+        with MachineLock(self.home, other, platform=LOCK_PLATFORM):
+            code, out = self.admitted_by(PASS)
+        self.assertEqual((code, self.calls), (1, []))
+        self.assertIn("install", " ".join(out))
+        self.assertFalse((self.home / "logs" / "setup.json").exists())
+        self.assertFalse(self.enabled())
+
+    def test_a_machine_lock_that_cannot_be_taken_is_a_reason_not_a_crash(self):
+        def refused(lock, timeout_s=None):
+            raise PermissionError(13, "Access is denied")
+
+        with mock.patch.object(setup.machine_lock.MachineLock, "acquire", refused):
+            code, out = self.admitted_by(PASS)
+        self.assertEqual((code, self.calls), (1, []))
+        self.assertIn("Access is denied", " ".join(out))
+
+    def test_the_cells_run_for_this_host(self):
+        self.admitted_by(PASS)
+        self.assertEqual(self.calls, [("vadgr-win-01", "windows", ["ORG/vadgr", "ORG/vadgr-mobile"], False)])
+
+
+if __name__ == "__main__":
+    unittest.main()

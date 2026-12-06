@@ -1,0 +1,161 @@
+"""What a host that is gone held goes to a live one, once."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Callable
+
+from commands.view import LedgerView
+from fleet.judge import newest, retired, since
+from fleet.verdicts import Verdict
+from gates.items import current
+from ledger import gitcmd
+from ledger import lease as L
+from ledger.records import Record
+from ledger.store import Ledger, LedgerUnreachable
+from obligations.named import Asked, named
+from supervisor.preflight import held_stop
+
+STOPS = ("owner", "budget", "not-enabled", "usage-limit", "cannot-start")
+
+
+class Hand:
+    def __init__(self, ledger: Ledger, view: LedgerView, *, constants: Callable[[], dict], holds: Callable[[], bool],
+                 date: Callable[[], datetime | None], keep: Callable[[list[Record], set[str]], list[dict]] = lambda records, retired: []):
+        self._ledger, self._view, self._keep = ledger, view, keep
+        self._constants, self._holds, self._date = constants, holds, date
+
+    def step(self, verdicts: dict[str, Verdict]) -> str | None:
+        if not self._holds():
+            return None
+        try:
+            self._view.refresh()
+            if self._view.halted() is not None:
+                return None
+            self._retire(verdicts)
+            self._items(verdicts)
+            self._asked(verdicts)
+            records = self._records()
+            for body in self._keep(records, retired(records)):
+                L.conductor_record(self._ledger, "judgement", body)
+            return None
+        except (LedgerUnreachable, ValueError, gitcmd.GitError, OSError) as exc:
+            return f"nothing is reassigned: {exc}"
+        except L.NotHolder:
+            return None                  # the role is gone, and so is the right to say it
+
+    def tell(self, lines: list[str]) -> None:
+        """What the owner needs from the fleet, as one record while it does not change."""
+        if not self._holds():
+            return
+        try:
+            self._view.refresh()
+        except LedgerUnreachable:
+            return
+        rows = self._rows()          # the hosts that status reads, and no other
+        told = [r for r in self._records() if r.host in rows and r.kind == "judgement" and not r.opaque
+                and r.body.get("what") == "needs-you"]
+        newest = max(told, key=L.place, default=None)
+        if (newest.body.get("lines") if newest is not None else []) == lines:
+            return
+        try:
+            L.conductor_record(self._ledger, "judgement", {"what": "needs-you", "lines": list(lines)})
+        except (L.NotHolder, LedgerUnreachable, gitcmd.GitError, OSError):
+            pass                     # the next pass says it again
+
+    # -- reading -----------------------------------------------------------------------
+
+    def _records(self) -> list[Record]:
+        me = self._ledger.host_id
+        return [r for r in self._view.all_records() if r.host != me] + self._ledger.records(me)
+
+    def _rows(self) -> dict[str, dict]:
+        return {h["host_id"]: h for h in (self._view.host_map() or {"hosts": []})["hosts"]}
+
+    def _gone(self, host: str, verdicts: dict[str, Verdict], records: list[Record]) -> bool:
+        dead = host in verdicts and verdicts[host].name in ("dead", "hiding")
+        return dead or host in retired(records) or host not in self._rows()
+
+    def _able(self, verdicts: dict[str, Verdict], records: list[Record]) -> list[str]:
+        """Who can take more work now."""
+        now, me, found = self._date(), self._ledger.host_id, []
+        for host in self._rows():
+            mine = [r for r in records if r.host == host]
+            state = [r.body.get("state") for r in mine if r.kind == "setup" and not r.opaque]
+            well = host == me or (host in verdicts and verdicts[host].name in ("idle", "healthy"))
+            if now is None or not well or state[-1:] != ["admitted"] or host in retired(records):
+                continue
+            if not any(held_stop(mine, kind, now) is not None for kind in STOPS):
+                found.append(host)
+        return found
+
+    def _held(self, records: list[Record]) -> dict[str, dict]:
+        """The newest assignment of each item that is not closed."""
+        found: dict[str, dict] = {}
+        for r in records:
+            b = r.body
+            if r.kind == "assignment" and not r.opaque and isinstance(b.get("item"), str) and type(b.get("epoch")) is int \
+                    and (b["item"] not in found or b["epoch"] >= found[b["item"]]["epoch"]):
+                found[b["item"]] = b
+        states = {item: current(records, item) for item in found}
+        return {item: b for item, b in found.items() if states[item] is None or states[item].state != "closed"}
+
+    # -- acting ------------------------------------------------------------------------
+
+    def _retire(self, verdicts: dict[str, Verdict]) -> None:
+        records, now, rows = self._records(), self._date(), self._rows()
+        gone = retired(records)
+        for r in records:
+            host = r.body.get("host") if r.kind == "retire-request" and not r.opaque else None
+            if isinstance(host, str) and host in rows and host != self._ledger.host_id and host not in gone:
+                L.conductor_record(self._ledger, "retirement", {"host": host, "reason": str(r.body.get("reason")), "by": "owner"})
+                gone.add(host)
+        for host, verdict in verdicts.items():
+            age = since(newest(records, "first-dead", host), now)
+            if verdict.name == "dead" and host not in gone and age is not None and age >= self._constants()["retirement_window_s"]:
+                L.conductor_record(self._ledger, "retirement", {"host": host, "reason": verdict.why, "by": "conductor"})
+
+    def _items(self, verdicts: dict[str, Verdict]) -> None:
+        records, rows = self._records(), self._rows()
+        held = self._held(records)
+        # A command line host compiles nothing, so it implements nothing.
+        able = [h for h in self._able(verdicts, records) if rows[h]["profile"] != "cli"]
+        load = {h: sum(b.get("host") == h for b in held.values()) for h in able}
+        for item, b in sorted(held.items()):
+            if able and isinstance(b.get("host"), str) and self._gone(b["host"], verdicts, records):
+                new = min(able, key=lambda h: (load[h], h))
+                load[new] += 1
+                L.conductor_record(self._ledger, "assignment", {"item": item, "host": new, "epoch": b["epoch"] + 1, "repos": b.get("repos", [])})
+
+    def _asked(self, verdicts: dict[str, Verdict]) -> None:
+        # A record that nobody can read names no host, so it is in no host's way.
+        records = [r for r in self._records() if not (r.opaque and r.kind in ("obligation", "request"))]
+        rows = self._rows()
+        able, held = self._able(verdicts, records), self._held(records)
+        for host in sorted({r.body.get("host") for r in records if r.kind in ("obligation", "request", "judgement") and not r.opaque} - {None}):
+            if not self._gone(host, verdicts, records):
+                continue
+            try:
+                asked = [a for a in named(records, host) if a.left]
+            except ValueError:
+                continue             # one host's record that cannot be read stops no other
+            for one in asked:
+                new = self._other(one, host, able, held, rows)
+                if new is not None:
+                    L.conductor_record(self._ledger, "judgement", {"what": "reassign", "id": one.id, "host": new, "item": one.body["item"]})
+                elif one.body.get("platform") and (host in retired(records) or host not in rows):
+                    self._no_host(one, records)
+
+    def _other(self, one: Asked, host: str, able: list[str], held: dict[str, dict], rows: dict[str, dict]) -> str | None:
+        assignee = held.get(one.body["item"], {}).get("host")
+        if one.body.get("platform"):
+            fit = [h for h in able if h != host and rows[h]["platform"] == one.body["platform"]]
+        else:
+            machine = rows.get(assignee, {}).get("machine_id")
+            fit = [h for h in able if h not in (host, assignee) and (one.body["what"] != "code-review" or rows[h]["machine_id"] != machine)]
+        return min(fit) if fit else None
+
+    def _no_host(self, one: Asked, records: list[Record]) -> None:
+        body = {"what": "no-host", "platform": one.body["platform"], "item": one.body["item"]}
+        if body not in [{k: v for k, v in r.body.items() if k != "lease"} for r in records if r.kind == "judgement"]:
+            L.conductor_record(self._ledger, "judgement", body)

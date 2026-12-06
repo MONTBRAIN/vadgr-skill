@@ -1,0 +1,84 @@
+"""The defects of the oracle: the minor plus the chain of commits that fixed it."""
+
+import unittest
+
+from oracle.defects import defects
+from oracle.signals import Signal
+
+
+def sig(kind: str, minor: str, at: str, commits: set, source: str, repo: str = "vadgr") -> Signal:
+    weight = 2 if kind == "quiet-fix" else 1
+    return Signal(kind, repo, minor, at, frozenset(commits), weight, source)
+
+
+REVERT = sig("revert", "0.7.8", "2027-01-02T00:00:00Z", {"c1", "r1"}, "revert:c1")
+FIX = sig("quiet-fix", "0.7.8", "2027-01-01T00:00:00Z", {"r1"}, "quiet-fix:r1")
+PATCH = sig("patch", "0.7.9", "2027-01-03T00:00:00Z", {"c1", "x"}, "patch:v0.7.9")
+
+
+class DefectTests(unittest.TestCase):
+    def test_a_revert_and_its_patch_are_one_defect_of_weight_one(self):
+        (one,) = defects([REVERT, PATCH])
+        self.assertEqual((one.weight, one.kinds, one.minors, one.at, one.key),
+                         (1, ("patch", "revert"), ("0.7.8",), REVERT.at, "revert:c1"))
+
+    def test_a_quiet_fix_weighs_two_and_still_two_with_its_patch_and_revert(self):
+        self.assertEqual([d.weight for d in defects([FIX])], [2])
+        (one,) = defects([FIX, REVERT, PATCH])
+        self.assertEqual((one.weight, one.key), (2, "quiet-fix:r1"))
+
+    def test_two_unrelated_reverts_are_two(self):
+        other = sig("revert", "0.7.8", "2027-01-02T01:00:00Z", {"c2", "r2"}, "revert:c2")
+        self.assertEqual(len(defects([REVERT, other])), 2)
+
+    def test_one_patch_of_two_chains_leaves_two(self):
+        other = sig("revert", "0.7.8", "2027-01-02T01:00:00Z", {"c2", "r2"}, "revert:c2")
+        patch = sig("patch", "0.7.9", "2027-01-03T00:00:00Z", {"c1", "c2"}, "patch:v0.7.9")
+        found = defects([REVERT, other, patch])
+        self.assertEqual(sorted(d.key for d in found), ["revert:c1", "revert:c2"])
+        self.assertTrue(all("patch" in d.kinds for d in found))
+
+    def test_a_patch_attaches_by_its_line_without_a_shared_commit(self):
+        regression = sig("regression", "0.7.8", "2027-01-02T00:00:00Z", {"head"}, "regression:i:linux:A1")
+        (one,) = defects([regression, PATCH])
+        self.assertEqual(one.kinds, ("patch", "regression"))
+
+    def test_a_patch_of_another_line_or_repository_does_not_attach(self):
+        for patch in (sig("patch", "0.8.1", "2027-01-03T00:00:00Z", {"y"}, "patch:v0.8.1"),
+                      sig("patch", "0.7.9", "2027-01-03T00:00:00Z", {"c1"}, "patch:v0.7.9", repo="vadgr-mobile")):
+            self.assertEqual(len(defects([REVERT, patch])), 2, patch)
+
+    def test_an_old_defect_takes_the_lowest_later_patch_and_a_second_later_patch_is_a_defect_of_its_own(self):
+        second = sig("patch", "0.7.10", "2027-01-04T00:00:00Z", {"y"}, "patch:v0.7.10")
+        found = {d.key: d for d in defects([REVERT, second, PATCH])}
+        self.assertEqual(sorted(found), ["patch:v0.7.10", "revert:c1"])
+        self.assertIn("patch:v0.7.9", found["revert:c1"].sources)
+
+    def test_a_patch_before_the_defect_is_not_its_patch(self):
+        late = sig("regression", "0.7.8", "2027-01-04T00:00:00Z", {"head"}, "regression:i:linux:A1")
+        found = defects([late, PATCH])
+        self.assertEqual(sorted(d.key for d in found), ["patch:v0.7.9", "regression:i:linux:A1"])
+
+    def test_a_patch_of_another_line_with_a_higher_third_digit_does_not_attach(self):
+        old = sig("revert", "0.6.1", "2027-01-02T00:00:00Z", {"c4", "r4"}, "revert:c4")
+        self.assertEqual(len(defects([old, PATCH])), 2)
+
+    def test_signals_of_two_repositories_sharing_a_commit_are_two(self):
+        twin = sig("revert", "0.7.8", "2027-01-02T00:00:00Z", {"c1", "r1"}, "revert:c1", repo="vadgr-mobile")
+        self.assertEqual(len(defects([REVERT, twin])), 2)
+
+    def test_a_lone_patch_is_one_defect_with_its_own_minor(self):
+        (one,) = defects([PATCH])
+        self.assertEqual((one.key, one.minors, one.weight, one.at), ("patch:v0.7.9", ("0.7.9",), 1, PATCH.at))
+
+    def test_a_defect_that_gains_an_earlier_signal_changes_key(self):
+        self.assertEqual(defects([REVERT])[0].key, "revert:c1")
+        self.assertEqual(defects([REVERT, FIX])[0].key, "quiet-fix:r1")
+
+    def test_an_empty_minor_is_not_listed(self):
+        unreleased = sig("revert", "", "2027-01-02T00:00:00Z", {"c3", "r3"}, "revert:c3")
+        self.assertEqual(defects([unreleased])[0].minors, ())
+
+
+if __name__ == "__main__":
+    unittest.main()

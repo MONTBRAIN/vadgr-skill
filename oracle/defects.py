@@ -1,0 +1,56 @@
+"""The defects of the oracle: the minor plus the chain of commits that fixed it, each counted
+once, with its weight."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from oracle.signals import Signal, number
+
+
+@dataclass(frozen=True)
+class Defect:
+    key: str
+    repo: str
+    minors: tuple
+    at: str
+    weight: int
+    kinds: tuple
+    sources: tuple
+
+
+def _first(signals: list[Signal]) -> Signal:
+    return min(signals, key=lambda s: (s.at or "", s.source))
+
+
+def _above(patch: Signal, minors: list[str]) -> bool:
+    """Above one of the minors on the same line: the same first two digits, a higher third."""
+    mine = number(patch.minor)
+    return mine is not None and any((n := number(m)) is not None and n[:2] == mine[:2] and n[2] < mine[2] for m in minors)
+
+
+def defects(found: list[Signal]) -> list[Defect]:
+    chains: list[list[Signal]] = []
+    for one in sorted((s for s in found if s.kind != "patch"), key=lambda s: (s.at or "", s.source)):
+        same = [c for c in chains if c[0].repo == one.repo and any(s.commits & one.commits for s in c)]
+        chains = [c for c in chains if c not in same] + [[s for c in same for s in c] + [one]]
+    patches = sorted((s for s in found if s.kind == "patch"), key=lambda s: number(s.minor) or (0, 0, 0))
+    taken: set[str] = set()
+    out = []
+    for chain in sorted(chains, key=lambda c: (_first(c).at or "", _first(c).source)):
+        first = _first(chain)
+        minors = [s.minor for s in chain if s.minor]
+        own = {s.source[len("revert:"):] for s in chain if s.kind == "revert"}
+        fits = [p for p in patches if p.repo == first.repo and p.at is not None and p.at > (first.at or "")
+                and (_above(p, minors) or own & p.commits)]
+        chosen = fits[0] if fits else None
+        if chosen is not None:
+            taken.add(chosen.source)
+        kinds = {s.kind for s in chain} | ({"patch"} if chosen else set())
+        out.append(Defect(first.source, first.repo, tuple(sorted(set(minors), key=number)), first.at or "",
+                          2 if "quiet-fix" in kinds else 1, tuple(sorted(kinds)),
+                          tuple(sorted({s.source for s in chain} | ({chosen.source} if chosen else set())))))
+    for p in patches:
+        if p.source not in taken:
+            out.append(Defect(p.source, p.repo, (p.minor,), p.at or "", 1, ("patch",), (p.source,)))
+    return sorted(out, key=lambda d: (d.at, d.key))

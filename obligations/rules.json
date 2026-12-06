@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "repos": {
+    "vadgr": [{"path": "^(README|AGENTS|CLAUDE)\\.md$", "owes": [], "why": "no build reads these documents"}],
+    "vadgr-computer-use": [{"path": "^(AGENTS|CLAUDE)\\.md$", "owes": [], "why": "no build reads these documents; README.md is package metadata"}],
+    "vadgr-mobile": [{"path": "^(README|AGENTS|CLAUDE)\\.md$", "owes": [], "why": "no build reads these documents"}]
+  }
+}

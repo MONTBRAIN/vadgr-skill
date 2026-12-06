@@ -1,0 +1,420 @@
+"""The supervisor's process: the lock first, and then one cycle after another until it
+is stopped.
+
+    python supervisor/process.py --home <VADGR_HOME>
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from commands import host as H  # noqa: E402
+from commands.clones import ensure_clone  # noqa: E402
+from commands.machine_lock import host_platform  # noqa: E402
+from commands.probes import Probe, run_tool  # noqa: E402
+from commands.protections import Api  # noqa: E402
+from commands.register import heartbeat  # noqa: E402
+from commands.view import LedgerView  # noqa: E402
+from effects.authority import ESCALATION, LABEL, Authority  # noqa: E402
+from effects.runner import Runner  # noqa: E402
+from effects.tools import Tools  # noqa: E402
+from effects.kinds import KINDS  # noqa: E402
+from effects.run import tools  # noqa: E402
+from fleet import keep  # noqa: E402
+from fleet.beats import Beats  # noqa: E402
+from fleet.cannot import Cannot  # noqa: E402
+from fleet.chore import Fleet  # noqa: E402
+from fleet.hand import Hand  # noqa: E402
+from fleet.judge import Judge  # noqa: E402
+from fleet.relay import Relay  # noqa: E402
+from oracle.brake import Oracle  # noqa: E402
+from oracle.read import read as oracle_read  # noqa: E402
+from fleet.watch import Watch  # noqa: E402
+from ledger import gitcmd  # noqa: E402
+from gates.desk import Unjudged  # noqa: E402
+from gates.mode import settings_of  # noqa: E402
+from ledger.lease import HolderClock, LeaseObserver, conductor_record  # noqa: E402
+from ledger.store import (Ledger, LedgerAbsent, LedgerConflict, LedgerUnreachable,  # noqa: E402
+                          PushOutcome)
+from phone.arbiter import Arbiter  # noqa: E402
+from phone.bridge import Bridge  # noqa: E402
+from phone.use import chore as phone_chore  # noqa: E402
+from phone import said as phone_said  # noqa: E402
+from supervisor import detached, machine, ticks, worktrees  # noqa: E402
+from supervisor.agent_cli import AgentCli  # noqa: E402
+from supervisor.alive import Phase, Stamp  # noqa: E402
+from supervisor.children import Children  # noqa: E402
+from supervisor.config import CONFIG, Clone, Config, read_config, write_config  # noqa: E402,F401
+from supervisor.cycle import Cycle, Parts, say_enabled  # noqa: E402
+from supervisor.facts import inputs  # noqa: E402
+from supervisor.handover import ACK, REQUEST, Handover, Pin  # noqa: E402
+from supervisor.heartbeat import Heartbeat  # noqa: E402
+from supervisor.loop import CannotBeNamed, Supervisor  # noqa: E402
+from supervisor.machine import Process  # noqa: E402
+from supervisor.pairs import PairStore, SkillClone, commit_of  # noqa: E402
+from supervisor.preflight import check, read_model  # noqa: E402
+from supervisor.recovery import Recovery, listed  # noqa: E402
+from supervisor.scan import Scanner  # noqa: E402
+from supervisor.lead import Lead  # noqa: E402
+from supervisor.renewal import Renewal  # noqa: E402
+from supervisor.sessions import MAIN_TOKEN, Sessions  # noqa: E402
+from supervisor.snapshot import Snapshots  # noqa: E402
+from supervisor.spend import Spend, github_day, github_time  # noqa: E402
+from supervisor.starts import Backoff, Starts  # noqa: E402
+from supervisor.state import State  # noqa: E402
+from supervisor.stuck import Stuck  # noqa: E402
+from supervisor.worktrees import Registry, refreshed, snapshot_chore, unlock, unlock_chore  # noqa: E402
+
+SKILL = Path(__file__).resolve().parents[1]
+_POLL_S = 0.2
+
+
+def copy_hash(root: Path = SKILL) -> str:
+    """Of the code that runs, which is what a failed start is counted against."""
+    found = hashlib.sha256()
+    for path in sorted(root.rglob("*.py"), key=lambda p: p.relative_to(root).as_posix()):
+        name = path.relative_to(root).as_posix()
+        if not name.startswith("tests/"):
+            data = path.read_bytes()
+            found.update(f"{name}\0{len(data)}\0".encode() + data)
+    return found.hexdigest()
+
+
+def bridge_of(home: Path, host_id: str, config: Config, host_map: Callable[[], dict | None], values: dict) -> Bridge:
+    """The phone's sweep reads the beats from the snapshot store, where every supervisor writes them."""
+    return Bridge(Arbiter(home, stale_s=values["stale_limit_s"]), host_id, host_map, Beats(config.store_url, home / "beats-phone.git"),
+                  interval_s=values["lease_renewal_interval_s"], monotonic=time.monotonic)
+
+
+def beats_of(home: Path, config: Config) -> Beats:
+    """Every host's heartbeat, read where the supervisor writes it: the snapshot store."""
+    return Beats(config.store_url, home / "beats.git")
+
+
+def ledger_of(home: Path, host_id: str, config: Config) -> Ledger:
+    return Ledger(home / "ledger", host_id, config.ledger_url, lock_path=home / "ledger.lock")
+
+
+def reclone(home: Path, host_id: str, config: Config) -> Callable[[Path], str | None]:
+    def again(path: Path) -> str | None:
+        if path == home / "ledger":
+            try:
+                ledger_of(home, host_id, config).create_or_join(None)
+                return None
+            except (LedgerAbsent, LedgerUnreachable, LedgerConflict, gitcmd.GitError, OSError) as exc:
+                return str(exc)
+        for clone in config.clones:
+            if path == home / clone.path:
+                return ensure_clone(path, clone.origin, clone.upstream)
+        return f"{path.name} is not a clone of this host"
+    return again
+
+
+def escalate(ledger: Ledger, runner: Runner | None, home_repo: str, now) -> Callable[[str, str], None]:
+    def write(condition: str, why: str) -> None:
+        # The reason changes and may name a path, so the issue, which is found again
+        # by its text, holds none of it.
+        try:
+            ledger.append("escalation", {"condition": condition, "why": why})
+            ledger.push()
+        except (gitcmd.GitError, OSError):
+            if runner is None:
+                raise
+        if runner is None:
+            return
+        body = f"`{condition}` on `{ledger.host_id}`, {now():%Y-%m-%d}. The reason is in the ledger of that host."
+        result = runner.perform("issue", {"repo": home_repo, "label": LABEL, "title": f"{ledger.host_id}: {condition}",
+                                          "body": body}, "an escalation", ESCALATION)
+        if result.state != "done":
+            raise RuntimeError(result.why)
+    return write
+
+
+def _recorder(ledger: Ledger) -> Callable[[str, dict], None]:
+    def record(kind: str, body: dict) -> None:
+        ledger.append(kind, body)
+        ledger.push()
+    return record
+
+
+def _snapshots(home: Path, host_id: str, config: Config, ledger: Ledger, view: LedgerView, values: dict) -> Snapshots:
+    def holds(worktree) -> bool:
+        return refreshed(view) is None and worktrees.holds(view, host_id, worktree.item, worktree.epoch)
+
+    return Snapshots(home, ledger, config.store_url, host_id, scan=Scanner(home), holds=holds,
+                     interval_s=values["wip_snapshot_interval_s"])
+
+
+def _reporting(sessions: Sessions) -> tuple[str | None, datetime] | None:
+    """The live main session, and when it started."""
+    main = sessions.live_main()
+    if main is None or main.process is None:
+        return None
+    return main.session_id, datetime.strptime(main.at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
+def _pending(ledger: Ledger) -> str | None:
+    if ledger.pending() == 0:
+        return None
+    outcome = ledger.push()
+    return None if outcome is PushOutcome.PUSHED else f"the ledger push is {outcome.value}"
+
+
+def _wait_for(supervisor: Supervisor, old: Process, platform: str) -> bool:
+    """The lock, from that one process and from no other."""
+    while True:
+        lives = old.alive(platform)
+        if supervisor.start():
+            return True
+        if not lives:
+            return False
+        time.sleep(_POLL_S)
+
+
+def _ready(home: Path, host_id: str, config: Config) -> None:
+    """The dry preflight of a new copy: its own files and the local control files, and
+    no network. It raises when it cannot run."""
+    view = LedgerView(home / "ledger", control_branch=config.control_branch)
+    view.constants(), view.host_map(), view.skill_pin(host_id)
+    if PairStore(home, SkillClone(home / "skill")).read() is None:
+        raise ValueError("the record of the pairs cannot be read")
+
+
+def _start_copy(home: Path, store: PairStore, me: Process) -> Callable[[str, str], subprocess.Popen]:
+    def start(commit: str, rid: str) -> subprocess.Popen:
+        with detached.log_of(home, "handover") as log:
+            return detached.start([sys.executable, "-B", str(store.folder(commit) / "supervisor" / "process.py"), "--home",
+                                   str(home), "--handover", rid, "--old", json.dumps(me.to_dict())], log)
+    return start
+
+
+def oracle_chore(home: Path, api, ledger: Ledger, judging: LedgerView, view: LedgerView, may_act: Callable[[], bool],
+                 constants: Callable[[], dict], raise_it: Callable[[str, str], None]) -> Oracle:
+    """The oracle of this host's clones, which acts only while this host holds the lease and HALT
+    is absent. Its own thread does the reading and never fetches into the ledger clone, which only
+    the cycle fetches; it works from the records the cycle fetched last."""
+
+    def github_now() -> str:
+        when = github_time(api)
+        if when is None:
+            raise ValueError("GitHub's clock cannot be read")
+        return when.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def mine_and_theirs() -> list:
+        return [r for r in judging.all_records() if r.host != ledger.host_id] + ledger.records(ledger.host_id)
+
+    def records() -> list:
+        try:
+            judging.refresh()
+        except LedgerUnreachable as exc:
+            raise ValueError(f"the ledger cannot be read: {exc}") from exc
+        return mine_and_theirs()
+
+    def reading(first_seen: dict):
+        try:
+            settings = settings_of(judging)
+        except Unjudged as exc:
+            raise ValueError(str(exc)) from exc
+        return oracle_read(home, settings, api, mine_and_theirs(), github_now(), first_seen)
+
+    return Oracle(record=lambda kind, body: conductor_record(ledger, kind, body), records=records, reading=reading,
+                  constants=constants, holds=lambda: may_act() and view.halted() is None, raise_it=raise_it,
+                  monotonic=time.monotonic, now=github_now)
+
+
+def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], Probe] = read_model,
+        agent: Callable[[], Probe] | None = None, handover: tuple[str, Process] | None = None) -> int:
+    home, platform = Path(home), host_platform()
+    host = H.load(home)
+    if host is None:
+        print("this machine carries no host")
+        return H.NO_HOST
+    config = read_config(home)
+    if config is None:
+        print("the supervisor's configuration cannot be read: run setup")
+        return H.UNREADABLE
+    supervisor = Supervisor(home, platform)
+    try:
+        if handover is not None:
+            rid, old = handover
+            _ready(home, host.host_id, config)
+            supervisor.state.write(ACK, {"schema": 1, "id": rid})
+            taken = _wait_for(supervisor, old, platform)
+        else:
+            taken = supervisor.start()
+        if not taken:
+            print("supervisor already running")
+            return 0
+    except CannotBeNamed as exc:
+        print(exc)
+        return 1
+    beats = None
+    try:
+        ledger = ledger_of(home, host.host_id, config)
+        view, record = LedgerView(home / "ledger", control_branch=config.control_branch), _recorder(ledger)
+        # Whoever wrote them is gone.
+        supervisor.state.remove(REQUEST)
+        supervisor.state.remove(ACK)
+        clone = SkillClone(home / "skill")
+        store, running = PairStore(home, clone), commit_of(SKILL, home)
+        copy, cli = running or copy_hash(), AgentCli(run)
+        stamp = Stamp(supervisor.state, supervisor.process, supervisor.nonce, copy)
+        stamp.set(Phase("repairing", "the start"))
+        facts = inputs(home, host.host_id, config.control_branch, run=run, model=model, agent=agent)
+
+        def beat(phase: Phase) -> str | None:
+            mine = ticks.read(supervisor.state, supervisor.state.read_text(MAIN_TOKEN) or "")
+            doing = mine.doing if mine.boot == machine.boot_id(platform) else None
+            # In the snapshot store: a beat every 2 minutes per host would take
+            # most of the push rate of the repository that holds the ledger.
+            return heartbeat(config.store_url, host.host_id, phase.name, phase.reason, nonce=supervisor.nonce, until=phase.until, more={
+                "ticks": mine.completed, "outside": phase.outside, "copy": copy, "doing": None if doing is None else {
+                    "kind": doing.kind, "item": doing.item, "id": f"{mine.token[:8]}-{doing.since}", "left_s": doing.until - time.monotonic()}})
+
+        from revival.launcher import marker_chore
+
+        def build(values: dict) -> Cycle:
+            raise_it = escalate(ledger, runner, config.home_repo, facts.now)
+            if beats.period_s != values["heartbeat_period_s"]:
+                beats.period_s = values["heartbeat_period_s"]
+                beats.beat_now()         # not after the old period
+            hand.hang_s = values["supervisor_hang_limit_s"]
+            snaps.interval_s, renewal.interval_s = values["wip_snapshot_interval_s"], values["lease_renewal_interval_s"]
+            renewal.stuck_s, clock.window = values["stuck_threshold_s"], values["holder_safety_window_s"]
+            observer.window = values["observer_takeover_window_s"]
+            cannot.stale_s = bridge.arbiter.stale_s = values["stale_limit_s"]
+            bridge.interval_s = values["lease_renewal_interval_s"]
+            watch.stale_s, fleet.interval_s = values["stale_limit_s"], values["lease_renewal_interval_s"]
+            stuck.stuck_s, stuck.past_stuck_s = values["stuck_threshold_s"], values["supervisor_restart_past_stuck_s"]
+            stuck.past_declared_s = values["supervisor_restart_past_declared_s"]
+            children.grace_s, children.longest_s = values["stuck_grace_s"], values["longest_declared_duration_s"]
+            return Cycle(Parts(
+                state=supervisor.state, sessions=sessions, stamp=stamp,
+                recovery=Recovery(home, platform, worktree_keys=lambda: [w.key for w in registry.read()],
+                                  clones=[home / "ledger", *(home / c.path for c in config.clones)],
+                                  git_running=lambda: machine.git_running(platform),
+                                  reclone=reclone(home, host.host_id, config), touch=stamp.touch,
+                                  vital=[home / "ledger"]),
+                preflight=lambda: check(facts), starts=Starts(supervisor.state, copy),
+                backoff=Backoff(values["backoff_initial_s"], values["backoff_max_s"]),
+                ticks=lambda token: ticks.read(supervisor.state, token).completed, log=lambda entry: cli.log(entry.id) if entry.id else "",
+                boot=lambda: machine.boot_id(platform), beat=beats.beat_now,
+                escalate=raise_it,
+                chores={"stuck": stuck.step, "snapshots": snapshots, "lease": led.step, "spend": spend.step, "launcher": marker_chore(home, record, raise_it), "pin": pin.step, "children": children.step,
+                        "unlock": unlock_chore(home, lambda: machine.git_running(platform)),
+                        "fleet": fleet.step, "relay": relay.step, "oracle": oracle.step, "bridge": bridge.step, "phone": phone, "phone-said": phone_says, "cannot": lambda: cannot.step(stamp.phase, ticked()),
+                        "enabled": lambda: say_enabled(ledger, facts.enabled(), facts.now()),
+                        "ledger": lambda: _pending(ledger)},
+                failed_limit=values["failed_start_limit"], grace_s=values["stale_limit_s"], now=facts.now,
+                monotonic=time.monotonic, gate=pin.gate, limit=pin.limit, completed=pin.completed,
+                unlock=lambda: unlock(home, lambda: machine.git_running(platform))))
+
+        runner, api = None, Api(run)
+        if config.home_repo:
+            authority = Authority(view, host.host_id, config.home_repo)
+            runner = Runner(home, ledger, platform, guard=authority.halted, authority=authority.why_not,
+                            tools=Tools(api, lambda repo: "", lambda repo: ""))
+        values = view.constants()
+        sessions = Sessions(home, platform, supervisor.nonce, cli, copy)
+        registry = Registry(home)
+        stuck = Stuck(supervisor.state, sessions, stuck_s=values["stuck_threshold_s"],
+                      past_stuck_s=values["supervisor_restart_past_stuck_s"],
+                      past_declared_s=values["supervisor_restart_past_declared_s"],
+                      boot=lambda: machine.boot_id(platform), monotonic=time.monotonic)
+        snaps = _snapshots(home, host.host_id, config, ledger, view, values)
+        snapshots = snapshot_chore(home, snaps, listed=lambda key: listed(supervisor.state, key), touch=stamp.touch)
+        clock = HolderClock(values["holder_safety_window_s"], time.monotonic)
+        observer = LeaseObserver(values["observer_takeover_window_s"], time.monotonic)
+        renewal = Renewal(ledger, clock, observer, interval_s=values["lease_renewal_interval_s"],
+                          stuck_s=values["stuck_threshold_s"])
+        led = Lead(supervisor.state, ledger, renewal, token=lambda: supervisor.state.read_text(MAIN_TOKEN),
+                   boot=lambda: machine.boot_id(platform), monotonic=time.monotonic)
+        spend = Spend(home, ledger, today=lambda: github_day(api), ceiling=lambda: values["daily_spend_usd_per_host"],
+                      live=lambda: _reporting(sessions), now=facts.now)
+        children = Children(home, sessions, preflight=lambda: check(facts), grace_s=values["stuck_grace_s"],
+                            longest_s=values["longest_declared_duration_s"], monotonic=time.monotonic)
+        hand = Handover(home, platform, store, clone, running, start=_start_copy(home, store, supervisor.process),
+                        hang_s=values["supervisor_hang_limit_s"], touch=stamp.touch, record=record)
+        pin = Pin(store, clone, running, lambda: view.skill_pin(host.host_id), hand,
+                  children=lambda: len(sessions.children()))
+        cannot = Cannot(ledger, stale_s=values["stale_limit_s"], now=facts.now, monotonic=time.monotonic)
+
+        def ticked() -> bool:
+            main = sessions.live_main()
+            return main is not None and ticks.read(supervisor.state, main.token).completed > 0
+
+        bridge = bridge_of(home, host.host_id, config, view.host_map, values)
+
+        def sessions_live() -> set[str]:
+            main = sessions.live_main()
+            return {e.token for e in sessions.children()} | ({main.token} if main is not None else set())
+
+        phone = phone_chore(home, host.host_id, supervisor.nonce, sessions_live, lambda: view)
+        phone_says = phone_said.chore(host.host_id, view.host_map, bridge.arbiter.holder, lambda: phone_said.device(run),
+                                      lambda: next((r.body for r in reversed(ledger.records(host.host_id))
+                                                    if r.kind == "phone" and not r.opaque), None),
+                                      lambda body: record("phone", body))
+        watch = Watch(supervisor.state, stale_s=values["stale_limit_s"], boot=lambda: machine.boot_id(platform), monotonic=time.monotonic)
+        judging = LedgerView(home / "ledger", control_branch=config.control_branch)
+        shared = {"constants": lambda: values, "holds": renewal.may_act, "date": lambda: github_time(api)}
+        fleet = Fleet(Judge(ledger, judging, beats=beats_of(home, config), watch=watch, **shared),
+                      Hand(ledger, judging, **shared, keep=lambda records, gone: [
+                          *(body for body, _, _ in keep.branches(home, config, records)),
+                          *keep.intents(records, gone, lambda kind, fields: KINDS[kind].look(tools(home, run), fields))]), interval_s=values["lease_renewal_interval_s"], monotonic=time.monotonic)
+        relay = Relay(ledger, judging, api, holds=renewal.may_act, home_repo=config.home_repo,
+                      interval_s=values["lease_renewal_interval_s"], monotonic=time.monotonic)
+
+        oracle = oracle_chore(home, api, ledger, judging, view, renewal.may_act, lambda: values,
+                              lambda condition, why: escalate(ledger, runner, config.home_repo, facts.now)(condition, why))
+        beats = Heartbeat(beat, lambda: stamp.phase, values["heartbeat_period_s"])
+        cycle = build(values)
+        beats.start()
+        while True:
+            cycle.once()
+            if hand.gone:
+                return 0
+            try:
+                view.refresh_control()       # whatever the owner wrote, with a session live or not
+            except LedgerUnreachable:
+                pass                         # the last one that was read holds
+            fresh = view.constants()
+            if fresh != values:
+                values, cycle = fresh, build(fresh)
+            if stop.wait(values["supervisor_cycle_s"]):
+                return 0
+    finally:
+        if beats is not None:
+            beats.stop()
+        supervisor.close()
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="supervisor/process.py")
+    parser.add_argument("--home", required=True, type=Path)
+    parser.add_argument("--handover", metavar="ID")
+    parser.add_argument("--old")
+    args = parser.parse_args(argv)
+    stop = threading.Event()
+    for name in ("SIGTERM", "SIGINT", "SIGBREAK"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), lambda *_: stop.set())
+    if args.handover is None:
+        return run(args.home, stop=stop)
+    return run(args.home, stop=stop, handover=(args.handover, Process.from_dict(json.loads(args.old))))
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
