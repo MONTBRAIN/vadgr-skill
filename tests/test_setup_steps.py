@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.control_support import VERSION_ONE
-from tests.fake_github import BOT, CEILING, DOCS, PRODUCTS, SETTINGS, STORE, FakeGitHub, empty_home
+from tests.fake_github import BOT, CEILING, DOCS, PRODUCTS, SETTINGS, SKILL, STORE, FakeGitHub, empty_home
 from tests.support import git
 from tests.test_clones import HubCase
 from tests.test_toolchain import Machine
@@ -101,8 +101,10 @@ class StepsCase(HubCase):
         git(self.owner, "push", "-q", "origin", "control")
 
     def run_setup(self, *extra, platform="windows", hostname="M1", elevated=True) -> tuple[int, list[str]]:
-        if not self.skill.exists():
-            git(self.tmp, "clone", "-q", self.url(DOCS), str(self.skill))
+        docs = self.home / "repos" / "docs"
+        for path, repo in ((self.skill, SKILL), (docs, DOCS)):      # the bootstrap's two clones
+            if not path.exists():
+                git(self.tmp, "clone", "-q", self.url(repo), str(path))
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), \
                 mock.patch.object(setup, "host_platform", lambda: platform), \
@@ -114,7 +116,7 @@ class StepsCase(HubCase):
                 mock.patch.object(setup, "sleep", self.clock.sleep), \
                 mock.patch.object(setup, "Unit", self.unit), mock.patch.object(setup, "supervise", self.supervise), \
                 mock.patch.object(setup.admission, "admit", self.admit):
-            code = setup.main(["--home", str(self.home), "--clone", str(self.skill),
+            code = setup.main(["--home", str(self.home), "--clone", str(docs), "--skill", str(self.skill),
                                "--github-url", self.hub.as_uri(), *extra])
         return code, out.getvalue().splitlines()
 
@@ -138,7 +140,7 @@ class FullRunTests(StepsCase):
         self.assertEqual(self.states(), {1: "pass", 2: "pass", 3: "pass", 4: "pass", 5: "pass", 6: "pass", 7: "pass",
                                          8: "pass", 9: "pass", 10: "blocked"}, out)
         self.assertEqual(code, 1)
-        for name in ("vadgr", "vadgr-mobile", "docs"):
+        for name in ("vadgr", "vadgr-mobile", "docs", "skill"):
             self.assertTrue((self.home / "repos" / name / ".git").exists(), name)
             self.assertEqual(git(self.home / "repos" / name, "config", "core.fsync").stdout.strip(), "all")
         self.assertEqual(git(self.skill, "config", "core.fsync").stdout.strip(), "all")
@@ -154,12 +156,14 @@ class FullRunTests(StepsCase):
         config = read_config(self.home)
         self.assertEqual((config.ledger_url, config.control_branch), (self.url(DOCS), "control"))
         self.assertEqual((config.home_repo, config.store_url), (DOCS, self.url(STORE)))
-        self.assertEqual({c.path: c.origin for c in config.clones}["skill"], self.url(DOCS))
+        origins = {c.path: c.origin for c in config.clones}
+        self.assertEqual((origins["skill"], origins["repos/skill"], origins["repos/docs"]),
+                         (self.url(SKILL), self.url(SKILL), self.url(DOCS)))
         for clone in config.clones:
             self.assertEqual(git(self.home / clone.path, "remote", "get-url", "origin").stdout.strip(), clone.origin)
             if clone.upstream is not None:
                 self.assertEqual(git(self.home / clone.path, "remote", "get-url", "upstream").stdout.strip(), clone.upstream)
-        self.assertEqual(len(config.clones), 4)
+        self.assertEqual(len(config.clones), 5)
         self.assertEqual(sum(c.upstream is not None for c in config.clones), 2)
 
     def test_step_8_leaves_everything_that_a_revival_needs(self):
@@ -176,6 +180,13 @@ class FullRunTests(StepsCase):
         self.assertTrue((self.home / "agent" / ".claude" / "skills" / "vadgr" / "supervisor" / "process.py").exists())
         self.assertEqual(self.units, [("windows", "vadgr-win-01", "install")])
         self.assertEqual(self.supervised, [])                 # not admitted, so nothing is started
+
+    def test_a_skill_clone_of_another_repository_is_refused_and_left_alone(self):
+        git(self.tmp, "clone", "-q", self.url(DOCS), str(self.skill))
+        self.run_setup()
+        self.assertEqual(self.states()[7], "refused")
+        self.assertTrue(any("skill" in r for r in self.reasons(7)), self.reasons(7))
+        self.assertEqual(git(self.skill, "remote", "get-url", "origin").stdout.strip(), self.url(DOCS))
 
     def test_a_unit_that_cannot_be_installed_blocks_and_the_rest_runs(self):
         self.unit_problem = "the scheduler says no"
