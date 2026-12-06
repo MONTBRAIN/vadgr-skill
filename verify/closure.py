@@ -342,6 +342,7 @@ class _Walk:
         self._refused: set = set()
         self.lower: dict[str, list] = {}
         self.dirs: set = {""}
+        self.depth = max((path.count("/") + 1 for path in files), default=0)   # the most names a tree path has
         self.base_names = {path.rsplit("/", 1)[-1].lower() for path in files}
         self._runnable: dict[str, bool] = {}
         self.children: dict[str, set] = {}
@@ -724,7 +725,9 @@ class _Walk:
         w = word.replace("\\", "/")
         mine = _segments(w.split("/"))
         built = [k for k, s in enumerate(mine) if "$" in s or (dialect == "cmd" and "%" in s)]
-        ends = ["/".join(mine[k:]) for k in range(built[-1] + 1 if built else 0, len(mine))]
+        # No tree path is longer than the deepest, so only the ends that short are read: linear in the word.
+        start = max(built[-1] + 1 if built else 0, len(mine) - self.depth)
+        ends = ["/".join(mine[k:]) for k in range(start, len(mine))]
         if folder and not built:
             ends.append("/".join(_segments(folder.split("/") + w.split("/"))))
         return [path for end in ends for e in ("", *extensions) for path in self.lower.get(end.lower() + e, ())]
