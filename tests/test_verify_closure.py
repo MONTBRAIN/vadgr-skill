@@ -1441,5 +1441,48 @@ class QuotedNpmTests(Text):
                 self.unfit(text, allow=npm)
 
 
+class TildeTests(Text):
+    def test_a_tilde_fits_nowhere(self):
+        tools = Allow(tools=frozenset({"sudo", "tool", "pip", "git"}), env=frozenset({"X"}))
+        for text in ("sudo ~+/t/run.sh", "sudo ~0/t/run.sh", "X=~+/t/run.sh tool", "tool ~/x", "tool a~+b",
+                     "tool '~+/x'", 'pip install "lib~=2.0"', "git diff HEAD~2"):
+            with self.subTest(text=text):
+                self.unfit(text, more={"t/run.sh": "echo ok\n"}, allow=tools)
+
+
+class ReachTests(Text):
+    TREE = {"t/run.sh": "echo ok\n", "t/notes.txt": "x"}
+    TOOLS = Allow(tools=frozenset({"sudo", "echo", "tool", "cp"}))
+
+    def test_a_word_reaches_a_tree_file_by_its_end(self):
+        for text in ("sudo /opt/work/r/r/t/run.sh", "sudo $GITHUB_WORKSPACE/t/run.sh", "echo x > /w/t/notes.txt",
+                     "cp x dist/t/run.sh", "sudo /w/t/u/../run.sh", "sudo /w/T/RUN.SH", "sudo /srv/t//./run.sh",
+                     "echo x >> ${{ github.workspace }}/t/notes.txt", "tool source /w/t/notes.txt",
+                     "sudo /w/t/run.sh."):
+            with self.subTest(text=text):
+                self.unfit(text, more=self.TREE, allow=Allow(tools=frozenset({"sudo", "echo", "tool", "cp"}),
+                                                            expressions=frozenset({"github.workspace"})))
+        for text in ("tool /w/other/run.sh", "cp x dist/y.sh", "echo x > /w/t/other.txt", "tool /w/t/notes.txt"):
+            with self.subTest(text=text):
+                self.fits(text, more=self.TREE, allow=self.TOOLS)
+
+    def test_a_drive_path_in_cmd_text(self):
+        self.unfit("sudo /w/t/go", shell="cmd", more={"t/go.cmd": "echo ok\n"}, allow=self.TOOLS)
+        self.unfit("sudo D:\\a\\r\\r\\t\\run.cmd", shell="cmd", more={"t/run.cmd": "echo ok\n"}, allow=self.TOOLS)
+
+    def test_a_word_from_the_working_folder(self):
+        more = {"ops/ship.sh": "echo ok\n"}
+        for text in ("tool ship.sh", "echo x > ship.sh"):
+            with self.subTest(text=text):
+                refused = flow(step(text, working_directory="ops"), more, allow=self.TOOLS)[1].get(WF, "")
+                self.assertIn("line 1:", refused)
+
+    def test_a_variable_segment_equals_no_tree_segment(self):
+        self.unfit("tool $A/t/$B/run.sh", more={"run.sh": "echo ok\n"}, allow=self.TOOLS)
+        self.fits("tool $A/t/$B/run.sh", more={"t/q/run.sh": "echo ok\n"}, allow=self.TOOLS)
+        self.fits("tool %DIR%\\run.sh", shell="cmd", more={"x/run.sh": "echo ok\n"}, allow=self.TOOLS)
+        self.unfit("tool a%b\\run.sh", shell="pwsh", more={"a%b/run.sh": "echo ok\n"}, allow=self.TOOLS)
+
+
 if __name__ == "__main__":
     unittest.main()
