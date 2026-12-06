@@ -1310,5 +1310,50 @@ class RoundTwoTests(Text):
         self.assertTrue(refused.startswith("line 3: string line 1: "), refused)
 
 
+class Docs248Tests(Text):
+    def test_a_python_file_as_the_command_word_of_sh_text_needs_a_hash_bang(self):
+        for word in ("./t/job.py", "t/job.py"):
+            with self.subTest(word=word):
+                self.unfit(f"{word} --all", more={"t/job.py": "print(1)\n"}, why="another kind")
+        self.assertIn("t/job.py", self.fits("t/job.py --all", more={"t/job.py": "#!/usr/bin/env python3\nprint(1)\n"}).files)
+
+    def test_a_bare_process_word_that_a_folder_of_the_tree_holds(self):
+        git = Allow(tools=frozenset({"git"}))
+        for name in ("ci/git.cmd", "deep/down/Git.EXE", "tools/git", "x/GIT.vbs"):
+            with self.subTest(name=name):
+                for text in ("import os\nos.system('git log')\n", "import subprocess\nsubprocess.run(['git', 'log'])\n"):
+                    self.assertIn("unresolved", ProcessTests.refused(self, text, {name: "x"}, allow=git))
+        self.assertEqual(ProcessTests.refused(self, "import os\nos.system('git log')\n", {"ci/gitx.cmd": "x"}, allow=git), "")
+        self.assertEqual(ProcessTests.refused(self, "import os\nos.system('git log')\n", {"ci/git.ps1": "x"}, allow=git), "")
+
+    def test_startfile_with_a_folder_or_a_file_of_the_tree(self):
+        for text, more in (("os.startfile('tool', 'open', '', 'work')", {}), ("os.startfile('tool', cwd='work')", {}),
+                           ("os.startfile('t/run.vbs')", {"t/run.vbs": "x"}), ("os.startfile('READ.txt')", {"read.txt": "x"}),
+                           ("os.startfile('notes.md.')", {"notes.md": "x"})):
+            with self.subTest(text=text):
+                self.assertIn("os.startfile", ProcessTests.refused(self, f"import os\n{text}\n", more, allow=TOOLS))
+        self.assertEqual(ProcessTests.refused(self, "import os\nos.startfile('tool')\n", allow=TOOLS), "")
+
+    def test_trailing_dots_and_spaces_dropped_in_every_text(self):
+        more = {"t/run.sh": "echo ok\n", "t/x.bat": "echo ok\n"}
+        curl = Allow(tools=frozenset({"curl", "tool"}))
+        for text, shell in (("curl -o t/run.sh. x", "bash"), ("tool t/run.sh..", "bash"), ('tool "t/run.sh "', "bash"),
+                            ('tool x > "t/x.bat "', "cmd"), ("tool x > t/x.bat.", "pwsh")):
+            with self.subTest(text=text):
+                self.assertTrue(self.read(text, shell=shell, more=more, allow=curl)[1])
+        refused = py({"m.py": "import os\nos.system('tool x > t/x.bat.')\n", **more}, allow=TOOLS)[1]
+        self.assertIn("m.py", refused)
+
+    def test_npm_runs_any_start_of_a_listed_command(self):
+        npm = Allow(tools=frozenset({"npm"}))
+        for text in ("npm te", "npm run-scr build", "npm pub", "npm --silent sta", "npm clean-install-test", "npm sit"):
+            with self.subTest(text=text):
+                self.unfit(text, allow=npm, why="runs repository files")
+        for text in ("npm ci", "npm install", "npm i", "npm ins lodash", "npm instal lodash", "npm star", "npm clean-install",
+                     "npm ci --omit dev", "tool te npm"):
+            with self.subTest(text=text):
+                self.fits(text, allow=Allow(tools=frozenset({"npm", "tool"})))
+
+
 if __name__ == "__main__":
     unittest.main()
