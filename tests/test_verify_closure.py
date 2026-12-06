@@ -252,6 +252,23 @@ class ScriptTests(unittest.TestCase):
         found, refused = flow(step("# python t/missing.py\necho ok"))
         self.assertEqual(refused, {})
 
+    def test_a_comment_line_does_not_join_the_next(self):
+        found, _ = flow(step("# docker run \\\nsh t/b.sh"), {"t/b.sh": ""})
+        self.assertIn("t/b.sh", found.files)
+        found, _ = flow(step("# note `\n./t/x.ps1"), {"t/x.ps1": ""})
+        self.assertIn("t/x.ps1", found.files)
+
+    def test_a_runner_inside_braces(self):
+        for text in ("if ($x) { flutter test }", "f() { pytest; }", "try { npm run build } finally { }", "{pytest}"):
+            with self.subTest(text=text):
+                self.assertIn("runs repository files", self.refuses(text))
+
+    def test_source_as_a_data_word(self):
+        for text in ("check-source --source source --target x", "build.ps1 -SourceDirectory source -Out o"):
+            with self.subTest(text=text):
+                self.assertEqual(flow(step(text), {"build.ps1": ""})[1], {})
+        self.assertIn("unresolved", self.refuses("source missing.sh"))
+
     def test_a_later_hash_is_read(self):
         more = {"t/b.sh": ""}
         for text in ('echo "# Title" && sh t/b.sh', 'echo "Step # 2"; sh t/b.sh', "echo ok # sh t/b.sh"):
@@ -575,6 +592,10 @@ class CoverTests(unittest.TestCase):
         found = covered([], owners("* @owner\n"), errors, LOGIN, "head")
         self.assertTrue(found)
 
+    def test_an_unread_file_says_why(self):
+        found = covered([], Owners.read({".github/CODEOWNERS": b"\xef\xbb\xbf* @owner\n"}), None, LOGIN, "head")
+        self.assertTrue(any(p == ".github/CODEOWNERS" and "byte order mark" in why for p, why in found), found)
+
     def test_no_file(self):
         found = covered(["verify/a.py"], Owners.read({}), None, LOGIN, "head")
         self.assertIn(("verify/a.py", "not the owner's on the head"), found)
@@ -653,6 +674,22 @@ class CliTests(unittest.TestCase):
                     "--store", d, "--base-manifest", str(Path(d) / "none.json"), "--constants", str(Path(d) / "c.json"),
                     "--login", LOGIN, "--base-errors", "x"]
             self.assertEqual(subprocess.run(args, cwd=SKILL, capture_output=True).returncode, 2)
+
+    def test_a_code_list_of_the_wrong_shape(self):
+        for code in (["verify/"], {"r": "verify/"}):
+            with self.subTest(code=code):
+                with tempfile.TemporaryDirectory() as d:
+                    root = Path(d)
+                    (root / "store").mkdir()
+                    (root / "m.json").write_text("{}")
+                    (root / "c.json").write_text(json.dumps({"expression_allow": [], "action_allow": {},
+                                                            "set_two_environments": [], "set_one_workflows": {"r": []},
+                                                            "set_one_code": code, "python": PIN}))
+                    (root / "e.json").write_text("null")
+                    args = [sys.executable, "-B", "-m", "verify.closure", "--repo", "r", "--manifest", str(root / "m.json"),
+                            "--store", str(root / "store"), "--base-manifest", str(root / "m.json"),
+                            "--constants", str(root / "c.json"), "--login", LOGIN, "--base-errors", str(root / "e.json")]
+                    self.assertEqual(subprocess.run(args, cwd=SKILL, capture_output=True).returncode, 2)
 
     def test_a_store_file_whose_hash_differs(self):
         with tempfile.TemporaryDirectory() as d:
