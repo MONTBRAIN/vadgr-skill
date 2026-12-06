@@ -169,8 +169,8 @@ def main(evidence: Path, cache: Path | None = None) -> int:
             misses, scripts, script_misses, data_used, by_location = [], set(), [], [], 0
             for path, doc in r["docs"].items():
                 said = [why for p, why in found.refused if p == path]
-                for text, at, line, step in _located(doc):
-                    whole = _covered(said, at, step, line, text)
+                for text, at, line, step, default in _located(doc):
+                    whole = _covered(said, at, step, line, text, default)
 
                     for word in _SCRIPT.findall(text):
                         scripts.add(word)
@@ -364,10 +364,12 @@ _A_LINE = re.compile(r"line \d+: ")
 _UNREAD = re.compile(r"(?:shell |a run step with no shell|working-directory )")
 
 
-def _covered(said: list, at: str, step: str, line: bool, text: str) -> bool:
+def _covered(said: list, at: str, step: str, line: bool, text: str, default: str | None = None) -> bool:
     """Whether a refusal of the workflow covers the text at `at`, which is a line of the step `step` when
     `line`: the line refused as a whole, its one command refused as a runner or a change of folder, or
-    the step refused so that its text is never read. A shell value or a script is covered by its own
+    the step refused so that its text is never read, its default shell among it. `default`: where the
+    default shell the step runs under is named, "" when the step names its own, None when not known,
+    so that the job's and the workflow's both count. A shell value or a script is covered by its own
     refusal."""
     here = [w for w in said if w.startswith(at)]
     if not line:
@@ -376,36 +378,39 @@ def _covered(said: list, at: str, step: str, line: bool, text: str) -> bool:
     if any(w.endswith("unresolved") or (one and ("runs repository files" in w or "changes the folder" in w))
            for w in here):
         return True
-    return any(w.startswith(step) and not _A_LINE.match(w[len(step):]) and _UNREAD.match(w[len(step):])
-               for w in said)
+    job = step[:step.index("step ")]
+    defaults = [f"{job}defaults.run.shell ", "defaults.run.shell "] if default is None else [default] * bool(default)
+    return any((w.startswith(step) and not _A_LINE.match(w[len(step):]) and _UNREAD.match(w[len(step):]))
+               or any(w.startswith(d) for d in defaults) for w in said)
 
 
 def _located(doc: dict):
     """Every executable text of a workflow with where a refusal of it names it, whether it is a line
-    of a step's `run` text, and the step it belongs to: each line of `run`, a step's `shell` and
-    `with.script`, and the default shells."""
+    of a step's `run` text, the step it belongs to, and for a line where the default shell it runs
+    under is named: each line of `run`, a step's `shell` and `with.script`, and the default shells."""
     if not isinstance(doc, dict):
         return
     top = ((doc.get("defaults") or {}).get("run") or {}) if isinstance(doc.get("defaults"), dict) else {}
     if isinstance(top.get("shell"), str):
-        yield top["shell"], "defaults.run.shell", False, "defaults.run.shell"
+        yield top["shell"], "defaults.run.shell", False, "defaults.run.shell", ""
     for jid, job in (doc.get("jobs") or {}).items():
         if not isinstance(job, dict):
             continue
         mine = ((job.get("defaults") or {}).get("run") or {}) if isinstance(job.get("defaults"), dict) else {}
         if isinstance(mine.get("shell"), str):
-            yield mine["shell"], f"job {jid}: defaults.run.shell", False, f"job {jid}: defaults.run.shell"
+            yield mine["shell"], f"job {jid}: defaults.run.shell", False, f"job {jid}: defaults.run.shell", ""
+        held = f"job {jid}: defaults.run.shell " if "shell" in mine else "defaults.run.shell " if "shell" in top else ""
         for number, s in enumerate(job.get("steps") or [], start=1):
             if not isinstance(s, dict):
                 continue
             at = f"job {jid}: step {number}: "
             if isinstance(s.get("run"), str):
                 for k, line in enumerate(s["run"].replace("\r\n", "\n").split("\n"), start=1):
-                    yield line, f"{at}line {k}: ", True, at
+                    yield line, f"{at}line {k}: ", True, at, "" if "shell" in s else held
             if isinstance(s.get("shell"), str):
-                yield s["shell"], f"{at}shell", False, at
+                yield s["shell"], f"{at}shell", False, at, ""
             if isinstance(s.get("with"), dict) and isinstance(s["with"].get("script"), str):
-                yield s["with"]["script"], f"{at}with.script", False, at
+                yield s["with"]["script"], f"{at}with.script", False, at, ""
 
 
 def _places(found, found_roots: dict, docs: dict) -> dict:

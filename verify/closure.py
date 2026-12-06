@@ -164,6 +164,28 @@ def _runner(words: list) -> str | None:
     return None
 
 
+def _each_name_matches(patterns: list, names: list) -> bool:
+    return len(patterns) == len(names) and all(map(_wildcard, patterns, names))
+
+
+def _wildcard(pattern: str, name: str) -> bool:
+    """Whether one name matches a pattern of `*` and `?`, read once from left to right: a `*` keeps
+    only its last place to go back to, so no input makes the match slow."""
+    p = n = 0
+    star, mark = -1, 0
+    while n < len(name):
+        if p < len(pattern) and pattern[p] in ("?", name[n]) and pattern[p] != "*":
+            p, n = p + 1, n + 1
+        elif p < len(pattern) and pattern[p] == "*":
+            star, mark, p = p, n, p + 1
+        elif star >= 0:
+            mark += 1
+            p, n = star + 1, mark
+        else:
+            return False
+    return pattern[p:].strip("*") == ""
+
+
 def _file_dialect(path: str) -> str:
     """By its extension, in its case, as every extension of the closure is matched."""
     return "pwsh" if path.endswith((".ps1", ".psm1")) else "cmd" if path.endswith((".bat", ".cmd")) else "sh"
@@ -383,7 +405,7 @@ class _Walk:
         if name == "env" or (by_extension and not agrees.get(extension, False)):
             self.refuse(path, "#!: a line that does not name one interpreter of this file's kind under /bin/, "
                               "/usr/bin/ or /usr/local/bin/ with no argument")
-            return "other"
+            return "refused"
         return by_extension or named
 
     # -- the walk ---------------------------------------------------------------------------------
@@ -440,7 +462,8 @@ class _Walk:
                 self.refuse(path, "reached from two working folders")
                 return False
             return self.reach_shell(path, folder)
-        self.refuse(path, "not followed: its imports are not read")
+        if kind == "other":                     # a refused #! line is refused once, for itself
+            self.refuse(path, "not followed: its imports are not read")
         return False
 
     def reach_shell(self, path: str, folder: str) -> bool:
@@ -726,9 +749,9 @@ class _Walk:
         if not ("*" in w or "?" in w) or "$" in w or re.match(r"[A-Za-z]:", w):
             return []
         path = posixpath.normpath(posixpath.join(folder, w))
-        pattern = "".join("[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c) for c in path)
-        found = re.compile(pattern + r"\Z", re.I if self._dialect in ("cmd", "pwsh") else 0)
-        return [f for f in self.files if found.match(f)]
+        fold = str.lower if self._dialect in ("cmd", "pwsh") else str
+        names = fold(path).split("/")
+        return [f for f in self.files if _each_name_matches(names, fold(f).split("/"))]
 
     def matches(self, word: str, folder: str, extensions: tuple) -> list:
         """Each file a script word names: as written, and with the extensions a shell adds."""
@@ -753,7 +776,7 @@ class _Walk:
                 self.refuse(label, f"{path}: runs a repository file")
             else:
                 file_kind = self.kind(path)
-                if file_kind != "other" and not fits(path, file_kind):
+                if file_kind in ("python", "shell") and not fits(path, file_kind):
                     misfit = path
                 named |= self.reach(path, label, folder)
         if misfit is not None:
