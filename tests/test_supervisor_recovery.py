@@ -153,8 +153,10 @@ class LockTests(RepoCase):
     def test_the_tests_git_leaves_no_maintenance_running_after_it(self):
         # A commit starts `git maintenance run --auto --detach`, which holds `objects/maintenance.lock`
         # after the commit returns; a test that then looks for locks would find it.
-        for key in ("maintenance.autoDetach", "gc.autoDetach"):
-            self.assertEqual(git(self.repo, "config", "--get", key, check=False).stdout.strip(), "false", key)
+        with mock.patch.dict(os.environ):
+            os.environ.pop("GIT_CONFIG_GLOBAL", None)      # a host's own global file is not the helper's
+            for key in ("maintenance.autoDetach", "gc.autoDetach"):
+                self.assertEqual(git(self.repo, "config", "--get", key, check=False).stdout.strip(), "false", key)
         self.assertEqual(stale_locks(self.repo), [])
 
 
