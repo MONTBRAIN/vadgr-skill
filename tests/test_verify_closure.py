@@ -574,6 +574,16 @@ class ScriptTests(unittest.TestCase):
         self.assertIn("t/deploy", flow(step("sudo /bin/bash t/deploy"), more)[0].files)
         self.assertIn("runs repository files", self.refuses("python -mpytest t/test_x.py"))
         self.assertEqual(flow(step("tool --python /usr/bin/python3"))[1], {})
+        self.assertEqual(flow(step("tool --python /usr/bin/python3 --out x"))[1], {})
+
+    def test_a_body_read_in_its_place_refuses_nothing_more(self):
+        for text in ('python -c "import helper"', "python3 - <<'PY'\nimport helper\nPY", "bash -c 'sh t/b.sh'"):
+            with self.subTest(text=text):
+                self.assertEqual(flow(step(text), {"helper.py": "", "t/b.sh": ""})[1], {})
+
+    def test_the_lines_joined_every_way_are_bounded(self):
+        _, refused = flow(step("echo \\\n" * 3000 + "echo ok"))
+        self.assertIn("too many continued lines", refused.get(WF, ""))
 
     def test_a_file_of_the_tree_run_as_a_command(self):
         more = {"t/deploy": "echo ok\n", "run": "#!/bin/sh\necho ok\n"}
@@ -585,6 +595,10 @@ class ScriptTests(unittest.TestCase):
                 self.assertIn("not followed", refused.get("t/deploy", ""))
         self.assertIn("run", flow(step("tool run"), more)[0].files)
         self.assertNotIn("t/deploy", flow(step("tool deploy"), more)[0].files)
+        found, _ = flow(step("sudo ./tools/run.txt"), {"tools/run.txt": "x"})
+        self.assertIn("tools/run.txt", found.files)
+        found, _ = flow(step("tool t/run.bin"), {"t/run.bin": File("100755", b"x")})
+        self.assertIn("t/run.bin", found.files)
 
     def test_a_command_named_without_its_windows_extension(self):
         more = {"t/tool.cmd": "echo ok\n", "t/build.ps1": "echo ok\n"}
