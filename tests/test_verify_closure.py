@@ -1284,7 +1284,7 @@ class RoundTwoTests(Text):
     def test_a_batch_file_with_a_hash_bang(self):
         for name in ("t/go.bat", "t/go.cmd"):
             with self.subTest(name=name):
-                self.unfit(f"call t\{name[2:]}", shell="cmd", more={name: "#!/bin/sh\necho ok\n"}, why="#!", where=name)
+                self.unfit("call t\\" + name[2:], shell="cmd", more={name: "#!/bin/sh\necho ok\n"}, why="#!", where=name)
 
     def test_cmd_looks_up_a_management_console_file(self):
         self.assertTrue(self.read("git log", shell="cmd", more={"git.msc": "x"},
@@ -1353,6 +1353,34 @@ class Docs248Tests(Text):
                      "npm ci --omit dev", "tool te npm", "npm ci -w p"):
             with self.subTest(text=text):
                 self.fits(text, allow=Allow(tools=frozenset({"npm", "tool"})))
+
+
+class RoundThreeTests(Text):
+    def test_many_glob_words_in_a_large_tree(self):
+        import time
+        more = {f"d/n{k}.txt": "x" for k in range(5000)}
+        more.update({"d/a.sh": "echo ok\n", "e/n.txt": "x"})
+        body = "tool d/*.txt e/*.md\n" * 3000 + "tool d/*.sh\n"
+        began = time.monotonic()
+        refused = flow(step("sh t/a.sh"), {"t/a.sh": body, **more}, allow=TOOLS)[1].get("t/a.sh", "")
+        self.assertLess(time.monotonic() - began, 5)
+        self.assertTrue(refused.startswith("line 3001: "), refused[:80])
+
+    def test_a_glob_walks_folders_by_name(self):
+        more = {"a/b/c.sh": "echo ok\n", "a/x/c.txt": "x"}
+        for text in ("tool a/*/c.sh", "tool */b/*.sh", "tool a/b/?.sh", "tool ./a/*/../b/c.s*"):
+            with self.subTest(text=text):
+                self.unfit(text, more=more)
+        for text in ("tool a/*/c.txt", "tool a/*", "tool */*.sh", "tool a/b/c.sh/*"):
+            with self.subTest(text=text):
+                self.fits(text, more=more)
+
+    def test_a_bare_process_word_in_another_case(self):
+        git = Allow(tools=frozenset({"git"}))
+        for text, name in (("import os\nos.system('Git status')\n", "t/git.cmd"),
+                           ("import os\nos.system('git status')\n", "x/git.pyw")):
+            with self.subTest(name=name):
+                self.assertIn("unresolved", ProcessTests.refused(self, text, {name: "x"}, allow=Allow(tools=frozenset({"git", "Git"}))))
 
 
 if __name__ == "__main__":
