@@ -583,6 +583,79 @@ class BuiltCommandWordTests(Text):
                 self.unfit(f"{word} x", allow=allow, why="built at run time")
 
 
+class UntestedRuleTests(Text):
+    def test_a_runnable_file_after_each_kind_of_command_word(self):
+        more = {"t/a.sh": "echo ok\n", "t/b.sh": "echo ok\n", "t/a.py": "", "mod.py": ""}
+        named = Allow(tools=frozenset({"echo"}), env=frozenset({"ITEM"}))
+        for text in ("t/a.sh t/b.sh", "python -m mod t/b.sh", "python t/a.py t/b.sh", "bash t/a.sh t/b.sh",
+                     "source t/a.sh t/b.sh", "for ITEM in t/b.sh; do echo $ITEM; done"):
+            with self.subTest(text=text):
+                self.unfit(text, more=more, allow=named, why="names a script")
+
+    def test_a_module_or_a_script_built_at_run_time(self):
+        for text, allow in (("python -m $MOD", Allow(modules=frozenset({"$MOD"}))),
+                            ("python -m mo*", Allow(modules=frozenset({"mo*"}))),
+                            ("python $SCRIPT", EMPTY), ("python t/*.py", EMPTY)):
+            with self.subTest(text=text):
+                self.unfit(text, more={"t/a.py": ""}, allow=allow, why="built at run time")
+
+    def test_call_only_in_cmd_and_source_only_in_sh(self):
+        self.unfit("call t/a.sh", more={"t/a.sh": "echo ok\n"}, why="not a tool")
+        for text in ("source t\\a.cmd", ". t\\a.cmd"):
+            with self.subTest(text=text):
+                self.unfit(text, shell="cmd", more={"t/a.cmd": "echo ok\n"}, why="not a tool")
+
+    def test_sh_adds_no_extension(self):
+        self.unfit("t/run x", more={"t/run.sh": "echo ok\n"}, why="names no file")
+
+    def test_the_exe_and_version_of_an_interpreter_dropped(self):
+        for word in ("python.exe", "python3.12.exe", "PYTHON.EXE"):
+            with self.subTest(word=word):
+                self.assertIn("t/a.py", self.fits(f"{word} t/a.py", shell="pwsh", more={"t/a.py": ""}).files)
+
+    def test_a_braced_name(self):
+        self.unfit("tool ${PATH}", why="changes the folder")
+
+    def test_a_redirection_glued_to_text_or_with_no_word(self):
+        for text in ("tool x 2>&1x", "tool x >&2y", "tool x 1>&2z"):
+            with self.subTest(text=text):
+                self.unfit(text, why="does not fit")
+        for text in ("tool x > ; tool y", "tool x >| tool y", "tool x >"):
+            with self.subTest(text=text):
+                self.unfit(text, why="no word")
+
+    def test_a_list_item_with_both_quotes_or_more_than_one_word(self):
+        git = Allow(tools=frozenset({"git"}))
+        said = ProcessTests.refused
+        self.assertIn("both quotes", said(self, "import subprocess\nsubprocess.run(['git', 'say \"hi\" it\\'s'])\n",
+                                           allow=git))
+        self.assertIn("not one word", said(self, "import subprocess\nsubprocess.run(['git', 'x;y'])\n", allow=git))
+
+    def test_the_job_default_shell(self):
+        doc = ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: ubuntu-latest\n"
+               "    defaults:\n      run:\n        shell: cmd\n    steps:\n" + SETUP + "      - run: tool a\\b\n")
+        self.assertEqual(flow(doc, allow=TOOLS)[1], {})
+
+    def test_until_is_a_keyword(self):
+        self.fits("until tool x; do tool y; done")
+
+    def test_more_runners_and_folder_words(self):
+        tools = Allow(tools=frozenset({"uv", "deno", "popd", "sl", "tool"}))
+        for text, shell, why in (("uv run t/a.py", "bash", "runs repository files"), ("deno test", "bash", "runs repository files"),
+                                 ("popd", "bash", "changes the folder"), ("sl t", "pwsh", "changes the folder"),
+                                 ("tool Invoke-Expression", "pwsh", "runs text")):
+            with self.subTest(text=text):
+                self.unfit(text, shell=shell, allow=tools, why=why)
+
+    def test_a_shell_file_with_no_python_names_none(self):
+        _, refused = flow(step("sh t/a.sh"), {"t/a.sh": "echo ok\n"}, steps_prefix="", allow=TOOLS)
+        self.assertEqual(refused, {})
+
+    def test_each_refusal_kept_once(self):
+        found, _ = py({"m.py": "import nothing_here\nimport nothing_here\n"})
+        self.assertEqual(len(found.refused), len(set(found.refused)), found.refused)
+
+
 class SizeTests(Text):
     def test_a_large_input_is_read_in_a_few_seconds(self):
         import time
