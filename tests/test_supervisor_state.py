@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -38,6 +39,27 @@ class StateTests(unittest.TestCase):
         self.state.remove("a")
         self.state.remove("a")
         self.assertIsNone(self.state.read("a"))
+
+    def test_a_file_another_reader_holds_for_a_moment_is_removed(self):
+        # On Windows a file open for reading cannot be removed until the reader closes it.
+        self.state.write("a", {})
+        reader = open(self.state.path("a"), encoding="utf-8")
+        closer = threading.Timer(0.2, reader.close)
+        closer.start()
+        try:
+            self.state.remove("a")
+        finally:
+            closer.join()
+            reader.close()
+        self.assertFalse(self.state.path("a").exists())
+
+    @unittest.skipUnless(sys.platform == "win32", "only Windows refuses to remove a file that is open")
+    def test_a_file_held_past_the_patience_is_not_removed(self):
+        self.state.write("a", {})
+        with open(self.state.path("a"), encoding="utf-8"):
+            with self.assertRaises(PermissionError):
+                self.state.remove("a", patience_s=0.1)
+        self.assertTrue(self.state.path("a").exists())
 
     def test_an_unreadable_file_is_none(self):
         (self.home / "supervisor").mkdir()
