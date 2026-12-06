@@ -12,6 +12,7 @@ from tests.test_effects_kinds import FakeApi
 from tests.test_oracle_brake import DAY, SOAK, at, defect
 from tests.test_oracle_read import FULL, ReadCase, commit
 
+from commands.protections import Answer
 from ledger import gitcmd
 from ledger.lease import NotHolder
 from ledger.records import Record
@@ -60,6 +61,13 @@ class HostAnswersTests(unittest.TestCase):
             self.assertEqual(self.host.get(COMMITS).body, [{"sha": "a" * 40}])
             self.assertEqual(self.host.get(PULLS).status, 200)
         self.assertEqual((self.api.asked.count(COMMITS), self.api.asked.count(PULLS)), (1, 1))
+
+    def test_a_200_that_cannot_be_read_is_asked_again(self):
+        self.api.answers[COMMITS] = None
+        with mock.patch.object(self.api, "get", wraps=lambda path: Answer(200, None, {})) as get:
+            self.host.get(COMMITS)
+            self.host.get(COMMITS)
+        self.assertEqual(get.call_count, 2)
 
     def test_any_other_answer_is_asked_each_time(self):
         cases = [(PULLS, []), (PULLS, [{"merged_at": "2026-12-08T00:00:00Z", "base": {"ref": "other"}}]),

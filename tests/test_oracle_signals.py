@@ -215,6 +215,8 @@ class KeptTests(unittest.TestCase):
             self.assertTrue(self.kept(page, [{"sha": "a"}]), page)
             self.assertFalse(self.kept(page, None, status=502), page)
             self.assertFalse(self.kept(page, None, status=None), page)
+            for unread in (None, {"sha": "a"}, [1], [{"sha": "a"}, "b"]):      # a 200 whose body cannot be read
+                self.assertFalse(self.kept(page, unread), (page, unread))
 
     def test_a_commits_pull_requests_never_change_once_one_is_merged_into_the_default_branch(self):
         path = f"repos/{FULL}/commits/{'a' * 40}/pulls"
