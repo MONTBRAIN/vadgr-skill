@@ -62,7 +62,9 @@ _PROCESS = _SHELL_CALLS | _ARGS_CALLS | _EXEC | _SPAWN | {"asyncio.create_subpro
 _SPLIT = re.compile(r"[\s;|&<>(){}=,\"'`]+")
 _BOUNDARY = re.compile(r"\n|;|\||&|\(|\)|`")
 _HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n(.*?)\n[ \t]*\2[ \t]*(?=\n|$)", re.S)
-_INLINE_C = re.compile(r"(?<!\S)(-c|/c|-Command)[ \t]+(\"(?:[^\"\\]|\\.)*\"|'[^']*')", re.S)
+_INLINE_C = re.compile(r"(?<!\S)(-c|(?i:/c|-command))[ \t]+(\"(?:[^\"\\]|\\.)*\"|'[^']*')", re.S)
+# The shell whose flag gives a text, where the flag names one; `-c` is read by the word before it.
+_FLAG_DIALECTS = {"/c": "cmd", "-command": "pwsh"}
 _MARK = re.compile(r"\x00(\d+)\x00")
 
 
@@ -123,14 +125,26 @@ def _runner(tokens: list) -> str | None:
 
 
 def _dialect(shell: str) -> str | None:
-    """The dialect of a `shell` value or an interpreter word, by its first word."""
-    words = shell.replace("{0}", " ").split()
-    return _DIALECTS.get(_name(words[0])) if words else None
+    """The dialect of a step's `shell` value, by its first word, when the step's text goes to that
+    shell itself: past its options, the only other words may be `.` or `call`, which run the text
+    in the same shell. A shell that hands the text to a file has no dialect."""
+    words = [w for w in _SPLIT.split(shell.replace("{0}", " ")) if w]
+    if not words:
+        return None
+    rest, skip = [], False
+    for w in words[1:]:
+        if skip:
+            skip = False
+        elif w.startswith(("-", "/")):
+            skip = w.endswith("o")                 # -o and -eo take the next word
+        elif w.lower() not in (".", "call"):
+            rest.append(w)
+    return None if rest else _DIALECTS.get(_name(words[0]))
 
 
 def _file_dialect(path: str) -> str:
-    low = path.lower()
-    return "pwsh" if low.endswith((".ps1", ".psm1")) else "cmd" if low.endswith((".bat", ".cmd")) else "sh"
+    """By its extension, in its case, as every extension of the closure is matched."""
+    return "pwsh" if path.endswith((".ps1", ".psm1")) else "cmd" if path.endswith((".bat", ".cmd")) else "sh"
 
 
 def _unquote(text: str) -> str:
@@ -335,9 +349,9 @@ class _Walk:
             job_folder = mine.get("working-directory", top.get("working-directory"))
             job_shell = mine.get("shell", top.get("shell"))
             runs_on = job.get("runs-on")
-            runner = (None if not isinstance(runs_on, str) or "${{" in runs_on
-                      else "pwsh" if runs_on.startswith("windows-")
-                      else "bash" if runs_on.startswith(("ubuntu-", "macos-")) else None)
+            runner_shell = (None if not isinstance(runs_on, str) or "${{" in runs_on
+                            else "pwsh" if runs_on.startswith("windows-")
+                            else "bash" if runs_on.startswith(("ubuntu-", "macos-")) else None)
             ready = False
             for s in steps:
                 if not isinstance(s, dict):
@@ -357,10 +371,12 @@ class _Walk:
                 named = False
                 shell = s.get("shell", job_shell)
                 if isinstance(s.get("run"), str):
-                    if shell is None and runner is None:
+                    given = shell if isinstance(shell, str) and shell.strip() else None
+                    if shell is not None and given is None:
+                        self.refuse(path, f"job {jid}: a shell that is not a command")
+                    elif given is None and runner_shell is None:
                         self.refuse(path, f"job {jid}: a run step with no shell on a runner whose shell is not known")
-                    reading = shell if isinstance(shell, str) else runner
-                    named |= self.text(path, s["run"], folder, dialect=_dialect(reading) if reading else None)
+                    named |= self.text(path, s["run"], folder, dialect=_dialect(given or runner_shell or ""))
                 if isinstance(shell, str):
                     named |= self.shell_value(path, shell, folder)
                 script = (s.get("with") or {}).get("script") if isinstance(s.get("with"), dict) else None
@@ -397,18 +413,20 @@ class _Walk:
         a Python interpreter or reaches a file that runs Python."""
         outer, self._py = self._py, False
         outer_dialect, self._dialect = self._dialect, dialect
+        if dialect == "sh":
+            text = text.replace("\\\r\n", "\n")   # sh reads the carriage return as the escaped character
         text = text.replace("\r\n", "\n")
         if text.startswith("#!"):
             text = text.partition("\n")[2]
 
-        def mark(kind: str, body: str) -> str:
-            self._marks.append((kind, body))
+        def mark(kind: str, body: str, flag: str = "") -> str:
+            self._marks.append((kind, body, _FLAG_DIALECTS.get(flag.lower())))
             return f" \x00{len(self._marks) - 1}\x00 "
 
         text = _HEREDOC.sub(lambda m: mark("body", m.group(3)), text)
         text = _INLINE_C.sub(lambda m: m.group(1) + mark(
             "expanded" if m.group(2).startswith('"') and re.search(r"[$`]", m.group(2)) else "quoted",
-            _unquote(m.group(2))), text)
+            _unquote(m.group(2)), m.group(1)), text)
         if dialect != "cmd":                      # cmd has no # comment
             # A line with a quote in it may sit inside a quoted string, where `#` is no comment: read it.
             text = "\n".join("" if line.lstrip().startswith("#") and not re.search("[\"'`]", line) else line
@@ -457,8 +475,9 @@ class _Walk:
             self.refuse(label, f"{word}: unresolved")
 
     def inline(self, label: str, n: int, folder: str, python: bool, process: bool, shell: str | None = None) -> None:
-        """`shell`: the dialect of the shell the text feeds, or None for the enclosing text's own."""
-        kind, body = self._marks[n]
+        """`shell`: the dialect of the shell the text feeds; without one, the shell its flag names, or
+        the enclosing text's own."""
+        kind, body, flagged = self._marks[n]
         if kind == "expanded":
             self.refuse(label, "inline text a shell expands, not a literal: unresolved")
             return
@@ -468,7 +487,7 @@ class _Walk:
         elif python:
             self.refuse(label, "inline Python in a process: unresolved")
         else:
-            self.text(label, body, folder, process, dialect=shell or self._dialect)
+            self.text(label, body, folder, process, dialect=shell or flagged or self._dialect)
 
     def module(self, label: str, name: str, folder: str, process: bool) -> None:
         if name.split(".")[0] in _RUNNER_MODULES:
