@@ -1260,5 +1260,55 @@ class SecondWordTests(Text):
                 self.unfit(text, allow=tools, why="runs repository files")
 
 
+class RoundTwoTests(Text):
+    def test_a_glob_with_many_stars_is_matched_in_a_moment(self):
+        import time
+        began = time.monotonic()
+        self.fits("tool t/*a*a*a*a*a*a*a*a*a*a*a*b", more={"t/" + "a" * 40: "x"})
+        self.assertLess(time.monotonic() - began, 2)
+
+    def test_a_glob_matches_each_name_whole(self):
+        more = {"t/ab.sh": "echo ok\n", "t/b.sh": "echo ok\n"}
+        for text in ("tool t/a*b.sh", "tool t/*.s?", "tool t/??.sh", "tool t/*b*.sh"):
+            with self.subTest(text=text):
+                self.unfit(text, more={"t/ab.sh": "echo ok\n"})
+        for text in ("tool t/a*c.sh", "tool t/???.sh", "tool t/*.s", "tool */b.sh/*"):
+            with self.subTest(text=text):
+                self.fits(text, more=more)
+
+    def test_a_refused_hash_bang_is_one_refusal(self):
+        refused = self.read("sh t/go", more={"t/go": "#!/opt/sh\necho ok\n"})[1]
+        self.assertIn("#!", refused.get("t/go", ""))
+        self.assertNotIn("not followed", refused.get("t/go", ""))
+
+    def test_a_batch_file_with_a_hash_bang(self):
+        for name in ("t/go.bat", "t/go.cmd"):
+            with self.subTest(name=name):
+                self.unfit(f"call t\{name[2:]}", shell="cmd", more={name: "#!/bin/sh\necho ok\n"}, why="#!", where=name)
+
+    def test_cmd_looks_up_a_management_console_file(self):
+        self.assertTrue(self.read("git log", shell="cmd", more={"git.msc": "x"},
+                                  allow=Allow(tools=frozenset({"git"})))[1])
+
+    def test_path_in_any_case_in_a_process_string(self):
+        refused = py({"m.py": "import os\nos.system('Path=x tool')\n"}, allow=TOOLS)[1].get("m.py", "")
+        self.assertIn("changes the folder", refused)
+
+    def test_the_bytes_environment_and_more_uses(self):
+        for body in ("os.environb[b'LANG'] = b'C'", "os.environ.update({**os.environ, 'LANG': 'C'})",
+                     "x = os.environ in [{}]"):
+            with self.subTest(body=body):
+                refused = py({"m.py": f"import os\n{body}\n"}, allow=Allow(env=frozenset({"LANG"})))[1]
+                self.assertIn("environment", refused.get("m.py", ""))
+
+    def test_a_runner_s_second_word_comes_after_the_first(self):
+        self.fits("tool test go", allow=Allow(tools=frozenset({"tool", "go"})))
+        self.fits("tool run npm", allow=Allow(tools=frozenset({"tool", "npm"})))
+
+    def test_a_process_string_refusal_names_the_string(self):
+        refused = py({"m.py": "import os\n\nos.system('echo $(x)')\n"}, allow=TOOLS)[1].get("m.py", "")
+        self.assertTrue(refused.startswith("line 3: string line 1: "), refused)
+
+
 if __name__ == "__main__":
     unittest.main()

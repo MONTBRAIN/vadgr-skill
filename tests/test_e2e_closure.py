@@ -32,6 +32,28 @@ class CoverTests(unittest.TestCase):
         self.assertFalse(_covered(later, f"{AT}line 1: ", AT, True, "sh t/run.sh"))
         self.assertFalse(_covered([f"job other: step 2: shell 'dash': x"], f"{AT}line 1: ", AT, True, "sh t/run.sh"))
 
+    def test_a_step_under_a_refused_default_shell(self):
+        for said in (["job build: defaults.run.shell 'dash': not a shell value the script rule reads"],
+                     ["defaults.run.shell 'dash': not a shell value the script rule reads"]):
+            with self.subTest(said=said):
+                self.assertTrue(_covered(said, f"{AT}line 1: ", AT, True, "sh t/run.sh"))
+                # A step that names its own shell is read whatever the default is.
+                self.assertFalse(_covered(said, f"{AT}line 1: ", AT, True, "sh t/run.sh", default=""))
+        workflow = ["defaults.run.shell 'dash': not a shell value the script rule reads"]
+        # A job's own default shell stands in for the workflow's.
+        self.assertFalse(_covered(workflow, f"{AT}line 1: ", AT, True, "sh t/run.sh",
+                                  default="job build: defaults.run.shell "))
+        other = ["job test: defaults.run.shell 'dash': not a shell value the script rule reads"]
+        self.assertFalse(_covered(other, f"{AT}line 1: ", AT, True, "sh t/run.sh"))
+
+    def test_the_default_each_step_runs_under(self):
+        doc = {"defaults": {"run": {"shell": "dash"}},
+               "jobs": {"build": {"steps": [{"run": "one"}, {"run": "two", "shell": "bash"}]},
+                        "test": {"defaults": {"run": {"shell": "zsh"}}, "steps": [{"run": "three"}]}}}
+        lines = {text: default for text, _, line, _, default in _located(doc) if line}
+        self.assertEqual(lines, {"one": "defaults.run.shell ", "two": "",
+                                 "three": "job test: defaults.run.shell "})
+
     def test_a_shell_value_or_a_script_by_its_own_refusal(self):
         self.assertTrue(_covered([f"{AT}with.script: JavaScript that no rule parses"], f"{AT}with.script", AT, False, "x"))
         self.assertFalse(_covered([], f"{AT}shell", AT, False, "bash t/wrap.sh {0}"))
@@ -40,8 +62,9 @@ class CoverTests(unittest.TestCase):
         doc = {"defaults": {"run": {"shell": "dash"}},
                "jobs": {"build": {"steps": [{"uses": "a@b"}, {"run": "one\ntwo", "shell": "bash"}]}}}
         self.assertEqual(list(_located(doc)), [
-            ("dash", "defaults.run.shell", False, "defaults.run.shell"),
-            ("one", f"{AT}line 1: ", True, AT), ("two", f"{AT}line 2: ", True, AT), ("bash", f"{AT}shell", False, AT)])
+            ("dash", "defaults.run.shell", False, "defaults.run.shell", ""),
+            ("one", f"{AT}line 1: ", True, AT, ""), ("two", f"{AT}line 2: ", True, AT, ""),
+            ("bash", f"{AT}shell", False, AT, "")])
 
     def test_a_path_appears_with_backslashes_and_any_case(self):
         self.assertTrue(_appears("t/run.cmd", "call T\\RUN.cmd"))
