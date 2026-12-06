@@ -606,7 +606,8 @@ class UntestedRuleTests(Text):
                 self.unfit(text, shell="cmd", more={"t/a.cmd": "echo ok\n"}, why="not a tool")
 
     def test_sh_adds_no_extension(self):
-        self.unfit("t/run x", more={"t/run.sh": "echo ok\n"}, why="names no file")
+        # A shell of the sh family runs the file as written; only cmd and PowerShell add an extension.
+        self.unfit("t/run x", more={"t/run.cmd": "echo ok\n"}, why="names no file")
 
     def test_the_exe_and_version_of_an_interpreter_dropped(self):
         for word in ("python.exe", "python3.12.exe", "PYTHON.EXE"):
