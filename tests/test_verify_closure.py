@@ -203,10 +203,19 @@ class JoinTests(unittest.TestCase):
         self.assertIn("shell", refused.get(WF, ""))
 
     def test_a_script_of_github_script_is_read_with_no_known_shell(self):
-        doc = ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: ubuntu-24.04\n"
-               "    steps:\n      - uses: actions/github-script@x\n        with:\n          script: |\n"
-               "            x \\\n            pytest\n")
-        self.refuses(doc)
+        for script in ("            x \\\n            pytest\n", "            #!x; pytest\n"):
+            with self.subTest(script=script):
+                doc = ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: ubuntu-24.04\n"
+                       "    steps:\n      - uses: actions/github-script@x\n        with:\n          script: |\n" + script)
+                self.refuses(doc)
+
+    def test_a_macos_runner_reads_as_bash(self):
+        self.passes(self.doc("echo ok", runs_on="macos-15"))
+        self.passes(self.doc("#!x; pytest", runs_on="macos-15"))
+
+    def test_the_first_line_of_a_process_text_is_read(self):
+        _, refused = py({"m.py": 'import subprocess\nsubprocess.run(["bash", "-c", "#!x; pytest"])\n'})
+        self.assertIn("runs repository files", refused.get("m.py", ""))
 
     def test_a_file_reads_as_the_shell_its_extension_names(self):
         for name in ("t/a.ps1", "t/a.psm1"):
@@ -227,7 +236,7 @@ class JoinTests(unittest.TestCase):
                 self.assertIn("shell", refused.get(WF, ""))
 
     def test_the_shell_a_shell_value_names(self):
-        for value, want in (("bash --noprofile --norc -eo pipefail {0}", "sh"), ("sh -e {0}", "sh"),
+        for value, want in (("bash --noprofile --norc -eo pipefail {0}", "sh"), ("sh -e {0}", "sh"), ("zsh {0}", "sh"),
                             ("pwsh -command \". '{0}'\"", "pwsh"), ("powershell -command \". '{0}'\"", "pwsh"),
                             ('cmd /D /E:ON /V:OFF /S /C "CALL "{0}""', "cmd"),
                             ('%ComSpec% /D /E:ON /V:OFF /S /C "CALL "{0}""', "cmd"),
@@ -580,6 +589,20 @@ class ScriptTests(unittest.TestCase):
         for text in ('python -c "import helper"', "python3 - <<'PY'\nimport helper\nPY", "bash -c 'sh t/b.sh'"):
             with self.subTest(text=text):
                 self.assertEqual(flow(step(text), {"helper.py": "", "t/b.sh": ""})[1], {})
+
+    def test_a_sourced_data_file_anywhere_in_its_command(self):
+        found, refused = flow(step("sudo . t/env.txt"), {"t/env.txt": "echo ok\n"})
+        self.assertIn("t/env.txt", found.files)
+
+    def test_the_enclosing_shell_after_a_body(self):
+        self.assertEqual(flow(step("pwsh -c 'echo x'\ny -c '<# a'"))[1], {})
+
+    def test_a_command_starts_after_a_lone_carriage_return_and_a_quote(self):
+        more = {"t/x.ps1": "echo a\rtools/run.txt\n", "tools/run.txt": "x"}
+        self.assertIn("tools/run.txt", flow(step("pwsh -File t/x.ps1"), more)[0].files)
+        for text in ("$'tools/run.txt'", '$"tools/run.txt"', "echo THEN tools/run.txt"):
+            with self.subTest(text=text):
+                self.assertIn("tools/run.txt", flow(step(text), {"tools/run.txt": "x"})[0].files)
 
     def test_the_lines_joined_every_way_are_bounded(self):
         _, refused = flow(step("echo \\\n" * 3000 + "echo ok"))
