@@ -68,7 +68,7 @@ _SHELL_VALUES = {"bash": "sh", "sh": "sh", "pwsh": "pwsh", "powershell": "pwsh",
                  "bash --noprofile --norc -eo pipefail {0}": "sh", "sh -e {0}": "sh",
                  "pwsh -command \". '{0}'\"": "pwsh", "powershell -command \". '{0}'\"": "pwsh",
                  '%ComSpec% /D /E:ON /V:OFF /S /C "CALL "{0}""': "cmd"}
-_WORD_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./:@+-~")
+_WORD_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./:@+-")
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _ASSIGNMENT = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=")
 _SH_VAR = re.compile(r"\$(?:\{[A-Za-z0-9_]+\}|[A-Za-z0-9_]+)")
@@ -167,6 +167,21 @@ def _runner(words: list) -> str | None:
         if later:
             return f"{name} {later}"
     return None
+
+
+def _segments(names: list) -> list:
+    """A path's names as Windows and the shells read them: every trailing dot and space of a name
+    dropped, empty and `.` names dropped, and a name followed by `..` removed with it."""
+    out: list = []
+    for name in names:
+        name = name if name in (".", "..") else name.rstrip(". ")
+        if name in ("", "."):
+            continue
+        if name == ".." and out and out[-1] != "..":
+            out.pop()
+        else:
+            out.append(name)
+    return out
 
 
 def _file_dialect(path: str) -> str:
@@ -620,7 +635,7 @@ class _Walk:
             else:
                 redirects.append(token)
         for _, op, target in redirects:
-            if target is not None and not target.built and self.lookup(target.text, folder):
+            if target is not None and self.reaches(target.text, folder, dialect):
                 raise _Unfit(f"{op} {target.text}: a redirection into a file of the tree")
         items = [s for w in words for s in (w.text, *w.pieces)]
         runner = _runner(items)
@@ -651,7 +666,8 @@ class _Walk:
             if name not in self.allow.env:
                 raise _Unfit(f"{name}=: a name script_env does not name")
             value = words[k]
-            self.data(label, [_Word(value.text[len(name) + 1:], value.built, value.data_only, value.pieces)], folder)
+            self.data(label, [_Word(value.text[len(name) + 1:], value.built, value.data_only, value.pieces)],
+                      folder, dialect)
             k += 1
         rest = words[k:]
         if dialect == "sh":
@@ -660,7 +676,7 @@ class _Walk:
                     raise _Unfit("for: not for NAME in")
                 if rest[1].text not in self.allow.env:
                     raise _Unfit(f"for {rest[1].text}: a name script_env does not name")
-                self.data(label, rest[3:], folder)
+                self.data(label, rest[3:], folder, dialect)
                 return False
         if not rest:
             return False
@@ -683,10 +699,10 @@ class _Walk:
         tools = self.allow.tools if dialect in ("sh", None) else {t.lower() for t in self.allow.tools}
         if name in _INTERPRETER_WORDS or (word if dialect in ("sh", None) else word.lower()) not in tools:
             raise _Unfit(f"{word}: not a tool script_tools names")
-        self.data(label, args, folder)
+        self.data(label, args, folder, dialect)
         return False
 
-    def data(self, label: str, words: list, folder: str) -> None:
+    def data(self, label: str, words: list, folder: str, dialect: str | None) -> None:
         """What a tool could run is not data: each data word, and each piece of a quoted part."""
         items = [s for w in words for s in (w.text, *w.pieces)]
         for k, s in enumerate(items):
@@ -696,19 +712,22 @@ class _Walk:
                 raise _Unfit(f"{s}: an interpreter as data, which a tool could run")
             if s.lower() in _RUNS_TEXT:
                 raise _Unfit(f"{s}: runs text, as data")
-            if s in ("source", ".") and k + 1 < len(items) and self.lookup(items[k + 1], folder):
+            if s in ("source", ".") and k + 1 < len(items) and self.reaches(items[k + 1], folder, dialect):
                 raise _Unfit(f"{s} {items[k + 1]}: sources a file of the tree, as data")
-            if self.runnable(s, folder):
+            if any(self.runnable_file(path) for path in self.reaches(s, folder, dialect, _LOOKUP_EXT)):
                 raise _Unfit(f"{s}: names a script of the tree, as data")
 
-    def runnable(self, word: str, folder: str) -> bool:
-        """Whether a word names a file of the tree, as written or with an extension a shell adds, that
-        a step could run: a script extension, a `#!` first line or an executable mode."""
-        for name in (word, *(word + e for e in _LOOKUP_EXT)):
-            found = self.lookup(name, folder)
-            if found and self.runnable_file(found[1]):
-                return True
-        return False
+    def reaches(self, word: str, folder: str, dialect: str | None, extensions: tuple = ()) -> list:
+        """The files of the tree a word reaches, as written or with each extension added: read as a
+        path from the working folder, or by its last segments, whatever folder the word starts from.
+        Case is ignored, and a segment that holds a variable or an expression equals no segment."""
+        w = word.replace("\\", "/")
+        mine = _segments(w.split("/"))
+        built = [k for k, s in enumerate(mine) if "$" in s or (dialect == "cmd" and "%" in s)]
+        ends = ["/".join(mine[k:]) for k in range(built[-1] + 1 if built else 0, len(mine))]
+        if folder and not built:
+            ends.append("/".join(_segments(folder.split("/") + w.split("/"))))
+        return [path for end in ends for e in ("", *extensions) for path in self.lower.get(end.lower() + e, ())]
 
     def runnable_file(self, path: str) -> bool:
         """Whether a step could run a file of the tree: a script extension, an executable mode, a link
@@ -775,7 +794,7 @@ class _Walk:
                 return path.endswith((".bat", ".cmd"))
             return dialect == "pwsh" and path.endswith((".ps1", ".bat", ".cmd"))
         named = self.scripts(label, word, folder, process, extensions, fits)
-        self.data(label, args, folder)
+        self.data(label, args, folder, dialect)
         return named
 
     def python_command(self, label: str, word: str, args: list, folder: str, process: bool,
@@ -793,7 +812,7 @@ class _Walk:
             if module.built or module.data_only:
                 raise _Unfit(f"{module.text}: a module built at run time")
             self.module(label, module.text, folder, process)
-            self.data(label, args[m + 2:], folder)
+            self.data(label, args[m + 2:], folder, dialect)
             return True
         if arg.text.startswith("-"):
             raise _Unfit(f"{arg.text}: a flag of Python the rule does not read")
@@ -801,7 +820,7 @@ class _Walk:
             raise _Unfit(f"{arg.text}: a script built at run time")
         self.scripts(label, arg.text, folder, process, () if dialect == "sh" else _LOOKUP_EXT,
                      lambda path, kind: kind == "python")
-        self.data(label, args[m + 1:], folder)
+        self.data(label, args[m + 1:], folder, dialect)
         return True
 
     def shell_command(self, label: str, word: str, args: list, folder: str, process: bool,
@@ -839,7 +858,7 @@ class _Walk:
         else:
             named = self.scripts(label, script.text, folder, process, () if dialect == "sh" else _LOOKUP_EXT,
                                  lambda path, kind: kind == "shell" and _file_dialect(path) == "sh")
-        self.data(label, args[m + 1:], folder)
+        self.data(label, args[m + 1:], folder, dialect)
         return named
 
     def sourced(self, label: str, word: str, args: list, folder: str, process: bool, dialect: str | None) -> bool:
@@ -855,7 +874,7 @@ class _Walk:
         else:
             named = self.scripts(label, script.text, folder, process, (),
                                  lambda path, kind: kind == "shell" and _file_dialect(path) == "sh")
-        self.data(label, args[1:], folder)
+        self.data(label, args[1:], folder, dialect)
         return named
 
     def module(self, label: str, name: str, folder: str, process: bool) -> None:

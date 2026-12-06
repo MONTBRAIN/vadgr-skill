@@ -306,7 +306,7 @@ class LineTests(Text):
 
 class WordTests(Text):
     def test_word_characters(self):
-        self.fits("tool Az09_./:@+-~ key=value,more")
+        self.fits("tool Az09_./:@+- key=value,more")
         self.fits('tool "key=value,more"', shell="cmd")
         for text in ("tool key=value", "tool one,two", "tool ,pytest", "=x"):
             with self.subTest(text=text):
