@@ -1,6 +1,6 @@
 """A lesson is closed only when it is encoded where it is enforced: a change on the default
-branch of the documents or of a product that changes the file of the test, the check, the
-policy or the step."""
+branch of the documents, of the skill repository or of a product that changes the file of the
+test, the check, the policy or the step."""
 
 import contextlib
 import io
@@ -14,7 +14,7 @@ from tests.test_gates_plan import DOCS, TOKEN, PlanCase
 
 from gates import lessons
 
-SETTINGS = {"schema": 1, "owner": "TheOwner", "docs": DOCS, "store": "ORG/store", "products": [REPO],
+SETTINGS = {"schema": 1, "owner": "TheOwner", "docs": DOCS, "store": "ORG/store", "skill": "ORG/skill", "products": [REPO],
             "recorded": {k: "2026-12-01" for k in ("bypass_actors", "collaborators", "members_cannot_create",
                                                     "fork_workflows_read_only", "store_actions_off", "secretless_trusts",
                                                     "tailnet_copy_rule", "tailnet_host_policy", "agent_login_dedicated")}}
@@ -68,35 +68,44 @@ class LessonTests(LessonCase):
 
     def test_a_test_on_the_default_branch_of_the_documents_closes_it(self):
         name = self.lesson()
-        commit = self.merged(self.docs_seed, self.docs, {"vadgr-skill/tests/test_x.py": "def test_x(): pass\n"})
-        code, got = self.encode(name, commit, "vadgr-skill/tests/test_x.py")
+        commit = self.merged(self.docs_seed, self.docs, {"scripts/tests/test_x.py": "def test_x(): pass\n"})
+        code, got = self.encode(name, commit, "scripts/tests/test_x.py")
         self.assertEqual((code, got["result"]), (0, "done"), got)
         self.assertEqual(self.left(), [])
         encoded = [r.body for r in self.mine.records(self.mine.host_id) if r.kind == "encoding"]
         self.assertEqual(encoded, [{"lesson": name, "kind": "test", "repo": DOCS, "commit": commit,
-                                    "path": "vadgr-skill/tests/test_x.py"}])
+                                    "path": "scripts/tests/test_x.py"}])
 
     def test_a_check_on_the_default_branch_of_a_product_closes_it(self):
         name = self.lesson()
         commit = self.merged(self.seed, self.upstream, {"scripts/check_x.py": "x\n"})
         self.assertEqual(self.encode(name, commit, "scripts/check_x.py", repo=REPO, kind="check")[1]["result"], "done")
 
-    def test_a_commit_that_merged_before_the_lesson_is_refused(self):
-        commit = self.merged(self.docs_seed, self.docs, {"vadgr-skill/tests/test_old.py": "x\n"}, when="2020-01-01T00:00:00+00:00")
+    def test_a_test_on_the_default_branch_of_the_skill_repository_closes_it(self):
+        # The skill's own code lives in its repository, which a host clones beside the others.
+        self.owner_writes("authority/settings.json", json.dumps(dict(SETTINGS, skill=REPO, products=["ORG/other"])),
+                          "settings")
         name = self.lesson()
-        got = self.encode(name, commit, "vadgr-skill/tests/test_old.py")[1]
+        commit = self.merged(self.seed, self.upstream, {"tests/test_lesson.py": "def test_lesson(): pass\n"})
+        got = self.encode(name, commit, "tests/test_lesson.py", repo=REPO)[1]
+        self.assertEqual(got["result"], "done", got)
+
+    def test_a_commit_that_merged_before_the_lesson_is_refused(self):
+        commit = self.merged(self.docs_seed, self.docs, {"scripts/tests/test_old.py": "x\n"}, when="2020-01-01T00:00:00+00:00")
+        name = self.lesson()
+        got = self.encode(name, commit, "scripts/tests/test_old.py")[1]
         self.assertEqual(got["result"], "refused")
         self.assertIn("before the lesson", got["why"])
 
     def test_a_commit_that_did_not_merge_is_refused(self):
         name = self.lesson()
-        (self.path / "vadgr-skill").mkdir(exist_ok=True)
-        (self.path / "vadgr-skill" / "test_y.py").write_text("x\n", newline="\n")
+        (self.path / "scripts").mkdir(exist_ok=True)
+        (self.path / "scripts" / "test_y.py").write_text("x\n", newline="\n")
         git(self.path, "add", "-A")
         git(self.path, "commit", "-q", "-m", "test: y")
         commit = git(self.path, "rev-parse", "HEAD").stdout.strip()
         git(self.path, "push", "-q", self.docs.as_uri(), "HEAD:refs/heads/side")
-        code, got = self.encode(name, commit, "vadgr-skill/test_y.py")
+        code, got = self.encode(name, commit, "scripts/test_y.py")
         self.assertEqual((code, got["result"]), (1, "refused"))
         self.assertIn("default branch", got["why"])
         self.assertEqual(self.left(), [name])
