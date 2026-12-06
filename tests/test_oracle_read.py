@@ -7,7 +7,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.oracle_record import LocalAnswers
+import json
+
+from tests.oracle_record import LocalAnswers, NotFetched, Recording, Replay
 from tests.support import discard, git
 from tests.test_effects_kinds import FakeApi
 
@@ -135,6 +137,41 @@ class ComputeTests(ReadCase):
     def test_extra_signals_join_the_defects(self):
         extra = Signal("regression", "vadgr", "0.9.0", "2026-12-15T00:00:00Z", frozenset({"c" * 40}), 1, "regression:x:linux:A1")
         self.assertIn("regression:x:linux:A1", [k for d in self.computed((extra,)).defects for k in d.sources])
+
+
+class ReplayTests(ReadCase):
+    """The reading computed again from a record of the answers it used, with no git and no GitHub."""
+
+    def setUp(self):
+        super().setUp()
+        later = commit(self.up, {"src/a.rs": "2"})
+        self.api.answers[f"repos/{FULL}/commits/{later}/pulls"] = []
+        git(self.up, "revert", "--no-edit", later)
+        tip = git(self.up, "rev-parse", "HEAD").stdout.strip()
+        self.api.answers[f"repos/{FULL}/commits/{tip}/pulls"] = []
+        repo = Repo("vadgr", FULL, "refs/heads/master", "refs/tags/", "master")
+        self.inputs = Inputs((repo,), PLAN, PATCHES, NOW, {("vadgr", "v0.9.0"): "2026-12-07T00:00:00Z"})
+
+    def test_a_replay_of_the_record_gives_the_same_reading(self):
+        direct = compute(LocalAnswers({"vadgr": self.up}, self.api), self.inputs)
+        self.assertEqual({k for d in direct.defects for k in d.kinds}, {"patch", "revert"})
+        recording = Recording(LocalAnswers({"vadgr": self.up}, self.api))
+        self.assertEqual(compute(recording, self.inputs), direct)
+        answers, inputs = Replay(recording.record(self.inputs))
+        self.assertEqual(inputs, self.inputs)
+        replayed = compute(answers, inputs)
+        self.assertEqual((replayed.defects, replayed.untimed, replayed.now), (direct.defects, direct.untimed, direct.now))
+
+    def test_a_record_with_one_answer_removed_fails_the_reading(self):
+        recording = Recording(LocalAnswers({"vadgr": self.up}, self.api))
+        compute(recording, self.inputs)
+        doc = json.loads(recording.record(self.inputs))
+        for kind in ("git", "get"):
+            with self.subTest(kind=kind):
+                fewer = dict(doc, **{kind: doc[kind][1:]})
+                answers, inputs = Replay(json.dumps(fewer))
+                with self.assertRaises(NotFetched):
+                    compute(answers, inputs)
 
 
 if __name__ == "__main__":
