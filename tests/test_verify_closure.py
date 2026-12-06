@@ -80,12 +80,11 @@ class ShapeTests(unittest.TestCase):
                     "    steps: x\n"):
             with self.subTest(doc=doc):
                 _, refused = flow(doc)
-                self.assertIn(WF, refused)
+                self.assertIn("an unexpected shape", refused[WF])
 
     def test_python_nested_too_deep(self):
-        for text in ("x = " + "(" * 2000 + ")" * 2000 + "\n", "x = a" + ".b" * 5000 + "\n"):
-            with self.subTest(n=len(text)):
-                self.assertIn("m.py", py({"m.py": text})[1])
+        self.assertIn("does not parse", py({"m.py": "x = " + "(" * 2000 + ")" * 2000 + "\n"})[1]["m.py"])
+        self.assertIn("too deep", py({"m.py": "x = a" + ".b" * 5000 + "\n"})[1]["m.py"])
 
     def test_a_code_entry_that_is_not_a_string(self):
         found, refused = roots(mk({"a.py": ""}), [], [5, ["x"]])
