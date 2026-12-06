@@ -71,7 +71,7 @@ class World:
         self.home, self.owner, self.bin = (self.work / n for n in ("home", "owner", "bin"))
         self.env = {**os.environ, "PATH": str(self.bin) + os.pathsep + os.environ["PATH"], "PYTHONDONTWRITEBYTECODE": "1"}
         self.seen: list = []
-        for folder in (self.home, self.bin, self.source / "vadgr-skill"):
+        for folder in (self.home, self.bin, self.source):
             folder.mkdir(parents=True)
         (self.bin / "stand_in.py").write_text(STAND_IN, encoding="utf-8", newline="\n")
         if self.platform == "windows":
@@ -87,7 +87,7 @@ class World:
                       ("config", "commit.gpgsign", "false"), ("config", "core.autocrlf", "false"),
                       ("remote", "add", "origin", url.as_uri())):
                 self.git(repo, *a)
-        zipfile.ZipFile(io.BytesIO(self.packed)).extractall(self.source / "vadgr-skill")
+        zipfile.ZipFile(io.BytesIO(self.packed)).extractall(self.source)
         self.one = self.commit("one", lambda skill: None)
         self.git(self.work, "clone", "-q", self.docs.as_uri(), str(self.home / "skill"))
         self.clone = SkillClone(self.home / "skill")
@@ -109,7 +109,7 @@ class World:
         return r.stdout.strip()
 
     def commit(self, name: str, change) -> str:
-        change(self.source / "vadgr-skill")
+        change(self.source)
         self.git(self.source, "add", "-A")
         self.git(self.source, "commit", "-q", "--allow-empty", "-m", name)
         self.git(self.source, "push", "-q", "origin", "HEAD:refs/heads/main")

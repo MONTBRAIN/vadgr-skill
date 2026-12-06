@@ -61,7 +61,7 @@ class SkillCase(ControlCase):
 
     def commit(self, text) -> str:
         for name, body in (("supervisor/process.py", f"WHO = {text!r}\n"), ("ledger/x.py", "x = 1\n"), ("tests/t.py", text)):
-            path = self.work / "vadgr-skill" / name
+            path = self.work / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(body, newline="\n")
         (self.work / "other.md").write_text(text)
@@ -105,9 +105,9 @@ class CloneTests(SkillCase):
     def test_checkout_makes_it_exact(self):
         self.assertIsNone(self.clone.checkout(self.one))
         self.assertEqual(self.clone.head(), self.one)
-        (self.home / "skill" / "vadgr-skill" / "ledger" / "x.py").write_text("changed")
+        (self.home / "skill" / "ledger" / "x.py").write_text("changed")
         self.assertIsNone(self.clone.checkout(self.two))
-        self.assertEqual((self.home / "skill" / "vadgr-skill" / "ledger" / "x.py").read_text(), "x = 1\n")
+        self.assertEqual((self.home / "skill" / "ledger" / "x.py").read_text(), "x = 1\n")
         self.assertIsNone(self.clone.checkout(self.two))
         self.assertIsNotNone(self.clone.checkout(A))
         self.assertEqual(self.clone.head(), self.two)
@@ -126,6 +126,7 @@ class StoreTests(SkillCase):
         folder = self.store.folder(self.two)
         self.assertEqual((folder / "supervisor" / "process.py").read_text(), "WHO = 'two'\n")
         self.assertFalse((folder / "tests").exists())
+        self.assertEqual((folder / "other.md").read_text(), "two")      # the whole tree but its tests
         self.assertTrue(self.store.sound(self.two))
         with mock.patch.object(self.clone, "archive", side_effect=AssertionError("built again")):
             self.assertIsNone(self.store.build(self.two))
@@ -139,7 +140,7 @@ class StoreTests(SkillCase):
         self.assertNotIn(True, forced)
 
     def test_a_copy_is_what_the_commit_holds_and_not_the_worktree(self):
-        (self.home / "skill" / "vadgr-skill" / "supervisor" / "process.py").write_text("changed")
+        (self.home / "skill" / "supervisor" / "process.py").write_text("changed")
         self.store.build(self.two)
         self.assertEqual((self.store.folder(self.two) / "supervisor" / "process.py").read_text(), "WHO = 'two'\n")
 
@@ -215,7 +216,7 @@ class StoreTests(SkillCase):
     def test_the_pair_that_runs_is_known_by_its_folder(self):
         self.store.build(self.two)
         self.assertEqual(P.commit_of(self.store.folder(self.two), self.home), self.two)
-        for other in (self.home / "skill" / "vadgr-skill", self.tmp / "bin" / A, self.home / "supervisor" / "bin" / "x"):
+        for other in (self.home / "skill", self.tmp / "bin" / A, self.home / "supervisor" / "bin" / "x"):
             self.assertIsNone(P.commit_of(other, self.home))
 
 
