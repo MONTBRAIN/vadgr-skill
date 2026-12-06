@@ -113,7 +113,7 @@ class OwnersTests(unittest.TestCase):
         self.assertEqual(found.of("verify/x.py"), frozenset())
 
     def test_forms_github_does_not_read_as_git_are_refused_with_their_line(self):
-        for line in ("!verify/ @a", "[ab].py @a", "\\#x @a", "a**b @a", "a/**b @a", "**a @a", "a/b** @a"):
+        for line in ("!verify/ @a", "[ab].py @a", "\\#x @a", "a**b @a", "a/**b @a", "**a @a", "a/b** @a", "** @a", "/** @a"):
             with self.subTest(line=line):
                 found = owners(f"* @a\n{line}\n")
                 self.assertEqual([n for n, _ in found.refused], [2])
