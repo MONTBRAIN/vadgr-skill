@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from pathlib import Path
 
 from ledger.control import write_durably
@@ -42,5 +43,13 @@ class State:
             return None
         return obj if isinstance(obj, dict) else None
 
-    def remove(self, name: str) -> None:
-        self.path(name).unlink(missing_ok=True)
+    def remove(self, name: str, patience_s: float = 2.0) -> None:
+        path, deadline = self.path(name), time.monotonic() + patience_s
+        while True:
+            try:
+                return path.unlink(missing_ok=True)
+            except PermissionError:
+                # On Windows whoever has the file open stops the removal for a moment.
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.02)
