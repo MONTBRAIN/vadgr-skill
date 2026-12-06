@@ -536,6 +536,42 @@ class DataTests(Text):
                 self.unfit(text, more=more, allow=tools)
 
 
+class SecondReviewTests(Text):
+    def test_names_and_values_after_a_keyword(self):
+        names = Allow(tools=frozenset({"true"}), env=frozenset({"VERSION"}))
+        self.fits("if true; then VERSION=1; fi", allow=names)
+        self.unfit("if true; then VERSION=1; fi", allow=Allow(tools=frozenset({"true"})), why="script_env")
+
+    def test_a_percent_in_a_file_name(self):
+        more = {"t/a%b.sh": ""}
+        self.unfit("sudo t/a%b.sh", more=more, allow=Allow(tools=frozenset({"sudo"})))
+        self.unfit("tool x > t/a%b.sh", more=more, why="file of the tree")
+
+    def test_a_binary_a_shell_finds_is_runnable(self):
+        for more in ({"t/tool.exe": "MZ"}, {"t/tool.com": "MZ"}):
+            with self.subTest(more=more):
+                self.unfit("sudo t\\tool", shell="cmd", more=more, allow=Allow(tools=frozenset({"sudo"})))
+
+    def test_two_shell_files_that_reach_each_other(self):
+        doc = ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n"
+               + SETUP + "      - run: sh t/a.sh\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: sh t/b.sh\n")
+        more = {"t/a.sh": "sh t/b.sh\npython t/x.py\n", "t/b.sh": "sh t/a.sh\n", "t/x.py": ""}
+        self.assertIn("job b: step 1: runs Python", flow(doc, more)[1].get(WF, ""))
+
+    def test_where_a_refusal_stands(self):
+        _, refused = py({"m.py": "import os\n\nos.system('echo $(x)')\n"}, allow=TOOLS)
+        self.assertTrue(refused.get("m.py", "").startswith("line 3: "), refused)
+        _, refused = py({"m.py": "import subprocess\nsubprocess.run(['nothing', 'x'])\n"})
+        self.assertTrue(refused.get("m.py", "").startswith("line 2: "), refused)
+        doc = ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: ubuntu-24.04\n"
+               "    env:\n      FIRST: x\n    steps:\n      - run: echo ok\n      - run: echo ok\n        env:\n          SECOND: x\n"
+               "      - run: echo ok\n        working-directory: ${{ runner.temp }}\n")
+        refused = flow(doc, allow=TOOLS)[1].get(WF, "")
+        for said in ("job a: env FIRST", "job a: step 2: env SECOND", "job a: step 3: working-directory"):
+            with self.subTest(said=said):
+                self.assertIn(said, refused)
+
+
 class SizeTests(Text):
     def test_a_large_input_is_read_in_a_few_seconds(self):
         import time
