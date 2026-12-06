@@ -33,10 +33,10 @@ def mk(files):
 
 def run(files, roots_, workflows=None, allow=EMPTY):
     found = closure(mk(files), roots_, workflows or {}, PIN, allow)
-    joined: dict[str, str] = {}
+    each: dict[str, list] = {}
     for path, why in found.refused:
-        joined[path] = f"{joined[path]}; {why}" if path in joined else why
-    return found, joined
+        each.setdefault(path, []).append(why)
+    return found, {path: "; ".join(whys) for path, whys in each.items()}
 
 
 def py(files, entry="m.py", allow=EMPTY):
@@ -544,7 +544,7 @@ class SizeTests(Text):
         heads = "then " * 20000 + "\n"
         began = time.monotonic()
         _, refused = flow(step("sh t/a.sh"), {"t/a.sh": many_lines + many_words + heads}, allow=TOOLS)
-        self.assertLess(time.monotonic() - began, 10)
+        self.assertLess(time.monotonic() - began, 5)
         self.assertIn("line 40000:", refused.get("t/a.sh", ""))
 
 

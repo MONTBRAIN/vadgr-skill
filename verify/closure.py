@@ -137,13 +137,13 @@ def _runner_name(word: str) -> str:
 def _runner(words: list) -> str | None:
     """A runner anywhere in a command; a two-word runner's second word may be any later word of it."""
     names = [_runner_name(w) for w in words if w]
+    last = {name: j for j, name in enumerate(names)}      # each name's last place, so a head looks ahead once
     for j, name in enumerate(names):
         if name in _RUNNERS:
             return name
-        if name in _RUNNER_HEADS:
-            later = next((n for n in names[j + 1:] if (name, n) in _RUNNERS2), None)
-            if later:
-                return f"{name} {later}"
+        later = next((s for h, s in sorted(_RUNNERS2) if h == name and last.get(s, -1) > j), None)
+        if later:
+            return f"{name} {later}"
     return None
 
 
@@ -210,7 +210,7 @@ def _word(line: str, i: int, dialect: str | None, allow: Allow) -> tuple[_Word, 
     """The word that starts at `line[i]`, and where it ends."""
     if line[i] == "=":
         raise _Unfit("a word that starts with =")
-    start, parts, built, data_only, pieces = i, [], False, False, []
+    start, parts, built, data_only, quoted = i, [], False, False, False
     while i < len(line) and line[i] not in " \t;|&<>":
         if line[i] in "'\"":
             quote = line[i]
@@ -226,7 +226,7 @@ def _word(line: str, i: int, dialect: str | None, allow: Allow) -> tuple[_Word, 
                 text.append(part)
                 built, data_only = built or b, data_only or d
             parts.append("".join(text))
-            pieces += "".join(text).split()
+            quoted = True
             i = close + 1
         else:
             part, b, d, i = _element(line, i, dialect, allow, False)
@@ -234,7 +234,9 @@ def _word(line: str, i: int, dialect: str | None, allow: Allow) -> tuple[_Word, 
             built, data_only = built or b, data_only or d
     assignment = _ASSIGNMENT.match(line, start)
     name = assignment.group(1) if assignment and assignment.end() <= i else None
-    return _Word("".join(parts), built, data_only, pieces, name), i
+    whole = "".join(parts)
+    # A word with a quote in it is read again as the words its unquoted text splits into.
+    return _Word(whole, built, data_only, whole.split() if quoted else [], name), i
 
 
 def _tokens(line: str, dialect: str | None, allow: Allow) -> list:
@@ -304,6 +306,7 @@ class _Walk:
         self._shell_named: dict[str, bool] = {}
         self._queue: list = []
         self._at, self._at_label = "", None      # the line being read, and the text it is a line of
+        self._refused: set = set()
         self.lower: dict[str, list] = {}
         self.dirs: set = {""}
         self.children: dict[str, set] = {}
@@ -325,7 +328,8 @@ class _Walk:
     def refuse(self, path: str, why: str) -> None:
         if path == self._at_label:
             why = self._at + why                 # where in the text being read: its step and its line
-        if (path, why) not in self.out.refused:
+        if (path, why) not in self._refused:
+            self._refused.add((path, why))
             self.out.refused.append((path, why))
 
     def join(self, path: str, via: str) -> bool:
@@ -609,8 +613,10 @@ class _Walk:
             k += 1
         rest = words[k:]
         if dialect == "sh":
-            while rest and rest[0].text in _SH_KEYWORDS and not rest[0].built:
-                rest = rest[1:]
+            skip = 0
+            while skip < len(rest) and rest[skip].text in _SH_KEYWORDS and not rest[skip].built:
+                skip += 1
+            rest = rest[skip:]
             if rest and rest[0].text == "for":
                 if len(rest) < 3 or not _NAME.match(rest[1].text) or rest[2].text != "in":
                     raise _Unfit("for: not for NAME in")
@@ -812,6 +818,7 @@ class _Walk:
         if not any(self.candidates(p, name.split(".")[0]) for p in places):
             if name not in self.allow.modules:
                 raise _Unfit(f"-m {name}: a module no place of the tree holds and script_modules does not name")
+            self.shadows(places)                    # it runs from a folder whose files may stand in for its imports
             return                                  # a tool the owner allows
         if process:
             self.refuse(label, f"-m {name}: runs a repository file")
@@ -1025,8 +1032,8 @@ class _Walk:
             self.refuse(label, f"{qual}(): a program that is not a literal, unresolved")
 
     def items(self, label: str, items: list, qual: str) -> None:
-        """A process list: its literal items are the words of one command of no known shell, the item
-        after a shell's `-c`, `/c` or `-Command` a shell string."""
+        """A process list: its literal items are the words of one command of no known shell, read by the
+        grammar, where `cmd` as the command word and a shell's text flag do not fit."""
         if not items or not (isinstance(items[0], ast.Constant) and isinstance(items[0].value, str)):
             self.refuse(label, f"{qual}(): a program that is not a literal, unresolved")
             return
@@ -1034,14 +1041,6 @@ class _Walk:
         if _name(words[0]) in _RUNS_OTHERS and any(w is None for w in words[1:]):
             self.refuse(label, f"{qual}(): an argument that is not a literal after {words[0]}, unresolved")
             return
-        if _name(words[0]) in _SH_SHELLS | _PS_SHELLS | {"cmd"}:
-            for k, w in enumerate(words[1:], start=1):
-                if w is not None and w.lower() in ("-c", "/c", "-command"):
-                    if k + 1 < len(words) and words[k + 1] is not None:
-                        self.text(label, words[k + 1], "", True, dialect=None)
-                    else:
-                        self.refuse(label, f"{qual}(): {w} with no literal text, unresolved")
-                    return
         try:
             parsed = [_Word("", built=True) if w is None else self.item(w) for w in words]
             self.command(label, [("word", p) for p in parsed], "", True, None)
