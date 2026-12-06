@@ -381,7 +381,7 @@ class _Walk:
         if name == "env" or (by_extension and not agrees.get(extension, False)):
             self.refuse(path, "#!: a line that does not name one interpreter of this file's kind under /bin/, "
                               "/usr/bin/ or /usr/local/bin/ with no argument")
-            return "refused"
+            return "other"
         return by_extension or named
 
     # -- the walk ---------------------------------------------------------------------------------
@@ -438,8 +438,7 @@ class _Walk:
                 self.refuse(path, "reached from two working folders")
                 return False
             return self.reach_shell(path, folder)
-        if kind == "other":
-            self.refuse(path, "not followed: its imports are not read")
+        self.refuse(path, "not followed: its imports are not read")
         return False
 
     def reach_shell(self, path: str, folder: str) -> bool:
@@ -752,7 +751,7 @@ class _Walk:
                 self.refuse(label, f"{path}: runs a repository file")
             else:
                 file_kind = self.kind(path)
-                if file_kind in ("python", "shell") and not fits(path, file_kind):
+                if file_kind != "other" and not fits(path, file_kind):
                     misfit = path
                 named |= self.reach(path, label, folder)
         if misfit is not None:
