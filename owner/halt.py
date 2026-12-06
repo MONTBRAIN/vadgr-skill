@@ -1,7 +1,7 @@
 """The owner's halt, from the owner's own device.
 
-    python owner/halt.py "<reason>"
-    python owner/halt.py --clear
+    python owner/halt.py --clone DOCUMENTS_CLONE "<reason>"
+    python owner/halt.py --clone DOCUMENTS_CLONE --clear
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="owner/halt.py")
     parser.add_argument("reason", nargs="?")
     parser.add_argument("--clear", action="store_true")
-    parser.add_argument("--clone", type=Path, default=Path(__file__).resolve().parents[2])
+    parser.add_argument("--clone", type=Path, required=True)      # his clone of the documents
     parser.add_argument("--control-branch", default="control")
     args = parser.parse_args(argv)
     reason = " ".join((args.reason or "").split())
