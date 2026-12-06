@@ -245,13 +245,21 @@ class ScriptTests(unittest.TestCase):
             with self.subTest(text=text, want=want):
                 self.joins(text, more, want)
 
-    def test_a_shebang_and_comments_are_not_read(self):
-        more = {"t/a.sh": "#!/bin/sh\n# run the python tests later\nsh t/b.sh  # then the rest\n", "t/b.sh": ""}
+    def test_a_shebang_and_whole_line_comments_are_not_read(self):
+        more = {"t/a.sh": "#!/bin/sh\n  # run the python tests later\nsh t/b.sh\n", "t/b.sh": ""}
         found, refused = flow(step("sh t/a.sh"), more)
         self.assertIn("t/b.sh", found.files)
         self.assertEqual(refused, {})
-        found, refused = flow(step("echo ok  # python t/missing.py"))
+        found, refused = flow(step("# python t/missing.py\necho ok"))
         self.assertEqual(refused, {})
+
+    def test_a_later_hash_is_read(self):
+        more = {"t/b.sh": ""}
+        for text in ('echo "# Title" && sh t/b.sh', 'echo "Step # 2"; sh t/b.sh', "echo ok # sh t/b.sh"):
+            with self.subTest(text=text):
+                self.assertIn("t/b.sh", flow(step(text), more)[0].files)
+        found, _ = flow(step("cmd /c t\\a.cmd"), {"t/a.cmd": "# call t\\b.bat\n", "t/b.bat": ""})
+        self.assertIn("t/b.bat", found.files)
 
     def test_a_sourced_file_anywhere(self):
         more = {"t/env": "#!/bin/sh\n", "t/cleanup": "#!/bin/sh\n"}
@@ -267,13 +275,16 @@ class ScriptTests(unittest.TestCase):
         self.assertIn("case", self.refuses("./T/Deploy", {"t/deploy": File("100755", b"#!/bin/sh\n")}))
 
     def test_environment_names_in_the_text(self):
-        for text in ("export PYTHONPATH=vendor", "BASH_ENV=t/e bash -c 'echo ok'", "NODE_OPTIONS=--require=x node"):
+        for text in ("export PYTHONPATH=vendor", "BASH_ENV=t/e bash -c 'echo ok'", "NODE_OPTIONS=--require=x node",
+                     "$env:PYTHONPATH = 'vendor'"):
             with self.subTest(text=text):
                 self.refuses(text)
+        self.assertEqual(flow(step("echo $ENV:RUNNER_TEMP"))[1], {})
 
     def test_runners_after_assignments_and_wrappers(self):
-        for text in ("CI=1 pytest", "sudo pytest", "exec pytest", "env X=1 pytest", "time pytest",
-                     "nice -n 5 pytest", "npm --prefix extension run build", "PYTHONUTF8=1 npm run build"):
+        for text in ("CI=1 pytest", "sudo pytest", "sudo -u ci pytest", "exec pytest", "env X=1 pytest", "time pytest",
+                     "nice -n 5 pytest", "timeout 600 flutter test", "nohup pytest", "command pytest",
+                     "npm --prefix extension run build", "PYTHONUTF8=1 npm run build"):
             with self.subTest(text=text):
                 self.assertIn("runs repository files", self.refuses(text))
 
@@ -417,7 +428,7 @@ class ImportTests(unittest.TestCase):
         for text in ("from subprocess import *\n", "from os import *\n", "from pty import *\n", "from asyncio import *\n"):
             with self.subTest(text=text):
                 self.assertIn("dynamic", py({"m.py": text})[1]["m.py"])
-        self.assertEqual(py({"m.py": "from json import *\n"})[1], {})
+        self.assertIn("dynamic", py({"m.py": "from json import *\n"})[1]["m.py"])
 
     def test_the_standard_library(self):
         found, refused = py({"m.py": "import json, os.path\nfrom collections import abc\n"})
