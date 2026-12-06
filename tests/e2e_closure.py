@@ -171,8 +171,11 @@ def main(evidence: Path, cache: Path | None = None) -> int:
                 said = [why for p, why in found.refused if p == path]
                 for text, at, line in _located(doc):
                     here = [w for w in said if w.startswith(at)]
-                    # A line refused as a whole covers every word on it; a refused shell value or script, all of it.
-                    whole = any(w.endswith("unresolved") for w in here) if line else bool(here)
+                    # A line refused as a whole covers every word on it, and so does a refusal of the one command
+                    # a line holds, a runner or a change of folder; a refused shell value or script, all of it.
+                    one = not re.search(r"[;|&]", text)
+                    whole = (any(w.endswith("unresolved") or (one and ("runs repository files" in w or "changes the folder" in w))
+                                 for w in here) if line else bool(here))
 
                     def covers(name: str) -> bool:
                         return whole or any(name.lower() in w.lower() for w in here)
