@@ -22,6 +22,7 @@ SETTINGS = {"schema": 1, "owner": "TheOwner", "docs": DOCS, "store": "ORG/store"
 
 
 class LessonCase(PlanCase):
+    noted = None                # the date of the last lesson's record
     def setUp(self):
         super().setUp()
         self.owner_writes("authority/settings.json", json.dumps(SETTINGS), "settings")
@@ -37,13 +38,14 @@ class LessonCase(PlanCase):
         self.assertEqual((code, got["result"]), (0, "done"), got)
         # A commit of the test is dated after this record, not by the machine's clock, whose step
         # back would date it before the lesson.
-        self.noted = max(r.at for r in self.mine.records(self.mine.host_id) if r.kind == "lesson")
+        self.noted = min(r.at for r in self.mine.records(self.mine.host_id)
+                         if r.kind == "lesson" and r.body.get("lesson") == got["lesson"])
         return got["lesson"]
 
     def merged(self, seed, remote, files: dict, message="test: x", when=None) -> str:
         """A change on the default branch of a repository, as its merge leaves it, dated a second
         after the last lesson unless `when` is given."""
-        if when is None and getattr(self, "noted", None):
+        if when is None and self.noted:
             when = (datetime.fromisoformat(self.noted.replace("Z", "+00:00")) + timedelta(seconds=1)).isoformat()
         for name, text in files.items():
             path = seed / name
@@ -83,9 +85,9 @@ class LessonTests(LessonCase):
         self.assertEqual(encoded, [{"lesson": name, "kind": "test", "repo": DOCS, "commit": commit,
                                     "path": "scripts/tests/test_x.py"}])
 
-    def test_a_commit_after_the_lesson_closes_it_when_the_clock_stepped_back(self):
-        # The lesson's record is dated by one clock and the commit by git's; a step back of the
-        # machine's clock between the two must not make the later commit look earlier.
+    def test_the_helper_dates_a_commit_after_the_lesson_whatever_the_machines_clock(self):
+        # The product compares the commit's date with the lesson's exactly; this proves that the
+        # tests' commits are dated after the lesson by its record, not by the machine's clock.
         ahead = (datetime.now(timezone.utc) + timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
         with mock.patch("ledger.records._utc_now", return_value=ahead):
             name = self.lesson()

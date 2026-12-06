@@ -11,6 +11,7 @@ from pathlib import Path
 
 from ledger.control import write_durably
 
+_WINDOWS = os.name == "nt"        # where a reader can hold a file against its removal
 _NAME = re.compile(r"^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$")
 
 
@@ -52,6 +53,6 @@ class State:
             except PermissionError:
                 # On Windows whoever has the file open stops the removal for a moment; anywhere
                 # else the error is a refusal that waiting does not change.
-                if os.name != "nt" or time.monotonic() >= deadline:
+                if not _WINDOWS or time.monotonic() >= deadline:
                     raise
                 time.sleep(0.02)

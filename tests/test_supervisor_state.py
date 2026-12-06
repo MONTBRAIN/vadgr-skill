@@ -55,13 +55,12 @@ class StateTests(unittest.TestCase):
 
     def test_a_refused_removal_waits_only_on_windows(self):
         self.state.write("a", {})
-        for name, waits in (("posix", False), ("nt", True)):
-            with self.subTest(os=name), mock.patch.object(S.os, "name", name), \
-                    mock.patch.object(Path, "unlink", side_effect=PermissionError("refused")):
-                began = time.monotonic()
+        for windows in (False, True):
+            with self.subTest(windows=windows), mock.patch.object(S, "_WINDOWS", windows), \
+                    mock.patch.object(Path, "unlink", side_effect=PermissionError("refused")) as unlink:
                 with self.assertRaises(PermissionError):
                     self.state.remove("a", patience_s=0.3)
-                self.assertEqual(time.monotonic() - began >= 0.3, waits)
+                self.assertEqual(unlink.call_count > 1, windows)
 
     @unittest.skipUnless(sys.platform == "win32", "only Windows refuses to remove a file that is open")
     def test_a_file_held_past_the_patience_is_not_removed(self):
