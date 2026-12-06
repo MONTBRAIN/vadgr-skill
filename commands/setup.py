@@ -174,16 +174,14 @@ def _clones(context: Context) -> Result:
         if note(clones.ensure_fork(work, repo)):
             note(clones.ensure_clone(context.home / "repos" / name, work.url(f"{account}/{name}"), work.url(repo)))
     docs, skill = work.url(settings["docs"]), work.url(settings["skill"])
-    # The bootstrap made the documents' clone and the skill clone with no setting of ours.
+    # The bootstrap made these two clones, the documents' and <home>/skill, with no setting of ours.
     note(clones.ensure_clone(context.home / "repos" / clones.name_of(settings["docs"]), docs, None))
     note(clones.ensure_clone(context.skill, skill, None))
     note(clones.probe_store(work))
     if not reasons:
         kept = [Clone(f"repos/{clones.name_of(r)}", work.url(f"{account}/{clones.name_of(r)}"), work.url(r))
                 for r in forked]
-        kept.append(Clone(f"repos/{clones.name_of(settings['docs'])}", docs, None))
-        if context.skill.resolve().is_relative_to(context.home.resolve()):
-            kept.append(Clone(context.skill.resolve().relative_to(context.home.resolve()).as_posix(), skill, None))
+        kept += [Clone(f"repos/{clones.name_of(settings['docs'])}", docs, None), Clone("skill", skill, None)]
         write_config(context.home, Config(docs, context.view.control_branch, kept, settings["docs"],
                                           work.url(settings["store"])))
         note(_join_ledger(context, docs))
