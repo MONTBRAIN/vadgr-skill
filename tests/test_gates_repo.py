@@ -19,6 +19,25 @@ from gates.items import REQUIRED
 TOKEN = "a" * 32
 
 
+class StyleJudgeTests(unittest.TestCase):
+    """The style gate runs scripts/check_style.py of the skill clone, so the repository holds it."""
+
+    def test_the_repository_carries_the_judge_and_it_judges(self):
+        import subprocess
+        import sys
+        import tempfile
+        judge = Path(__file__).resolve().parents[1] / "scripts" / "check_style.py"
+        self.assertTrue(judge.is_file(), judge)
+        with tempfile.TemporaryDirectory() as tmp:
+            dashed, plain = Path(tmp) / "dashed.md", Path(tmp) / "plain.md"
+            dashed.write_text("one " + chr(0x2014) + " two\n", encoding="utf-8")
+            plain.write_text("one - two\n", encoding="utf-8")
+            for path, code in ((dashed, 1), (plain, 0)):
+                ran = subprocess.run([sys.executable, "-B", str(judge), str(path)], capture_output=True, text=True,
+                                     cwd=tmp, timeout=60)
+                self.assertEqual(ran.returncode, code, ran.stdout + ran.stderr)
+
+
 class TableTests(unittest.TestCase):
     def test_every_gate_of_the_gated_move_is_one_that_it_runs(self):
         self.assertEqual(set(repo.GATES), set(REQUIRED[("implementing", "gated")]))

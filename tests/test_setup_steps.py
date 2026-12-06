@@ -116,7 +116,7 @@ class StepsCase(HubCase):
                 mock.patch.object(setup, "sleep", self.clock.sleep), \
                 mock.patch.object(setup, "Unit", self.unit), mock.patch.object(setup, "supervise", self.supervise), \
                 mock.patch.object(setup.admission, "admit", self.admit):
-            code = setup.main(["--home", str(self.home), "--clone", str(docs), "--skill", str(self.skill),
+            code = setup.main(["--home", str(self.home), "--clone", str(docs),
                                "--github-url", self.hub.as_uri(), *extra])
         return code, out.getvalue().splitlines()
 
@@ -156,15 +156,16 @@ class FullRunTests(StepsCase):
         config = read_config(self.home)
         self.assertEqual((config.ledger_url, config.control_branch), (self.url(DOCS), "control"))
         self.assertEqual((config.home_repo, config.store_url), (DOCS, self.url(STORE)))
-        origins = {c.path: c.origin for c in config.clones}
+        origins = {c.path: (c.origin, c.upstream) for c in config.clones}
+        # A host works in its fork of the skill repository, as in a product's.
         self.assertEqual((origins["skill"], origins["repos/skill"], origins["repos/docs"]),
-                         (self.url(SKILL), self.url(SKILL), self.url(DOCS)))
+                         ((self.url(SKILL), None), (self.url(f"{BOT}/skill"), self.url(SKILL)), (self.url(DOCS), None)))
         for clone in config.clones:
             self.assertEqual(git(self.home / clone.path, "remote", "get-url", "origin").stdout.strip(), clone.origin)
             if clone.upstream is not None:
                 self.assertEqual(git(self.home / clone.path, "remote", "get-url", "upstream").stdout.strip(), clone.upstream)
         self.assertEqual(len(config.clones), 5)
-        self.assertEqual(sum(c.upstream is not None for c in config.clones), 2)
+        self.assertEqual(sum(c.upstream is not None for c in config.clones), 3)
 
     def test_step_8_leaves_everything_that_a_revival_needs(self):
         self.run_setup()
@@ -240,14 +241,14 @@ class FullRunTests(StepsCase):
         self.run_setup()
         self.assertEqual(self.record()[:len(before)], before)
         self.assertEqual([r["kind"] for r in self.record()].count("setup-steps"), 1)
-        self.assertEqual(len(self.fork_calls), len(PRODUCTS))
+        self.assertEqual(len(self.fork_calls), len(PRODUCTS) + 1)
 
     def test_a_second_host_joins_the_ledger(self):
         self.run_setup()
         self.home = self.tmp / "home2"
         self.skill = self.home / "skill"
         self.machine = FullMachine(self, node="M2")
-        for name in ("vadgr", "vadgr-mobile"):
+        for name in ("vadgr", "vadgr-mobile", "skill"):
             self.machine.github.answers[f"repos/{BOT}/{name}"] = {"fork": True, "parent": {"full_name": f"ORG/{name}"}}
         self.run_setup(platform="macos", hostname="M2")
         self.assertEqual(self.states()[9], "pass", self.reasons(9))
