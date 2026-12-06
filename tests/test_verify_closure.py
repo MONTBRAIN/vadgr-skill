@@ -338,6 +338,7 @@ class ScriptTests(unittest.TestCase):
         found, _ = self.joins('python -c "import helper"', more, "helper.py")
         found, _ = self.joins("python3 - <<'PY'\nimport helper\nPY", more, "helper.py")
         found, _ = self.joins("python3 - <<PY\nimport json\nimport helper\nPY", more, "helper.py")
+        found, _ = self.joins('python -c "import json, \\\nhelper"', more, "helper.py")
         self.assertIn("unresolved", self.refuses('python -c "$CODE"'))
         self.assertIn("outside the tree", self.refuses('python -c "import yaml"'))
 
