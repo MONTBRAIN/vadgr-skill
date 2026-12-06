@@ -317,8 +317,8 @@ class WordTests(Text):
         self.fits("tool out\\dir", shell="pwsh")
         self.unfit("tool out\\dir")
 
-    def test_globs_and_percent_only_as_data(self):
-        self.fits("tool *.txt notes?.md 99%")
+    def test_percent_only_as_data(self):
+        self.fits("tool 99% x%y")
         self.fits("tool 99%", shell="pwsh")
         self.unfit("to*l x")
         self.unfit("tool 99%", shell="cmd")
@@ -575,7 +575,7 @@ class SecondReviewTests(Text):
 class BuiltCommandWordTests(Text):
     def test_a_word_built_at_run_time_is_never_the_command_word(self):
         # The constant names each word verbatim, so only the built word rule can refuse it.
-        for word, allow in (("to*l", Allow(tools=frozenset({"to*l"}))), ("50%", Allow(tools=frozenset({"50%"}))),
+        for word, allow in (("50%", Allow(tools=frozenset({"50%"}))),
                             ("${{ github.sha }}", Allow(tools=frozenset({"${{ github.sha }}"}),
                                                       expressions=frozenset({"github.sha"}))),
                             ("$TOOL", Allow(tools=frozenset({"$TOOL"})))):
@@ -594,8 +594,8 @@ class UntestedRuleTests(Text):
 
     def test_a_module_or_a_script_built_at_run_time(self):
         for text, allow in (("python -m $MOD", Allow(modules=frozenset({"$MOD"}))),
-                            ("python -m mo*", Allow(modules=frozenset({"mo*"}))),
-                            ("python $SCRIPT", EMPTY), ("python t/*.py", EMPTY)):
+                            ("python -m mo%", Allow(modules=frozenset({"mo%"}))),
+                            ("python $SCRIPT", EMPTY), ("python t/a%.py", EMPTY)):
             with self.subTest(text=text):
                 self.unfit(text, more={"t/a.py": ""}, allow=allow, why="built at run time")
 
@@ -1151,16 +1151,6 @@ class JobEnvironmentTests(Text):
         self.fits("tool $github_env $Path")
 
 
-class GlobTests(Text):
-    def test_a_glob_that_matches_a_runnable_file(self):
-        more = {"t/b.sh": "echo ok\n", "t/n.txt": "x"}
-        self.unfit("sudo t/*.sh", more=more, allow=Allow(tools=frozenset({"sudo"})))
-        self.unfit("tool x > t/?.sh", more=more, why="file of the tree")
-        self.unfit("tool T/*.SH", shell="pwsh", more=more)
-        self.fits("tool t/*.txt", more=more)
-        self.unfit("tool T/*.SH", more=more)
-
-
 class ProcessArgumentTests(unittest.TestCase):
     refused = ProcessTests.refused
 
@@ -1228,8 +1218,6 @@ class MoreRunnerTests(Text):
 
 
 class GapSurvivorTests(Text):
-    def test_a_glob_stays_in_one_folder(self):
-        self.fits("tool t/*.sh", more={"t/sub/b.sh": "echo ok\n"})
 
     def test_an_e_form_or_posix_spawn_with_no_environment(self):
         named = Allow(tools=frozenset({"git"}), env=frozenset({"ZONE"}))
@@ -1261,20 +1249,6 @@ class SecondWordTests(Text):
 
 
 class RoundTwoTests(Text):
-    def test_a_glob_with_many_stars_is_matched_in_a_moment(self):
-        import time
-        began = time.monotonic()
-        self.fits("tool t/*a*a*a*a*a*a*a*a*a*a*a*b", more={"t/" + "a" * 40: "x"})
-        self.assertLess(time.monotonic() - began, 2)
-
-    def test_a_glob_matches_each_name_whole(self):
-        more = {"t/ab.sh": "echo ok\n", "t/b.sh": "echo ok\n"}
-        for text in ("tool t/a*b.sh", "tool t/*.s?", "tool t/??.sh", "tool t/*b*.sh"):
-            with self.subTest(text=text):
-                self.unfit(text, more={"t/ab.sh": "echo ok\n"})
-        for text in ("tool t/a*c.sh", "tool t/???.sh", "tool t/*.s", "tool */b.sh/*"):
-            with self.subTest(text=text):
-                self.fits(text, more=more)
 
     def test_a_refused_hash_bang_is_one_refusal(self):
         refused = self.read("sh t/go", more={"t/go": "#!/opt/sh\necho ok\n"})[1]
@@ -1375,24 +1349,6 @@ class NpmCommandTests(Text):
 
 
 class RoundThreeTests(Text):
-    def test_many_glob_words_in_a_large_tree(self):
-        import time
-        more = {f"d/n{k}.txt": "x" for k in range(5000)}
-        more.update({"d/a.sh": "echo ok\n", "e/n.txt": "x"})
-        body = "tool d/*.txt e/*.md\n" * 3000 + "tool d/*.sh\n"
-        began = time.monotonic()
-        refused = flow(step("sh t/a.sh"), {"t/a.sh": body, **more}, allow=TOOLS)[1].get("t/a.sh", "")
-        self.assertLess(time.monotonic() - began, 5)
-        self.assertTrue(refused.startswith("line 3001: "), refused[:80])
-
-    def test_a_glob_walks_folders_by_name(self):
-        more = {"a/b/c.sh": "echo ok\n", "a/x/c.txt": "x"}
-        for text in ("tool a/*/c.sh", "tool */b/*.sh", "tool a/b/?.sh", "tool ./a/*/../b/c.s*"):
-            with self.subTest(text=text):
-                self.unfit(text, more=more)
-        for text in ("tool a/*/c.txt", "tool a/*", "tool */*.sh", "tool a/b/c.sh/*"):
-            with self.subTest(text=text):
-                self.fits(text, more=more)
 
     def test_a_bare_process_word_in_another_case(self):
         git = Allow(tools=frozenset({"git"}))
@@ -1400,12 +1356,6 @@ class RoundThreeTests(Text):
                            ("import os\nos.system('git status')\n", "x/git.pyw")):
             with self.subTest(name=name):
                 self.assertIn("unresolved", ProcessTests.refused(self, text, {name: "x"}, allow=Allow(tools=frozenset({"git", "Git"}))))
-
-
-class GlobCaseTests(Text):
-    def test_a_glob_matches_a_tree_name_in_any_case(self):
-        self.unfit("tool t/*.sh", more={"T/Run.SH": "echo ok\n"})
-        self.unfit("tool x > t/r?n.sh", more={"T/Run.SH": "echo ok\n"}, why="file of the tree")
 
 
 class LazyTreeTests(unittest.TestCase):
@@ -1424,88 +1374,20 @@ class LazyTreeTests(unittest.TestCase):
                 return (self[path] for path in self)
 
         doc = ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: ubuntu-latest\n"
-               "    steps:\n" + SETUP + step("tool d/*.txt e/x.sh.bak"))
+               "    steps:\n" + SETUP + step("tool d/n.txt e/x.sh.bak"))
         files = Watched(mk({WF: doc, "d/n.txt": "x", "far/away.bin": "x", "e/x.sh": "echo ok\n"}))
         closure(files, {WF: ROOT}, {WF: load(doc)}, PIN, TOOLS)
         self.assertNotIn("far/away.bin", read)
 
 
-class GlobBoundTests(Text):
-    """The tree below has three names at the top, `.github`, `d` and `t`, and 997 names in `d`, so a
-    glob word `d/...` read from the top tests 3 + 997 = 1,000 names."""
-
-    WIDE = {f"d/n{k}.txt": "x" for k in range(997)}
-
-    def count(self, body):
-        return flow(step("sh t/a.sh"), {"t/a.sh": body, **self.WIDE}, allow=TOOLS)[1].get("t/a.sh", "")
-
-    def test_a_count_of_exactly_the_bound_passes(self):
-        body = "".join(f"tool d/q{k}*\n" for k in range(1000))
-        self.assertEqual(self.count(body + "tool ok\n"), "")
-
-    def test_the_line_that_passes_the_bound_and_every_later_line(self):
-        body = "".join(f"tool d/q{k}*\n" for k in range(1001)) + "tool ok\n"
-        refused = self.count(body)
-        self.assertNotIn("line 1000:", refused)
-        self.assertIn("line 1001:", refused)
-        self.assertIn("line 1002:", refused)
-
-    def test_a_repeated_word_counts_once(self):
-        body = "tool d/*.txt\n" * 1500 + "".join(f"tool d/q{k}*\n" for k in range(999))
-        self.assertEqual(self.count(body), "")
-
-    def test_each_text_counts_on_its_own(self):
-        body = "".join(f"tool d/q{k}*\n" for k in range(1000)) + "sh t/b.sh\n"
-        nested = {"t/a.sh": body, "t/b.sh": "tool d/q1*\ntool d/r*\n", **self.WIDE}
-        self.assertEqual(flow(step("sh t/a.sh"), nested, allow=TOOLS)[1], {})
-
-    def test_a_double_star_word_next_to_the_bound(self):
-        # `**/zz` walks every folder: the top 3, `.github` 1, `.github/workflows` 1, `d` 997 and `t` 1,
-        # 1,003 names, then tests `zz` against the names of each of them again: 2,006 in all.
-        star = "tool **/zz\n"
-        under = "".join(f"tool d/q{k}*\n" for k in range(997)) + star
-        self.assertEqual(self.count(under), "")
-        over = "".join(f"tool d/q{k}*\n" for k in range(998)) + star
-        self.assertIn("line 999:", self.count(over))
-
-    def test_many_distinct_globs_over_a_wide_folder_end_soon(self):
-        import time
-        wide = {f"w/n{k}.txt": "x" for k in range(5000)}
-        body = "".join(f"tool w/r{k}*\n" for k in range(3200))
-        began = time.monotonic()
-        refused = flow(step("sh t/a.sh"), {"t/a.sh": body, **wide}, allow=TOOLS)[1].get("t/a.sh", "")
-        self.assertLess(time.monotonic() - began, 5)
-        self.assertIn("line 3200:", refused)
-
-
-class GlobShapeTests(Text):
-    def test_a_double_star_is_any_number_of_folders(self):
-        sudo = Allow(tools=frozenset({"sudo", "tool"}))
-        self.unfit("sudo **/x.sh", more={"a/b/x.sh": "echo ok\n"}, allow=sudo)
-        self.unfit("tool d/**/x.sh", more={"d/x.sh": "echo ok\n"}, allow=sudo)
-        self.unfit("tool d/**/k/x.sh", more={"d/a/b/k/x.sh": "echo ok\n"}, allow=sudo)
-        self.fits("tool d/**/k/x.sh", more={"d/a/b/x.sh": "echo ok\n", "e/k/x.sh": "echo ok\n"}, allow=sudo)
-
-    def test_a_star_or_a_question_mark_matches_a_hidden_name(self):
-        self.unfit("tool t/*", more={"t/.hook.sh": "echo ok\n"})
-        self.unfit("tool t/?x.sh", more={"t/.x.sh": "echo ok\n"})
+class LinkAsDataTests(Text):
 
     def test_a_link_or_a_submodule_named_as_data(self):
         sudo = Allow(tools=frozenset({"sudo", "tool"}))
         for mode in ("120000", "160000"):
             with self.subTest(mode=mode):
                 self.unfit("sudo t/l", more={"t/l": File(mode, b"x")}, allow=sudo)
-                self.unfit("tool t/*", more={"t/l": File(mode, b"x")}, allow=sudo)
 
-    def test_one_glob_word_from_two_working_folders(self):
-        more = {"a/x.sh": "echo ok\n", "b/n.txt": "x"}
-        for first, second in (("a", "b"), ("b", "a")):
-            with self.subTest(first=first):
-                body = (step("tool *.sh", working_directory=first) + step("tool *.sh", working_directory=second))
-                refused = flow(body, more, allow=TOOLS)[1].get(WF, "")
-                at = 2 if first == "a" else 3
-                self.assertIn(f"step {at}: line 1:", refused)
-                self.assertNotIn(f"step {5 - at}: line 1:", refused)
 
 
 class NpmEverywhereTests(Text):
@@ -1518,26 +1400,6 @@ class NpmEverywhereTests(Text):
         for text in ("timeout 600 npm ci", "tool npm install lodash", "tool npm i && tool ok"):
             with self.subTest(text=text):
                 self.fits(text, allow=tools)
-
-
-class GlobBoundSurvivorTests(Text):
-    WIDE = {f"d/n{k}.txt": "x" for k in range(997)}
-
-    def test_a_word_the_bound_stopped_is_read_again_in_another_text(self):
-        body = "".join(f"tool d/q{k}*\n" for k in range(1000)) + "tool d/z*\n"
-        steps = step("sh t/a.sh") + step("tool d/z*")
-        refused = flow(steps, {"t/a.sh": body, **self.WIDE}, allow=TOOLS)[1]
-        self.assertIn("line 1001:", refused.get("t/a.sh", ""))
-        self.assertNotIn(WF, refused)
-
-    def test_a_double_star_at_the_end_is_one_name(self):
-        self.unfit("tool d/**", more={"d/x.sh": "echo ok\n"})
-        self.fits("tool d/**", more={"d/sub/x.sh": "echo ok\n", "d/n.txt": "x"})
-
-    def test_each_process_list_counts_on_its_own(self):
-        calls = "".join(f"subprocess.run(['tool', 'd/q{k}*'])\n" for k in range(1100))
-        refused = py({"m.py": "import subprocess\n" + calls, **self.WIDE}, allow=TOOLS)[1]
-        self.assertEqual(refused, {})
 
 
 class NoGlobTests(Text):

@@ -62,8 +62,6 @@ _CMD_EXT = (".ps1",) + _PATHEXT
 # A `#!` line names one interpreter in a system folder, or `/usr/bin/env` and a name, with no argument.
 _HASH_BANG = re.compile(rb"#! ?(?:/bin/|/usr/bin/|/usr/local/bin/|/usr/bin/env )([A-Za-z0-9_.+-]+)\Z")
 _ENVIRON = frozenset({"os.environ", "os.environb"})
-# The names of folders one text's glob words may test, so a text of many glob words ends soon.
-_GLOB_BOUND = 1_000_000
 _ENVIRON_READS = frozenset({"get", "items", "keys", "values", "copy"})
 # The step `shell` values the script rule reads, and the shell each is: the names and GitHub's own forms.
 _SHELL_VALUES = {"bash": "sh", "sh": "sh", "pwsh": "pwsh", "powershell": "pwsh", "cmd": "cmd",
@@ -135,7 +133,7 @@ class _Unfit(Exception):
 class _Word:
     text: str                 # the word with its quotes removed
     built: bool = False       # holds a variable or a GitHub expression, so it is built at run time
-    data_only: bool = False   # holds a glob or a `%`
+    data_only: bool = False   # holds a `%`
     pieces: list = field(default_factory=list)     # each quoted part, split at white space
     name: str | None = None   # the name of a `NAME=value` word
 
@@ -169,24 +167,6 @@ def _runner(words: list) -> str | None:
         if later:
             return f"{name} {later}"
     return None
-
-
-def _wildcard(pattern: str, name: str) -> bool:
-    """Whether one name matches a pattern of `*` and `?`, read once from left to right: a `*` keeps
-    only its last place to go back to, so no input makes the match slow."""
-    p = n = 0
-    star, mark = -1, 0
-    while n < len(name):
-        if p < len(pattern) and pattern[p] in ("?", name[n]) and pattern[p] != "*":
-            p, n = p + 1, n + 1
-        elif p < len(pattern) and pattern[p] == "*":
-            star, mark, p = p, n, p + 1
-        elif star >= 0:
-            mark += 1
-            p, n = star + 1, mark
-        else:
-            return False
-    return pattern[p:].strip("*") == ""
 
 
 def _file_dialect(path: str) -> str:
@@ -233,8 +213,6 @@ def _element(s: str, j: int, dialect: str | None, allow: Allow, quoted: bool) ->
         if dialect in ("sh", "pwsh"):
             return c, False, True, j + 1
         raise _Unfit("%")
-    if c in "*?":
-        return c, False, True, j + 1
     if c == "\\":
         if dialect in ("cmd", "pwsh"):
             return c, False, False, j + 1
@@ -351,8 +329,6 @@ class _Walk:
         self.dirs: set = {""}
         self.base_names = {path.rsplit("/", 1)[-1].lower() for path in files}
         self._runnable: dict[str, bool] = {}
-        self._globs: dict = {}                    # a glob path: the files it matches and the names it tests
-        self._glob_count, self._glob_read = 0, set()   # of the text being read: names tested, words read
         self.children: dict[str, set] = {}
         for path in files:
             self.lower.setdefault(path.lower(), []).append(path)
@@ -600,19 +576,16 @@ class _Walk:
         is not known; each line that does not fit is refused. `where`: the job and the step whose
         text it is, which each refusal of it names before its line. True when it names a Python
         interpreter or reaches a file that runs Python."""
-        named, outer = False, (self._at, self._at_label, self._glob_count, self._glob_read)
-        self._glob_count, self._glob_read = 0, set()
+        named, outer = False, (self._at, self._at_label)
         try:
             for number, line in enumerate(text.replace("\r\n", "\n").split("\n"), start=1):
                 self._at, self._at_label = f"{where}line {number}: ", label
                 try:
-                    if self._glob_count > _GLOB_BOUND:
-                        raise _Unfit(f"a line after the glob work of its text passed {_GLOB_BOUND:,}")
                     named |= self.line(label, line, folder, process, dialect)
                 except _Unfit as exc:
                     self.refuse(label, f"{exc}: unresolved")
         finally:
-            self._at, self._at_label, self._glob_count, self._glob_read = outer
+            self._at, self._at_label = outer
         return named
 
     def line(self, label: str, line: str, folder: str, process: bool, dialect: str | None) -> bool:
@@ -647,17 +620,18 @@ class _Walk:
             else:
                 redirects.append(token)
         for _, op, target in redirects:
-            if target is not None and not target.built and (self.lookup(target.text, folder)
-                                                            or self.globbed(target.text, folder)):
+            if target is not None and not target.built and self.lookup(target.text, folder):
                 raise _Unfit(f"{op} {target.text}: a redirection into a file of the tree")
         items = [s for w in words for s in (w.text, *w.pieces)]
         runner = _runner(items)
         if runner:
             self.refuse(label, f"{runner}: runs repository files")
             return False
-        for k, s in enumerate(items):
-            if _runner_name(s) == "npm" and not (k + 1 < len(items) and items[k + 1] in _NPM_INSTALLS):
-                raise _Unfit(f"{s}: npm with no install right after it, which may run the package's scripts")
+        # The words, and apart from them the pieces of each quoted word that holds more than itself.
+        for group in ([w.text for w in words], *(w.pieces for w in words if w.pieces not in ([], [w.text]))):
+            for k, s in enumerate(group):
+                if _runner_name(s) == "npm" and not (k + 1 < len(group) and group[k + 1] in _NPM_INSTALLS):
+                    raise _Unfit(f"{s}: npm with no install right after it, which may run the package's scripts")
         targets = [t.text for _, _, t in redirects if t is not None]
         fold = (lambda s: s) if dialect == "sh" else str.upper     # the case each shell reads names in
         changed = next((s for s in items + targets if s.lower() in _FOLDER or any(n in fold(s) for n in _JOB_ENV)
@@ -726,8 +700,6 @@ class _Walk:
                 raise _Unfit(f"{s} {items[k + 1]}: sources a file of the tree, as data")
             if self.runnable(s, folder):
                 raise _Unfit(f"{s}: names a script of the tree, as data")
-            if any(self.runnable_file(path) for path in self.globbed(s, folder)):
-                raise _Unfit(f"{s}: a glob that matches a script of the tree, as data")
 
     def runnable(self, word: str, folder: str) -> bool:
         """Whether a word names a file of the tree, as written or with an extension a shell adds, that
@@ -761,57 +733,6 @@ class _Walk:
             return ("file", path)
         same = self.lower.get(path.lower())
         return ("case", same[0]) if same else None
-
-    def globbed(self, word: str, folder: str) -> list:
-        """The files of the tree a word with `*` or `?` matches, each within one name, with case
-        ignored, as a runner whose file system ignores case matches them."""
-        w = word.replace("\\", "/")
-        if not ("*" in w or "?" in w) or "$" in w or re.match(r"[A-Za-z]:", w):
-            return []
-        path = posixpath.normpath(posixpath.join(folder, w))
-        if path in self._globs:
-            found, cost = self._globs[path]
-        else:
-            found, cost = self.walk(path.lower().split("/"), _GLOB_BOUND - self._glob_count)
-            if found is not None:                       # a walk the bound ended is not kept
-                self._globs[path] = found, cost
-        if (folder, word) not in self._glob_read:      # a word read again from its folder counts nothing
-            self._glob_read.add((folder, word))
-            self._glob_count += cost
-        if self._glob_count > _GLOB_BOUND:
-            raise _Unfit(f"{word}: the glob work of this text passes {_GLOB_BOUND:,}")
-        return found
-
-    def walk(self, patterns: list, budget: int):
-        """The files whose names match the patterns one by one, read folder by folder from the top, and
-        the names tested, each name of a folder against one pattern; a `**` pattern before another is
-        any number of folders, none included, and tests the names of each folder it walks. None for
-        the files when the names tested pass `budget`, which ends the walk there."""
-        places, cost = [""], 0
-        for k, pattern in enumerate(patterns):
-            last = k == len(patterns) - 1
-            if pattern == "**" and not last:
-                walked, stack = [], list(reversed(places))
-                while stack:
-                    place = stack.pop()
-                    walked.append(place)
-                    names = sorted(self.children.get(place, ()))
-                    cost += len(names)
-                    if cost > budget:
-                        return None, cost
-                    stack += [d for d in (f"{place}/{n}" if place else n for n in reversed(names)) if d in self.dirs]
-                places = walked
-                continue
-            held, reached = self.files if last else self.dirs, []
-            for place in places:
-                names = self.children.get(place, ())
-                cost += len(names)
-                if cost > budget:
-                    return None, cost
-                reached += [found for child in names if _wildcard(pattern, child.lower())
-                            and (found := f"{place}/{child}" if place else child) in held]
-            places = reached
-        return places, cost
 
     def matches(self, word: str, folder: str, extensions: tuple) -> list:
         """Each file a script word names: as written, and with the extensions a shell adds."""
@@ -1243,7 +1164,6 @@ class _Walk:
         if _name(words[0]) in _RUNS_OTHERS and any(w is None for w in words[1:]):
             self.refuse(label, f"{qual}(): an argument that is not a literal after {words[0]}, unresolved")
             return
-        self._glob_count, self._glob_read = 0, set()   # a list is a text of its own, read from no other text
         try:
             parsed = [_Word("", built=True) if w is None else self.item(w) for w in words]
             self.command(label, [("word", p) for p in parsed], "", True, None)
