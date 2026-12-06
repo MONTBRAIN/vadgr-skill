@@ -1,0 +1,30 @@
+"""The iterations of the plan, read by the oracle and by the gates with one reader."""
+
+import unittest
+
+from tests.test_mode import PLANS
+
+from gates import mode as M
+from oracle import plans as P
+
+
+class PlansTests(unittest.TestCase):
+    def test_the_iterations_in_their_order(self):
+        got = P.iterations(PLANS)
+        self.assertEqual([(i.phase, i.number) for i in got], [(0, 1), (0, 2), (1, 1)])
+        self.assertEqual(got[0].versions, {"vadgr": ("1.1.0",), "vadgr-mobile": ("1.2.0",)})
+        self.assertEqual(got[1].versions, {"vadgr": ("1.3.0", "1.3.1")})
+        self.assertEqual(got[2].name, "1.1")
+
+    def test_a_plan_with_no_iteration_is_refused(self):
+        with self.assertRaises(ValueError):
+            P.iterations("# Plan\n")
+
+    def test_the_gates_read_the_plan_with_the_same_objects(self):
+        self.assertIs(M.iterations, P.iterations)
+        self.assertIs(M.Iteration, P.Iteration)
+        self.assertIs(M.RULING, P.RULING)
+
+
+if __name__ == "__main__":
+    unittest.main()
