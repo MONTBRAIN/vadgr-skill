@@ -190,8 +190,9 @@ class RunTests(HostCase):
         tell_as_before = Cycle._tell
 
         def tell(cycle, condition, why, grace_s=None):
-            if why:                             # a chore's failure, which the cycle keeps to itself
-                told.append((round(time.monotonic() - started, 1), condition, str(why)[:200]))
+            said = (condition, str(why)[:200])
+            if why and said not in {t[1:] for t in told}:      # a chore's failure, which the cycle keeps to itself
+                told.append((round(time.monotonic() - started, 1), *said))
             return tell_as_before(cycle, condition, why, grace_s)
 
         def go():
@@ -222,11 +223,14 @@ class RunTests(HostCase):
             finally:
                 stop.set()
                 thread.join(60)
-        why = (f"after {waited:.1f} s, the process had ended: {ended}, with the code {code_then}; it raised "
-               f"{raised}; the phases {phases[-20:]}; the chores said {told[-20:]}; {detail()}; "
-               f"its output ends:\n{out.getvalue()[-2000:]}")
-        self.assertFalse(thread.is_alive(), why)
-        self.assertTrue(seen, why)
+        if thread.is_alive() or not seen:
+            try:
+                more = detail()
+            except Exception as exc:           # what the test adds never hides the failure
+                more = repr(exc)
+            self.fail(f"after {waited:.1f} s, the process had ended: {ended}, with the code {code_then}; it raised "
+                      f"{raised}; the phases {phases[-20:]}; the chores said {told[-20:]}; {more}; "
+                      f"its output ends:\n{out.getvalue()[-2000:]}")
         self.out = out.getvalue()
         return code[0]
 

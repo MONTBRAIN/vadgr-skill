@@ -4,6 +4,7 @@ moment the power goes."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from pathlib import Path
@@ -49,7 +50,8 @@ class State:
             try:
                 return path.unlink(missing_ok=True)
             except PermissionError:
-                # On Windows whoever has the file open stops the removal for a moment.
-                if time.monotonic() >= deadline:
+                # On Windows whoever has the file open stops the removal for a moment; anywhere
+                # else the error is a refusal that waiting does not change.
+                if os.name != "nt" or time.monotonic() >= deadline:
                     raise
                 time.sleep(0.02)
