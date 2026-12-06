@@ -1255,7 +1255,7 @@ class SecondWordTests(Text):
                      "npm ci --prefix web/start"):
             with self.subTest(text=text):
                 self.fits(text, allow=tools)
-        for text in ("go test ./...", "npm --prefix ext run build", "cargo --locked r"):
+        for text in ("go test ./...", "npm --prefix ext run build", "cargo --locked r", "npm run-script lint"):
             with self.subTest(text=text):
                 self.unfit(text, allow=tools, why="runs repository files")
 
