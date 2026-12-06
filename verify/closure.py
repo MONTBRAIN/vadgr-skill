@@ -197,15 +197,11 @@ def _edit(text: str, edits: list) -> str:
 
 
 def _written_at(edits: list, at: int) -> int:
-    """Where an offset of the edited text stands in the text as written; inside a replacement, the
-    replacement's start."""
+    """Where an offset of the edited text, outside every replacement, stands in the text as written."""
     shift = 0                                  # written offset minus edited offset
     for start, end, new in sorted(edits, key=lambda e: (e[0], e[1])):
-        edited = start - shift
-        if at < edited:
+        if at < start - shift:
             break
-        if at < edited + len(new):
-            return start
         shift += (end - start) - len(new)
     return at + shift
 
