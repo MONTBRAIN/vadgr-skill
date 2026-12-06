@@ -274,7 +274,7 @@ class RefusalTests(StepsCase):
         self.assertEqual(self.machine.machine.ran, [])
         self.assertEqual(self.machine.upped, [])
         self.assertEqual(self.fork_calls, [])
-        self.assertFalse((self.home / "repos").exists())
+        self.assertEqual([p.name for p in (self.home / "repos").iterdir()], ["docs"])     # the bootstrap's only
         self.assertEqual(self.record(), [])
 
     def test_tailnet_join(self):

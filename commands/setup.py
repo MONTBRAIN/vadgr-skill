@@ -172,17 +172,19 @@ def _clones(context: Context) -> Result:
         name = clones.name_of(repo)
         if note(clones.ensure_fork(work, repo)):
             note(clones.ensure_clone(context.home / "repos" / name, work.url(f"{account}/{name}"), work.url(repo)))
-    docs = work.url(settings["docs"])
+    docs, skill = work.url(settings["docs"]), work.url(settings["skill"])
+    # The bootstrap made the documents' clone and the skill clone with no setting of ours.
     note(clones.ensure_clone(context.home / "repos" / clones.name_of(settings["docs"]), docs, None))
-    # The bootstrap made the skill clone with no setting of ours.
-    note(clones.ensure_clone(context.skill, docs, None))
+    note(clones.ensure_clone(context.home / "repos" / clones.name_of(settings["skill"]), skill, None))
+    note(clones.ensure_clone(context.skill, skill, None))
     note(clones.probe_store(work))
     if not reasons:
         kept = [Clone(f"repos/{clones.name_of(r)}", work.url(f"{account}/{clones.name_of(r)}"), work.url(r))
                 for r in settings["products"]]
-        kept.append(Clone(f"repos/{clones.name_of(settings['docs'])}", docs, None))
+        kept += [Clone(f"repos/{clones.name_of(settings['docs'])}", docs, None),
+                 Clone(f"repos/{clones.name_of(settings['skill'])}", skill, None)]
         if context.skill.resolve().is_relative_to(context.home.resolve()):
-            kept.append(Clone(context.skill.resolve().relative_to(context.home.resolve()).as_posix(), docs, None))
+            kept.append(Clone(context.skill.resolve().relative_to(context.home.resolve()).as_posix(), skill, None))
         write_config(context.home, Config(docs, context.view.control_branch, kept, settings["docs"],
                                           work.url(settings["store"])))
         note(_join_ledger(context, docs))
@@ -199,12 +201,12 @@ def _revival(context: Context) -> Result:
         path = context.home / "agent" / ".claude" / "settings.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         # The skill clone's, which is at the commit of the pair that runs.
-        write_durably(path, json.dumps(settings(sys.executable, context.skill / "vadgr-skill", context.home),
+        write_durably(path, json.dumps(settings(sys.executable, context.skill, context.home),
                                        indent=2) + "\n")
         return None
 
     steps = (lambda: first_pair(store, clone, pin), lambda: copy_app(store.folder(store.read().installed), context.home),
-             hook, lambda: link_skill(context.home, context.skill / "vadgr-skill"),
+             hook, lambda: link_skill(context.home, context.skill),
              lambda: keep_path(context.home), unit.install)
     why = next((why for step in steps for why in [step()] if why is not None), None)
     return Result(8, "supervisor and revival", PASS if why is None else BLOCKED, [] if why is None else [why])
@@ -315,7 +317,8 @@ def run(context: Context) -> list[Result]:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="/vadgr setup")
     parser.add_argument("--home", required=True, type=Path)
-    parser.add_argument("--clone", required=True, type=Path)
+    parser.add_argument("--clone", required=True, type=Path)      # the documents' clone, with the control branch
+    parser.add_argument("--skill", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--host-id")
     parser.add_argument("--control-branch", default="control")
     parser.add_argument("--github-url", default="https://github.com")
@@ -359,7 +362,7 @@ def main(argv: list[str]) -> int:
             # ledger knows it.
             (args.home / ENABLED_FILE).unlink(missing_ok=True)
         results = run(Context(args.home, host_map, view, platform, args.host_id, run_tool, args.github_url,
-                              args.clone))
+                              args.skill))
     finally:
         if lock is not None:
             lock.release()
