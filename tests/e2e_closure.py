@@ -174,20 +174,20 @@ def main(evidence: Path, cache: Path | None = None) -> int:
                     # A line refused as a whole covers every word on it; a refused shell value or script, all of it.
                     whole = any(w.endswith("unresolved") for w in here) if line else bool(here)
 
-                    def covered(name: str) -> bool:
+                    def covers(name: str) -> bool:
                         return whole or any(name.lower() in w.lower() for w in here)
 
                     for word in _SCRIPT.findall(text):
                         scripts.add(word)
                         norm = word.replace("\\", "/").removeprefix("./")
-                        if norm not in found.files and norm not in refused_paths and not covered(word):
+                        if norm not in found.files and norm not in refused_paths and not covers(word):
                             script_misses.append(f"{path}: {at}{word}")
                     for p in files:
                         if not re.search(r"(?<![\w./-])(?:\./)?" + re.escape(p) + r"(?![\w./-])", text, re.I):
                             continue
                         if p in found.files or p in refused_paths:
                             continue
-                        if covered(p):
+                        if covers(p):
                             by_location += 1
                             continue
                         if p in DATA.get(repo, {}):
