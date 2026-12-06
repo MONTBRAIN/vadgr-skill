@@ -40,8 +40,7 @@ from fleet.chore import Fleet  # noqa: E402
 from fleet.hand import Hand  # noqa: E402
 from fleet.judge import Judge  # noqa: E402
 from fleet.relay import Relay  # noqa: E402
-from oracle.brake import Oracle  # noqa: E402
-from supervisor.oracle_reading import HostAnswers  # noqa: E402
+from supervisor.oracle_reading import HostAnswers, Oracle  # noqa: E402
 from supervisor.oracle_reading import read as oracle_read  # noqa: E402
 from fleet.watch import Watch  # noqa: E402
 from ledger import gitcmd  # noqa: E402
