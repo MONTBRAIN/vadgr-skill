@@ -1158,7 +1158,7 @@ class GlobTests(Text):
         self.unfit("tool x > t/?.sh", more=more, why="file of the tree")
         self.unfit("tool T/*.SH", shell="pwsh", more=more)
         self.fits("tool t/*.txt", more=more)
-        self.fits("tool T/*.SH", more=more)
+        self.unfit("tool T/*.SH", more=more)
 
 
 class ProcessArgumentTests(unittest.TestCase):
@@ -1344,15 +1344,34 @@ class Docs248Tests(Text):
         refused = py({"m.py": "import os\nos.system('tool x > t/x.bat.')\n", **more}, allow=TOOLS)[1]
         self.assertIn("m.py", refused)
 
-    def test_npm_runs_any_start_of_a_listed_command(self):
-        npm = Allow(tools=frozenset({"npm"}))
-        for text in ("npm te", "npm run-scr build", "npm pub", "npm --silent sta", "npm clean-install-test", "npm sit"):
+    def test_npm_s_runners_whether_or_not_npm_is_a_tool(self):
+        for allow in (EMPTY, Allow(tools=frozenset({"npm"}))):
+            for text in ("npm clean-install-test", "npm sit", "npm ci --tag x"):
+                with self.subTest(text=text, allow=allow):
+                    self.unfit(text, allow=allow, why="runs repository files")
+
+
+class NpmCommandTests(Text):
+    def test_the_word_right_after_npm_names_an_install(self):
+        tools = Allow(tools=frozenset({"npm", "npm.cmd", "tool"}))
+        for text in ("npm ci", "npm install", "npm i", "npm ins lodash", "npm instal lodash", "npm clean-install",
+                     "npm ci --omit dev", "npm ci -w p", "npm in", "npm inst --global lodash", "npm insta", "tool te npm",
+                     "npm i version"):
             with self.subTest(text=text):
-                self.unfit(text, allow=npm, why="runs repository files")
-        for text in ("npm ci", "npm install", "npm i", "npm ins lodash", "npm instal lodash", "npm star", "npm clean-install",
-                     "npm ci --omit dev", "tool te npm", "npm ci -w p"):
+                self.fits(text, allow=tools)
+        for text in ("npm te", "npm pub", "npm --silent sta", "npm star", "npm version minor", "npm explore lib -- ls",
+                     "npm init demo", "npm --prefix ci version", "npm", "npm CI", "npm audit fix", "npm $CMD"):
             with self.subTest(text=text):
-                self.fits(text, allow=Allow(tools=frozenset({"npm", "tool"})))
+                self.unfit(text, allow=tools)
+
+    def test_npm_by_any_name_a_shell_finds(self):
+        tools = Allow(tools=frozenset({"npm.cmd", "NPM.exe", "npm.ps1"}))
+        for text, shell in (("npm.cmd outdated", "cmd"), ("NPM.exe view lodash", "pwsh"), ("npm.ps1 doctor", "pwsh")):
+            with self.subTest(text=text):
+                self.unfit(text, shell=shell, allow=tools)
+        for text, shell in (("npm.cmd ci", "cmd"), ("NPM.exe install", "pwsh")):
+            with self.subTest(text=text):
+                self.fits(text, shell=shell, allow=tools)
 
 
 class RoundThreeTests(Text):
