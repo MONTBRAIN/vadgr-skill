@@ -2,7 +2,7 @@
 
 import unittest
 
-from tests.e2e_closure import _appears, _covered, _located
+from tests.e2e_closure import _appears, _cl4_passes, _covered, _located
 
 AT = "job build: step 2: "
 
@@ -70,6 +70,31 @@ class CoverTests(unittest.TestCase):
         self.assertTrue(_appears("t/run.cmd", "call T\\RUN.cmd"))
         self.assertTrue(_appears("t/run.sh", "sh ./t/run.sh --go"))
         self.assertFalse(_appears("t/run.sh", "sh t/run.sh.bak"))
+
+
+SCAN = ".github/workflows/secret-scan.yml"
+UNDER = ["oracle/a.py", "verify/b.py"]
+
+
+class SkillCellTests(unittest.TestCase):
+    def passes(self, listed=UNDER, outside=(), refused_under=(), refusals=()):
+        return _cl4_passes(UNDER, list(listed), list(outside), list(refused_under), list(refusals))
+
+    def test_only_whole_lines_of_the_scan_workflow_refused(self):
+        lines = [(SCAN, "job scan: step 2: line 2: [: unresolved"), (SCAN, "job scan: step 2: line 11: ${ARGS[@]}: x: unresolved")]
+        self.assertTrue(self.passes(refusals=lines))
+        self.assertTrue(self.passes())
+
+    def test_what_the_cell_does_not_allow(self):
+        line = (SCAN, "job scan: step 2: line 2: [: unresolved")
+        for case in ({"listed": UNDER[:1]}, {"outside": ["scripts/check_no_secrets.py"]},
+                     {"refused_under": ["verify/b.py"]},
+                     {"refusals": [line, (SCAN, "job scan: step 2: env EVENT: a name script_env does not name, dynamic")]},
+                     {"refusals": [(".github/workflows/ci.yml", "job test: step 1: line 1: [: unresolved")]},
+                     {"refusals": [(SCAN, "job scan: step 2: line 3: pytest: runs repository files")]},
+                     {"refusals": [("verify/b.py", "line 1: x: unresolved")]}):
+            with self.subTest(case=case):
+                self.assertFalse(self.passes(**case))
 
 
 if __name__ == "__main__":
