@@ -647,9 +647,7 @@ class _Walk:
                 self.refuse(label, f"{w}: changes the folder or the job's environment")
             mark = _MARK.fullmatch(w)
             if mark:
-                before = words[k - 1] if k else None
-                self.inline(label, int(mark.group(1)), folder, False, process,
-                            shell="cmd" if before is not None and _name(before) == "cmd" else None)
+                self.inline(label, int(mark.group(1)), folder, False, process)
                 k += 1
                 continue
             first = k == i
@@ -734,7 +732,8 @@ class _Walk:
             else:
                 self.script(label, w, folder, process, strict)
             return m + 1
-        self.refuse(label, f"{words[k]}: reads standard input, unresolved")
+        if not in_place:            # in place, the end word of a body, as `PY`, would read as one
+            self.refuse(label, f"{words[k]}: reads standard input, unresolved")
         return m
 
     # -- the Python rule --------------------------------------------------------------------------
