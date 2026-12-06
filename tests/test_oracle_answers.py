@@ -129,6 +129,12 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(answers.get("z").body, {"b": 1, "a": "caf\u00e9"})
         self.assertEqual(inputs, INPUTS)
 
+    def test_a_record_of_another_schema_is_refused(self):
+        doc = json.loads(self.recording.record(INPUTS))
+        for schema in (2, None, "1"):
+            with self.subTest(schema=schema), self.assertRaises(ValueError):
+                Replay(json.dumps(dict(doc, schema=schema)))
+
     def test_a_replay_answers_in_any_order_and_nothing_it_does_not_hold(self):
         self.source.api.answers["a"] = [1]
         self.source.api.answers["b"] = [2]

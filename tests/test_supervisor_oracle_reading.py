@@ -17,6 +17,7 @@ from ledger import gitcmd
 from ledger.lease import NotHolder
 from ledger.records import Record
 from oracle.read import Reading
+from oracle import signals as S
 from oracle.signals import Repo
 from supervisor import oracle_reading as R
 from supervisor.oracle_reading import RETRY_S, HostAnswers, Oracle
@@ -131,6 +132,12 @@ class RegressionTests(unittest.TestCase):
         (one,) = R.regressions(self.records(extra=broken), self.RELEASES)
         self.assertEqual(one.source, "regression:b:linux:A1")
 
+    def test_the_start_is_the_signals_start_when_it_reads(self):
+        early = {**self.RELEASES, (FULL, "0.8.0"): "2026-12-04T23:59:59Z"}
+        with mock.patch.object(S, "START", "2026-12-01T00:00:00Z"):
+            (one,) = R.regressions(self.records(), early)
+        self.assertEqual(one.at, "2026-12-04T23:59:59Z")
+
     def test_a_regression_released_before_the_start_is_none(self):
         early = {**self.RELEASES, (FULL, "0.8.0"): "2026-12-04T23:59:59Z"}
         self.assertEqual(R.regressions(self.records(), early), [])
@@ -164,6 +171,11 @@ class HostReadingTests(ReadCase):
         self.api.answers[f"repos/{FULL}"] = {"default_branch": "trunk"}
         with self.assertRaisesRegex(ValueError, "cannot be fetched"):
             self.read()
+
+    def test_a_fetched_product_is_known_to_the_answers(self):
+        host = HostAnswers(self.home, self.api)
+        repo = R.fetched(self.home, host, FULL)
+        self.assertEqual(host.repos, {"vadgr": repo})
 
     def test_one_set_of_answers_asks_what_never_changes_once_across_readings(self):
         host = HostAnswers(self.home, self.api)
