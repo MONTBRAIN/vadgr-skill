@@ -64,7 +64,7 @@ _PROCESS = _SHELL_CALLS | _ARGS_CALLS | _EXEC | _SPAWN | {"asyncio.create_subpro
 
 _SPLIT = re.compile(r"[\s;|&<>(){}=,\"'`]+")
 _BOUNDARY = re.compile(r";|\||&|\(|\)|`")
-_HEREDOC_AT = re.compile(r"(?<!<)<<(?!<)(-?)")     # `<<<` is a here-string, with no body
+_HEREDOC_AT = re.compile(r"<<(-?)")     # in `<<<`, a here-string, the `<` ends an empty word, so no body
 _WORD_ENDS = " \t;|&)<>\n"
 _BODY = "\x01"           # in the reading with bodies in place, the word before a body the cut-out reading matched
 _INLINE_C = re.compile(r"(?<!\S)((?i:-c|/c|-co(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?|-cwa|-commandwithargs))[ \t]+"
