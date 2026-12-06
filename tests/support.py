@@ -3,6 +3,7 @@ for GitHub, and real git everywhere else."""
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import stat
@@ -17,7 +18,20 @@ if str(SKILL_ROOT) not in sys.path:
     sys.path.insert(0, str(SKILL_ROOT))
 
 
-_IDENTITY = Path(tempfile.gettempdir()) / "vadgr-test-identity.gitconfig"
+# Maintenance after a commit runs inside that commit, so no git outlives the call and holds a lock.
+_GLOBAL = ("[user]\n\tname = test\n\temail = test@vadgr.invalid\n"
+           "[maintenance]\n\tautoDetach = false\n[gc]\n\tautoDetach = false\n")
+# One file per content, written whole, so checkouts that run at once never read each other's half.
+_IDENTITY = Path(tempfile.gettempdir()) / (
+    f"vadgr-test-git-{hashlib.sha256(_GLOBAL.encode('utf-8')).hexdigest()[:8]}.gitconfig")
+
+
+def _identity() -> Path:
+    if not _IDENTITY.exists():
+        part = _IDENTITY.with_name(f"{_IDENTITY.name}.{os.getpid()}.part")
+        part.write_bytes(_GLOBAL.encode("utf-8"))
+        os.replace(part, _IDENTITY)
+    return _IDENTITY
 
 
 def git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -25,10 +39,9 @@ def git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProces
     a global config file: a test that commits in a clone stands for another
     writer, and a repository's own identity still wins. A test that names its
     own global file keeps it."""
-    if not _IDENTITY.exists():
-        _IDENTITY.write_text("[user]\n\tname = test\n\temail = test@vadgr.invalid\n", encoding="utf-8")
+    identity = _identity()
     env = {**os.environ}
-    env.setdefault("GIT_CONFIG_GLOBAL", str(_IDENTITY))
+    env.setdefault("GIT_CONFIG_GLOBAL", str(identity))
     return subprocess.run(
         ["git", *args], cwd=cwd, check=check, capture_output=True, text=True, env=env
     )
