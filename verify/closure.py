@@ -658,6 +658,9 @@ class _Walk:
             self.refuse(label, f"{qual}(): a program that is not a literal, unresolved")
             return
         words = [e.value if isinstance(e, ast.Constant) and isinstance(e.value, str) else None for e in items]
+        if _name(words[0]) in _WRAPPERS and any(w is None for w in words[1:]):
+            self.refuse(label, f"{qual}(): an argument that is not a literal after {words[0]}, unresolved")
+            return
         k = 0
         while k < len(words) and words[k] is not None and _name(words[k]) in ("env", "sudo", "xargs"):
             k += 1
@@ -670,9 +673,6 @@ class _Walk:
                 else:
                     self.text(label, " ".join(w for w in words[k + 2:] if w), "", True)
                 return
-        if any(w is None for w in words[k:]) and k < len(words) and words[k] is not None and _name(words[k]) in _WRAPPERS:
-            self.refuse(label, f"{qual}(): an argument that is not a literal after {words[k]}, unresolved")
-            return
         self.command(label, words[k:], "", True)
 
 
