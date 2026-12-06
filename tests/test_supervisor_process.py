@@ -31,6 +31,7 @@ from supervisor import machine as M
 from supervisor import pairs
 from supervisor import process as P
 from supervisor import ticks
+from supervisor.cycle import Cycle
 from supervisor.loop import Supervisor, holder_alive
 from supervisor.preflight import Inputs
 from supervisor.starts import Starts
@@ -172,7 +173,8 @@ class RunTests(HostCase):
 
     handover = None
 
-    def run_it(self, until, **patches) -> int:
+    def run_it(self, until, detail=lambda: "", **patches) -> int:
+        """`detail` adds what the test knows to the message of a failure."""
         fake, stop = FakeAgent(), threading.Event()
         self.fake = fake
 
@@ -183,25 +185,58 @@ class RunTests(HostCase):
 
         out = io.StringIO()
         code: list[int] = []
+        raised: list[str] = []
+        told: list[tuple[float, str, str]] = []
+        tell_as_before = Cycle._tell
+
+        def tell(cycle, condition, why, grace_s=None):
+            said = (condition, str(why)[:200])
+            if why and said not in {t[1:] for t in told}:      # a chore's failure, which the cycle keeps to itself
+                told.append((round(time.monotonic() - started, 1), *said))
+            return tell_as_before(cycle, condition, why, grace_s)
 
         def go():
-            code.append(P.run(self.home, stop=stop, run=run, model=lambda: Probe("pass", ""),
-                              agent=lambda: Probe("pass", ""), handover=self.handover))
+            try:
+                code.append(P.run(self.home, stop=stop, run=run, model=lambda: Probe("pass", ""),
+                                  agent=lambda: Probe("pass", ""), handover=self.handover))
+            except BaseException as exc:        # said in the failure, then raised as before
+                raised.append(repr(exc)[:500])
+                raise
 
+        started = time.monotonic()
         with contextlib.redirect_stdout(out), mock.patch.object(M, "git_running", lambda platform: False), \
-                mock.patch("supervisor.sessions.holders", lambda text, platform: fake.holders(text)):
+                mock.patch("supervisor.sessions.holders", lambda text, platform: fake.holders(text)), \
+                mock.patch.object(Cycle, "_tell", tell):
             thread = threading.Thread(target=go)
             thread.start()
-            deadline = time.monotonic() + 60
+            deadline = started + 60
+            phases: list[tuple[float, str | None, str]] = []
             try:
-                while not until() and time.monotonic() < deadline and thread.is_alive():
+                # The condition is read once a round, and the reading that held is the one kept.
+                seen = False
+                while time.monotonic() < deadline and thread.is_alive():
+                    seen = until()
+                    if seen:
+                        break
+                    alive = State(self.home).read("alive") or {}
+                    phase = (alive.get("phase"), str(alive.get("reason") or "")[:200])
+                    if not phases or phases[-1][1:] != phase:
+                        phases.append((round(time.monotonic() - started, 1), *phase))
                     time.sleep(0.1)
-                seen = until()
+                if not seen:
+                    seen = until()                  # what the process left when it ended
+                waited, ended, code_then = time.monotonic() - started, not thread.is_alive(), list(code)
             finally:
                 stop.set()
                 thread.join(60)
-        self.assertFalse(thread.is_alive())
-        self.assertTrue(seen)
+        if thread.is_alive() or not seen:
+            try:
+                more = detail()
+            except Exception as exc:           # what the test adds never hides the failure
+                more = repr(exc)
+            self.fail(f"after {waited:.1f} s, the process had ended: {ended}, with the code {code_then}; it raised "
+                      f"{raised}; the phases {phases[-20:]}; the chores said {told[-20:]}; {more}; "
+                      f"its output ends:\n{out.getvalue()[-2000:]}")
         self.out = out.getvalue()
         return code[0]
 
@@ -379,12 +414,16 @@ class RunTests(HostCase):
             if self.phase() != "running":
                 return False
             if not first:
+                alive = State(self.home).read("alive")
+                if alive is None:
+                    return False                # being written now; the next round reads it
                 try:
                     self.remote.rename(self.tmp / "away.git")
                 except PermissionError:
                     return False                # git reads it now
-                first.append(State(self.home).read("alive")["mono"])
-            return State(self.home).read("alive")["mono"] > first[0] + 3
+                first.append(alive["mono"])
+            alive = State(self.home).read("alive")
+            return alive is not None and alive["mono"] > first[0] + 3
 
         defaults = {**DEFAULT_CONSTANTS, "supervisor_cycle_s": 1}
         with mock.patch("commands.view.LedgerView.constants", lambda view: defaults):
@@ -467,10 +506,20 @@ class RunTests(HostCase):
             self.assertEqual(self.run_it(renewed), 0)
         self.assertGreater(json.loads(git(self.remote, "show", "ledger:lease.json").stdout)["sequence"], 0)
 
+    def test_a_condition_that_held_once_ends_the_wait(self):
+        # A condition can read a file another thread is writing, and read it differently a moment
+        # later; the wait ends on the reading that held, not on a second reading.
+        readings = iter([True])
+        self.assertEqual(self.run_it(lambda: next(readings, False)), 0)
+
     def test_a_marker_of_the_launcher_is_recorded_and_removed(self):
         from revival import launcher
         launcher.mark(self.home, "restored", "from a to b")
-        self.assertEqual(self.run_it(lambda: launcher.read_marker(self.home) is None and self.phase() == "running"), 0)
+        marker = launcher.RevivalState(self.home).path(launcher.MARKER)
+        # Absence by the path, since a read that meets the chore's rewrite of the marker gives nothing.
+        self.assertEqual(self.run_it(lambda: not marker.exists() and self.phase() == "running",
+                                     detail=lambda: f"the marker {launcher.read_marker(self.home)}"), 0)
+        self.assertFalse(marker.exists())          # the process has stopped, and nothing writes it now
         self.assertEqual([r.body["text"] for r in self.mine.records(HOST) if r.kind == "launcher"], ["from a to b"])
 
     def test_a_pending_record_is_pushed_by_the_cycle(self):
