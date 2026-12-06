@@ -66,6 +66,7 @@ _SPLIT = re.compile(r"[\s;|&<>(){}=,\"'`]+")
 _BOUNDARY = re.compile(r";|\||&|\(|\)|`")
 _HEREDOC_AT = re.compile(r"<<(-?)")     # in `<<<`, a here-string, the `<` ends an empty word, so no body
 _WORD_ENDS = " \t;|&)<>\n"
+_AFTER_DASH = re.compile(r"(?<!\S)-[ \t]*\Z")      # a `-` word, then only white space, up to a `<<`
 _BODY = "\x01"           # in the reading with bodies in place, the word before a body the cut-out reading matched
 _INLINE_C = re.compile(r"(?<!\S)((?i:-c|/c|-co(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?|-cwa|-commandwithargs))[ \t]+"
                        r"(\"(?:[^\"\\]|\\.)*\"|'[^']*')", re.S)
@@ -578,8 +579,10 @@ class _Walk:
             "expanded" if m.group(2).startswith('"') and re.search(r"[$`]", m.group(2)) else "quoted",
             _unquote(m.group(2)), m.group(1)), cut)
         # In place, a body the cut-out reading matched starts after a word of its own, so a Python
-        # interpreter before it knows its text follows.
-        starts = [b[0] for b in bodies] + inline_starts
+        # interpreter before it knows its text follows: a << body only right after a `-` word, with
+        # nothing but white space between, and a -c text, whose pattern holds it right after its flag.
+        starts = [b[0] for b in bodies if _AFTER_DASH.search(text, text.rfind("\n", 0, b[0]) + 1, b[0])]
+        starts += inline_starts
         in_place_text = _edit(text, [(s, s, f" {_BODY} ") for s in starts])
         named = False
         try:
