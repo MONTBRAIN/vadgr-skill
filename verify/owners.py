@@ -95,8 +95,8 @@ class Owners:
             if any(c in pattern for c in _UNREAD):
                 found.refused.append((number, f"{pattern}: a pattern GitHub does not read as git does"))
                 continue
-            if any("**" in s and s != "**" for s in pattern.split("/")):
-                found.refused.append((number, f"{pattern}: a ** that is not a whole segment"))
+            if any("**" in s and s != "**" for s in pattern.split("/")) or pattern.strip("/") == "**":
+                found.refused.append((number, f"{pattern}: a ** that is not a whole segment, or ** alone"))
                 continue
             found.lines.append(_Line(number, pattern, owners))
         return found
