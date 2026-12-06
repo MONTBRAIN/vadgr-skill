@@ -1350,7 +1350,7 @@ class Docs248Tests(Text):
             with self.subTest(text=text):
                 self.unfit(text, allow=npm, why="runs repository files")
         for text in ("npm ci", "npm install", "npm i", "npm ins lodash", "npm instal lodash", "npm star", "npm clean-install",
-                     "npm ci --omit dev", "tool te npm"):
+                     "npm ci --omit dev", "tool te npm", "npm ci -w p"):
             with self.subTest(text=text):
                 self.fits(text, allow=Allow(tools=frozenset({"npm", "tool"})))
 
