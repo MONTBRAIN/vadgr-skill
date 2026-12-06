@@ -622,6 +622,15 @@ class ScriptTests(unittest.TestCase):
         self.assertEqual(flow(step("python -c 'import helper'"), {"helper.py": ""})[1], {})
         after = "cat <<EOT\none\ntwo\nEOT\necho <<END x\nthree\nEND\npython -c 'import helper'"
         self.assertEqual(flow(step(after), {"helper.py": ""})[1], {})
+
+    def test_python_reads_its_body_only_when_the_body_comes_right_after_the_dash(self):
+        for text in ('cat t/in.txt | python3 - "<<Q "\nx = 1', "python3 - 2>err.txt <<PYEOF\nx = 1\nPYEOF"):
+            with self.subTest(text=text):
+                self.assertIn("inline Python", self.refuses(text, {"t/in.txt": "x"}))
+        for text in ("python3 - <<'PYEOF'\nx = 1\nPYEOF", "python3 -<<PYEOF\nx = 1\nPYEOF",
+                     "python3 -\t<<-PYEOF\nx = 1\n\tPYEOF"):
+            with self.subTest(text=text):
+                self.assertEqual(flow(step(text))[1], {})
         self.assertEqual(flow(step("python3 - <<EOT\nx = 1\nEOT"))[1], {})
 
     def test_a_word_without_its_escapes_names_a_file_or_is_refused(self):
