@@ -15,7 +15,7 @@ from commands.clones import remove_tree
 from ledger import gitcmd
 from supervisor.state import State
 
-BOOK, SKILL_FOLDER = "pairs", "vadgr-skill"
+BOOK = "pairs"
 _TIMEOUT_S, _KEPT = 120, 10
 _REF = "refs/vadgr-skill/default"
 _COMMIT = re.compile(r"\A[0-9a-f]{40}\Z")
@@ -66,7 +66,7 @@ class SkillClone:
             return f"the skill clone cannot be put at {commit[:8]}: {exc}"
 
     def archive(self, commit: str, target: Path) -> None:
-        self._git("-c", "core.autocrlf=false", "archive", "--format=zip", "-o", str(target), commit, SKILL_FOLDER)
+        self._git("-c", "core.autocrlf=false", "archive", "--format=zip", "-o", str(target), commit)
 
 
 @dataclass(frozen=True)
@@ -124,10 +124,9 @@ class PairStore:
                         remove_tree(old)
                 with zipfile.ZipFile(packed) as archive:
                     for info in archive.infolist():
-                        name = info.filename.removeprefix(f"{SKILL_FOLDER}/")
-                        if info.is_dir() or not info.filename.startswith(f"{SKILL_FOLDER}/") or name.startswith("tests/"):
+                        if info.is_dir() or info.filename.startswith("tests/"):
                             continue
-                        path = partial / name
+                        path = partial / info.filename
                         path.parent.mkdir(parents=True, exist_ok=True)
                         with open(path, "wb") as fh:
                             fh.write(archive.read(info))

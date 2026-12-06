@@ -62,7 +62,7 @@ def main(evidence: Path) -> int:
     (w.bin / "real.txt").write_text(real, encoding="utf-8")
     folder = w.home / "agent"
     (folder / ".claude").mkdir(parents=True)
-    (folder / ".claude" / "settings.json").write_text(json.dumps(settings(sys.executable, w.home / "skill" / "vadgr-skill", w.home)),
+    (folder / ".claude" / "settings.json").write_text(json.dumps(settings(sys.executable, w.home / "skill", w.home)),
                                                       encoding="utf-8")
     here = Sessions(w.home, w.platform, "", cli)
     left = -1
@@ -96,7 +96,7 @@ def main(evidence: Path) -> int:
         return [{"state": r.state, "log": cli.log(r.id)[-1500:] if r.id else ""} for r in rows]
 
     try:
-        why = link_skill(w.home, w.home / "skill" / "vadgr-skill")
+        why = link_skill(w.home, w.home / "skill")
         if why is not None:
             raise RuntimeError(why)
         before = others()

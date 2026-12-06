@@ -44,8 +44,8 @@ def main(argv: list[str]) -> int:
     # only letters, digits, spaces and plain marks stay, inert in sh, PowerShell and cmd.
     quoted = "" if args.clear else "".join(c if c.isalnum() or c in " .,:_-" else " " for c in ascii_only(args.reason))
     quoted = quoted.lstrip(" -") or "no reason given"   # never read as an option, such as --clear
-    print("the owner runs this from his own checkout, never from a host:")
-    print("  python vadgr-skill/owner/halt.py " + ("--clear" if args.clear else f'"{quoted}"'))
+    print("the owner runs this from his clone of the skill, with his clone of the documents, never from a host:")
+    print("  python owner/halt.py --clone DOCUMENTS_CLONE " + ("--clear" if args.clear else f'"{quoted}"'))
     return code if readable else H.UNREADABLE
 
 

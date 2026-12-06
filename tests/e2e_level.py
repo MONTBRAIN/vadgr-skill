@@ -115,7 +115,7 @@ def main(evidence: Path) -> int:
         for a in (("config", "user.name", "o"), ("config", "user.email", "o@vadgr.invalid"), ("config", "commit.gpgsign", "false"),
                   ("remote", "add", "origin", remote.as_uri())):
             git(control, *a)
-        settings = {"schema": 1, "owner": owner, "docs": DOCS, "store": "MONTBRAIN/vadgr-store", "products": PRODUCTS,
+        settings = {"schema": 1, "owner": owner, "docs": DOCS, "store": "MONTBRAIN/vadgr-store", "skill": "MONTBRAIN/vadgr-skill", "products": PRODUCTS,
                     "recorded": {k: "2026-12-05" for k in RECORDED}}
         (control / "hosts.json").write_text(json.dumps(host_map([host(HOST, "m1", "windows", (20000, 20099))])))
         (control / "authority").mkdir()

@@ -4,7 +4,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from tests.fake_github import BOT, DOCS, SETTINGS, STORE
+from tests.fake_github import BOT, DOCS, SETTINGS, SKILL, STORE
 from tests.support import FakeClock, RemoteCase, git
 
 from commands import clones as C
@@ -20,7 +20,7 @@ class HubCase(RemoteCase):
     def setUp(self):
         super().setUp()
         self.hub = self.tmp / "hub"
-        for repo in (PRODUCT, "ORG/vadgr-mobile", DOCS, STORE):
+        for repo in (PRODUCT, "ORG/vadgr-mobile", DOCS, SKILL, STORE):
             self.bare(repo, commit=repo != STORE)
         self.forks: dict[str, str] = {}
         self.fork_calls: list[list[str]] = []
@@ -38,8 +38,9 @@ class HubCase(RemoteCase):
             git(work, "config", "user.name", "seed")
             git(work, "config", "user.email", "seed@vadgr.invalid")
             (work / "README").write_text(repo, encoding="utf-8")
-            (work / "vadgr-skill" / "supervisor").mkdir(parents=True)
-            (work / "vadgr-skill" / "supervisor" / "process.py").write_text(repo, encoding="utf-8")
+            if repo == SKILL:       # the skill's code is the whole repository
+                (work / "supervisor").mkdir()
+                (work / "supervisor" / "process.py").write_text(repo, encoding="utf-8")
             git(work, "add", "-A")
             git(work, "commit", "-q", "-m", "seed")
             git(work, "push", "-q", path.as_uri(), "main")

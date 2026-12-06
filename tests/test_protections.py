@@ -7,7 +7,7 @@ from pathlib import Path
 
 from tests.control_support import VERSION_ONE
 from tests.fake_github import (BOT, CEILING, DOCS, LOCKED, OWNER, PR_RULE, PRODUCTS, READ, RECORDED, SETTINGS,
-                               STORE, WRITE, FakeGitHub, FakeView, content, empty_home, rules, tag_ruleset)
+                               SKILL, STORE, WRITE, FakeGitHub, FakeView, content, empty_home, rules, tag_ruleset)
 
 from commands import protections as P
 from commands.probes import Call
@@ -42,7 +42,7 @@ class MissingProtectionTests(unittest.TestCase):
             self.assertIn(word, reasons[0])
 
     def test_default_branch_rules(self):
-        for repo in PRODUCTS + [DOCS]:
+        for repo in PRODUCTS + [SKILL, DOCS]:
             path = f"repos/{repo}/rules/branches/main?per_page=100"
             self.one_reason(path, lambda r: rules("update"), repo, "pull request")
             self.one_reason(path, lambda r: [PR_RULE], repo, "update")
@@ -98,24 +98,42 @@ class MissingProtectionTests(unittest.TestCase):
             rule = {"type": "file_path_restriction", "parameters": {"restricted_file_paths": paths}}
             self.one_reason(path, lambda r, x=rule: dict(r, rules=[x]), "workflows")
 
+    def test_the_skill_repository_has_no_tag_rule_to_check(self):
+        github = FakeGitHub()
+        self.assertEqual(repositories(github), [])
+        self.assertIn(f"repos/{SKILL}/contents/.github/CODEOWNERS", github.asked)
+        self.assertNotIn(f"repos/{SKILL}/rulesets?targets=tag&per_page=100", github.asked)
+        self.assertFalse([p for p in github.asked if p.startswith(f"repos/{SKILL}/rules/branches/")
+                          and "/main?" not in p])
+
+    def test_the_skill_repositorys_code_owners(self):
+        path = f"repos/{SKILL}/contents/.github/CODEOWNERS"
+        for text, missing in (("", "verify"), (f"/verify/ @{OWNER}\n", "oracle"),
+                              (f"/verify/ @{OWNER}\n/oracle/ @{OWNER}\n", ".github"),
+                              (f"/scripts/ @{OWNER}\n/.github/ @{OWNER}\n", "verify")):
+            self.assertTrue(any(missing in r and SKILL in r for r in self.broken(path, lambda c, t=text: content(t))),
+                            text)
+        for text in (f"* @{OWNER}\n", f"/verify/ @{OWNER}\n/oracle/ @{OWNER}\n/.github/ @{OWNER}\n"):
+            self.assertEqual(self.broken(path, lambda c, t=text: content(t)), [], text)
+
     def test_code_owners(self):
-        for repo in PRODUCTS + [DOCS]:
+        for repo in PRODUCTS + [SKILL, DOCS]:
             self.one_reason(f"repos/{repo}/codeowners/errors", lambda r: {"errors": [{"line": 1}]}, repo, "code owners")
         path = f"repos/{DOCS}/contents/.github/CODEOWNERS"
         for text, missing in (
-            ("", "vadgr-skill"), (f"/vadgr-skill/ @{OWNER}\n", "scripts"),
-            (f"/vadgr-skill/ @{OWNER}\n/scripts/ @{OWNER}\n", ".github"),
+            ("", "scripts"), (f"/vadgr-skill/ @{OWNER}\n", "scripts"),
+            (f"/scripts/ @{OWNER}\n", ".github"),
             (f"* @{OWNER}\n/scripts/\n", "scripts"), (f"* @{OWNER}\n/scripts/ @{BOT}\n", "scripts"),
             (f"* @{OWNER}\n/scripts/ @{OWNER} @{BOT}\n", "scripts"),
-            (f"# * @{OWNER}\n", "vadgr-skill"), (f"*.md @{OWNER}\n", "vadgr-skill"),
+            (f"# * @{OWNER}\n", "scripts"), (f"*.md @{OWNER}\n", "scripts"),
         ):
             self.assertTrue(any(missing in r for r in self.broken(path, lambda c, t=text: content(t))), text)
-        for text in (f"* @{OWNER}\n", f"/vadgr-skill/ @{OWNER}\n/scripts/ @{OWNER}\n/.github/ @{OWNER}\n",
-                     f"vadgr-skill/ @{OWNER.upper()}\nscripts/ @{OWNER}\n.github/ @{OWNER} # all of it\n"):
+        for text in (f"* @{OWNER}\n", f"/scripts/ @{OWNER}\n/.github/ @{OWNER}\n",
+                     f"scripts/ @{OWNER.upper()}\n.github/ @{OWNER} # all of it\n"):
             self.assertEqual(self.broken(path, lambda c, t=text: content(t)), [], text)
 
     def test_the_accounts_own_role(self):
-        for repo in PRODUCTS:
+        for repo in PRODUCTS + [SKILL]:
             for key in ("push", "maintain", "admin", "triage"):
                 self.one_reason(f"repos/{repo}", lambda r, k=key: dict(r, permissions=dict(READ, **{k: True})), repo)
             self.one_reason(f"repos/{repo}", lambda r: dict(r, permissions=dict(READ, pull=False)), repo)
@@ -127,13 +145,13 @@ class MissingProtectionTests(unittest.TestCase):
             self.one_reason(f"repos/{repo}", lambda r: dict(r, private=False), repo, "private")
 
     def test_other_principals(self):
-        for repo in PRODUCTS + [DOCS, STORE]:
+        for repo in PRODUCTS + [SKILL, DOCS, STORE]:
             path = f"repos/{repo}/collaborators?affiliation=all&per_page=100"
             for role in ("write", "maintain", "admin", "triage", "a-custom-role"):
                 self.one_reason(path, lambda r, x=role: r + [{"login": "stranger", "role_name": x}], repo)
             self.assertEqual(self.broken(path, lambda r: r + [{"login": "stranger", "role_name": "read"}]), [])
             self.one_reason(path, lambda r: [{"login": BOT, "role_name": "admin"}], repo)
-            if repo in PRODUCTS:
+            if repo in PRODUCTS + [SKILL]:
                 self.one_reason(path, lambda r: [{"login": BOT, "role_name": "write"}], repo)
             self.one_reason(f"repos/{repo}/teams?per_page=100", lambda r: [{"slug": "t", "permission": "push"}], repo)
             self.assertEqual(self.broken(f"repos/{repo}/teams?per_page=100",
@@ -147,7 +165,7 @@ class MissingProtectionTests(unittest.TestCase):
         self.assertTrue(self.broken(path, lambda r: [{"login": f"u{n}", "role_name": "read"} for n in range(100)]))
 
     def test_workflows(self):
-        for repo in PRODUCTS + [DOCS]:
+        for repo in PRODUCTS + [SKILL, DOCS]:
             path = f"repos/{repo}/contents/.github/workflows/ci.yml"
             for text in ("on: pull_request_target\n", "on:\n  workflow_run:\n", "on: [push, pull_request_target]\n",
                          '"on": {"workflow_run": {}}\n',
@@ -265,7 +283,9 @@ class RecordTests(unittest.TestCase):
                       dict(SETTINGS, owner=[]), dict(SETTINGS, products=[]), dict(SETTINGS, products="x"),
                       dict(SETTINGS, products=[3]), dict(SETTINGS, docs="nodash"), dict(SETTINGS, store="a/b/c"),
                       dict(SETTINGS, recorded=[]), dict(SETTINGS, extra=1), dict(SETTINGS, docs=SETTINGS["store"]),
-                      dict(SETTINGS, products=["ORG/x?y"])):
+                      dict(SETTINGS, products=["ORG/x?y"]), {k: v for k, v in SETTINGS.items() if k != "skill"},
+                      dict(SETTINGS, skill=None), dict(SETTINGS, skill="nodash"), dict(SETTINGS, skill=DOCS),
+                      dict(SETTINGS, skill=PRODUCTS[0])):
             settings, reasons = None, self.check("authority/settings.json", value)
             self.assertTrue(reasons, value)
 

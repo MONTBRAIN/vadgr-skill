@@ -43,7 +43,7 @@ ALLOWED = (
     "curl https://api.github.com/x", "curl -X GET https://api.github.com/x", "curl -d x https://example.com/",
     "curl -X POST http://127.0.0.1:8347/api/machine", "adb devices", "adb shell dumpsys window", "adb exec-out screencap -p",
     "python -c \"print('git push')\"", "cargo test", "python scripts/check.py --push", "ls -l push",
-    "python /v/skill/vadgr-skill/effects/run.py push-branch --repo x/y",
+    "python /v/skill/effects/run.py push-branch --repo x/y",
 )
 
 
@@ -90,7 +90,7 @@ class HookTests(unittest.TestCase):
             self.assertEqual(self.run_hook(event)[0], 2, event)
 
     def test_the_settings_call_this_hook_for_every_shell_tool(self):
-        settings = H.settings("C:/Python/python.exe", Path("/v/skill/vadgr-skill"), Path("/v"))
+        settings = H.settings("C:/Python/python.exe", Path("/v/skill"), Path("/v"))
         (entry,) = settings["hooks"]["PreToolUse"]
         self.assertEqual(set(entry["matcher"].split("|")), {"Bash", "PowerShell", "Monitor"})
         self.assertEqual(entry["hooks"][0]["type"], "command")

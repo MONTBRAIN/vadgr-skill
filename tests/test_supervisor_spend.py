@@ -67,7 +67,7 @@ class MeterTests(unittest.TestCase):
         self.assertEqual(self.run_meter({"session_id": A, "cost": {"total_cost_usd": 1}}).returncode, 0)
 
     def test_the_settings_of_the_sessions_folder_call_it(self):
-        got = hook.settings("C:/Python/python.exe", Path("/v/skill/vadgr-skill"), Path("/v home"))
+        got = hook.settings("C:/Python/python.exe", Path("/v/skill"), Path("/v home"))
         command = got["statusLine"]["command"]
         self.assertEqual(got["statusLine"]["type"], "command")
         for part in ('"C:/Python/python.exe"', "supervisor/meter.py", '--home "/v home"'):

@@ -1,5 +1,5 @@
 """Live e2e of the workflow enumerator: the real workflow files of the three
-product repositories and the documents, read only with the host's own `gh`. The subset is checked
+product repositories, the documents and this repository, read only with the host's own `gh`. The subset is checked
 against PyYAML's BaseLoader, the rules against a second statement of them over the PyYAML tree and
 against the owner's workflow migration table, the jobs against the runs GitHub made, and the
 command against each real tree. Nothing is written on GitHub; the trees are in a folder the driver
@@ -30,7 +30,10 @@ from tests.pair_world import head  # noqa: E402
 from verify.workflow_yaml import Refused, load  # noqa: E402
 from verify.workflows import Rules, lines, read, tree  # noqa: E402
 
-REPOS = ["MONTBRAIN/vadgr", "MONTBRAIN/vadgr-computer-use", "MONTBRAIN/vadgr-mobile", "MONTBRAIN/vadgr-docs"]
+REPOS = ["MONTBRAIN/vadgr", "MONTBRAIN/vadgr-computer-use", "MONTBRAIN/vadgr-mobile", "MONTBRAIN/vadgr-docs",
+         "MONTBRAIN/vadgr-skill"]
+# The owner's migration table records the first four; the skill repository's workflows are newer than it.
+TABLE_REPOS = {full.split("/")[1] for full in REPOS[:4]}
 FOLDER = ".github/workflows"
 EXPRESSIONS = ["github.repository", "github.run_id", "github.run_attempt", "runner.temp", "runner.os"]
 ACTIONS = ["actions/checkout", "actions/setup-python", "actions/upload-artifact", "actions/download-artifact", "actions/create-github-app-token"]
@@ -114,7 +117,7 @@ def main(evidence: Path) -> int:
         cell("E2E-WF1 the subset reads every real file",
              "each real workflow file loads in the subset, and its tree equals PyYAML's BaseLoader tree with empty strings read as None",
              {"tips": tips, "pyyaml": yaml.__version__, "files": parity},
-             len(parity) >= 19 and all(v == "same" for v in parity.values()))
+             len(parity) >= 20 and all(v == "same" for v in parity.values()))
 
         # WF2: the enumerator's rules equal a second statement of them, and the migration table holds.
         workflows = {repo: {w.path: w for w in tree(repo, by_path, by_path, rules)} for repo, by_path in files.items()}
@@ -164,8 +167,8 @@ def main(evidence: Path) -> int:
                                          "github": github, "enumerator": names, "matches": _matches(names, github)}
         compared = [v for v in ran.values() if "matches" in v]
         cell("E2E-WF3 the jobs GitHub ran",
-             "for each workflow with a run on its default branch, every job of its newest run, as GitHub names it, is a job the "
-             "enumerator lists for the file at that run's commit, and every listed job ran",
+             "in the newest default-branch run of every workflow, each job GitHub reports by its own name appears in the "
+             "enumerator's list for that commit's file, and no listed job is missing from the run",
              {"workflows": ran},
              len(compared) >= 10 and all(v["matches"] for v in compared))
 
@@ -184,8 +187,8 @@ def main(evidence: Path) -> int:
             printed = r.stdout.decode("utf-8").splitlines()
             commands[repo] = {"exit": r.returncode, "exit_expected": exit_expected, "lines": len(printed), "same": printed == expected}
         cell("E2E-WF4 the command on a real tree",
-             "the command over each repository's real workflow folder prints exactly the library's lines and exits 1 where anything "
-             "is refused, 0 where nothing is",
+             "run as a command on each repository's real workflows folder, the enumerator prints the same lines as the library, "
+             "and exits 1 when it refuses something and 0 otherwise",
              commands,
              all(c["same"] and c["exit"] == c["exit_expected"] for c in commands.values()))
     finally:
@@ -316,7 +319,7 @@ def _table(workflows: dict) -> dict:
         holds = w.set == 2 and s_on == {"push", "pull_request"} and any("no permissions block" in r for r in w.refused)
         rows[f"{repo}/{name}"] = {"holds": holds, "on": sorted(s_on), "refused": list(w.refused)}
     tagged = []
-    for repo in workflows:
+    for repo in sorted(r for r in workflows if r in TABLE_REPOS):
         w, s_on, s_writes, _ = seen(repo, "secret-scan.yml")
         events = any(r.split(": ")[0].endswith(".run") and "expression github.event." in r for r in w.refused)
         tags = any(_kind(r) == "action" and len(r.split(" ")[2].rsplit("@", 1)[-1]) != 40 for r in w.refused)

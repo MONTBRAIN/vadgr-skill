@@ -1,8 +1,8 @@
 """The owner's skill pin, from the owner's own device: the commit that every host runs,
 or that some hosts run first.
 
-    python owner/pin.py <commit>
-    python owner/pin.py <commit> --host <host id>
+    python owner/pin.py --clone DOCUMENTS_CLONE <commit>
+    python owner/pin.py --clone DOCUMENTS_CLONE <commit> --host <host id>
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="owner/pin.py")
     parser.add_argument("commit", type=_commit)
     parser.add_argument("--host")
-    parser.add_argument("--clone", type=Path, default=Path(__file__).resolve().parents[2])
+    parser.add_argument("--clone", type=Path, required=True)      # his clone of the documents
     parser.add_argument("--control-branch", default="control")
     args = parser.parse_args(argv)
     control = Control(args.clone, args.control_branch)

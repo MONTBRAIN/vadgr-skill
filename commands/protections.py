@@ -102,17 +102,18 @@ def check_records(view) -> tuple[dict | None, list[str]]:
     reasons = [f"{why}: it must have exactly ceiling, frozen and schema 1, with a ceiling of L0 to L4"] if why else []
 
     name = "authority/settings.json"
-    settings, why = _record(view, name, {"schema", "owner", "docs", "store", "products", "recorded"})
+    settings, why = _record(view, name, {"schema", "owner", "docs", "store", "skill", "products", "recorded"})
     if settings is None:
         return None, reasons + [why]
     products = settings["products"]
-    repositories = [settings["docs"], settings["store"], *(products if isinstance(products, list) else [])]
+    repositories = [settings["docs"], settings["store"], settings["skill"],
+                    *(products if isinstance(products, list) else [])]
     if not isinstance(settings["owner"], str) or not settings["owner"].strip():
         return None, reasons + [f"{name}: owner is missing"]
     if (not isinstance(products, list) or not products
             or not all(isinstance(r, str) and _REPOSITORY.match(r) for r in repositories)
             or len({r.lower() for r in repositories}) != len(repositories)):
-        return None, reasons + [f"{name}: docs, store and products must be different repositories"]
+        return None, reasons + [f"{name}: docs, store, skill and products must be different repositories"]
     recorded = settings["recorded"]
     if not isinstance(recorded, dict):
         return None, reasons + [f"{name}: recorded is not an object"]
@@ -376,8 +377,8 @@ def _own_role(info: dict, repo: str, may_write: bool) -> list[str]:
 
 def check_repositories(api: Api, settings: dict, machine_account: str) -> list[str]:
     reasons = []
-    docs, store, owner = settings["docs"], settings["store"], settings["owner"]
-    for repo in [*settings["products"], docs, store]:
+    docs, store, skill, owner = settings["docs"], settings["store"], settings["skill"], settings["owner"]
+    for repo in [*settings["products"], skill, docs, store]:
         product, may_write = repo in settings["products"], repo in (docs, store)
         answer = api.get(f"repos/{repo}")
         info = answer.body if answer.ok and isinstance(answer.body, dict) else None
@@ -389,8 +390,13 @@ def check_repositories(api: Api, settings: dict, machine_account: str) -> list[s
         if repo == store:
             continue
         reasons += _default_branch(api, repo, info["default_branch"])
+        if repo == skill:
+            # Held like a product, which the account reads and forks; it has no releases.
+            reasons += _code_owners(api, repo, owner, ("verify", "oracle", ".github"))
+            reasons += _workflows(api, repo)
+            continue
         reasons += _tags(api, repo, every=not product or repo.rpartition("/")[2].lower() == "vadgr-mobile")
-        reasons += _code_owners(api, repo, owner, (".github",) if product else ("vadgr-skill", "scripts", ".github"))
+        reasons += _code_owners(api, repo, owner, (".github",) if product else ("scripts", ".github"))
         reasons += _workflows(api, repo)
         if product:
             continue

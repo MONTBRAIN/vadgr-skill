@@ -59,8 +59,8 @@ def encode(desk: Desk, lesson: str, kind: str, repo: str, commit: str, path: str
     if not _COMMIT.match(commit) or not path or path.startswith(("/", "-")) or ".." in path.split("/"):
         raise Refused("give a whole commit and a path in it")
     settings = settings_of(desk.view)
-    if repo not in (settings["docs"], *settings["products"]):
-        raise Refused(f"{repo} is neither the documents nor a product")
+    if repo not in (settings["docs"], settings["skill"], *settings["products"]):
+        raise Refused(f"{repo} is not the documents, the skill repository or a product")
     clone = desk.home / "repos" / repo.rpartition("/")[2]
     remote = "upstream" if "upstream" in _git(clone, "remote").stdout.split() else "origin"
     _git(clone, "fetch", "-q", "--no-tags", "--refmap=", remote, "+HEAD:refs/vadgr-work/lessons")

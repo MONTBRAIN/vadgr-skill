@@ -280,7 +280,7 @@ class Run:
                       WSL: {"distro": DISTRO,
                             "git": version(["wsl.exe", "-d", DISTRO, "--", "git", "--version"]),
                             "python": version(["wsl.exe", "-d", DISTRO, "--", "python3", "--version"])}},
-            "skill_commit": version(["git", "-C", str(HERE.parents[2]), "rev-parse", "HEAD"]),
+            "skill_commit": version(["git", "-C", str(HERE.parents[1]), "rev-parse", "HEAD"]),
             "branch_deleted": getattr(self, "cleaned", False),
             "cells": self.cells,
         }

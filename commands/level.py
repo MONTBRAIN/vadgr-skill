@@ -52,8 +52,8 @@ def main(argv: list[str]) -> int:
     if wants is not None:
         # Recorded again each time: the owner's command is what writes nothing twice.
         code = host.add("level-requested", {"wants": wants})
-        print("the owner runs this from his own checkout, never from a host:")
-        print(f"  python vadgr-skill/owner/level.py {wants}")
+        print("the owner runs this from his clone of the skill, with his clone of the documents, never from a host:")
+        print(f"  python owner/level.py --clone DOCUMENTS_CLONE {wants}")
         return code
     config = read_config(args.home)
     view = LedgerView(host.ledger.clone, ledger_branch=host.ledger.branch,

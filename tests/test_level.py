@@ -126,7 +126,7 @@ class HostLevelTests(HostCase):
         for argv in asked:
             code, out = self.run_it(level, *argv)
             self.assertEqual(code, 0, argv)
-            self.assertIn("  python vadgr-skill/owner/level.py " + " ".join(argv), out)
+            self.assertIn("  python owner/level.py --clone DOCUMENTS_CLONE " + " ".join(argv), out)
         # The helper's copy of the remote is fetched once, so it is read once, at the end.
         self.assertEqual(sorted(r["wants"] for r in self.on_remote("level-requested")), sorted(" ".join(a) for a in asked))
 
@@ -147,7 +147,7 @@ class HostLevelTests(HostCase):
         code, out = self.run_it(level, "freeze")
         self.assertEqual(code, 7)
         self.assertEqual(self.recorded("level-requested"), [{"wants": "freeze"}])
-        self.assertIn("  python vadgr-skill/owner/level.py freeze", out)
+        self.assertIn("  python owner/level.py --clone DOCUMENTS_CLONE freeze", out)
 
 
 class OwnerLevelTests(ControlCase):
@@ -223,6 +223,12 @@ class OwnerLevelTests(ControlCase):
         self.assertEqual(self.record(MODE)["mode"], "A")
         self.assertEqual(self.run_it("freeze")[0], 0)
         self.assertEqual(self.record(CEILING), {"schema": 1, "ceiling": "L0", "frozen": True})
+
+    def test_the_clone_has_no_default(self):
+        # The skill repository holds no control branch, so his clone of the documents is named.
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch("owner.control.host_homes", lambda: []):
+            owner_level.main(["freeze"])
 
     def test_it_never_runs_on_a_host(self):
         home = self.tmp / "vadgr"

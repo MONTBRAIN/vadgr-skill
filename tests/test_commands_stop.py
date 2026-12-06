@@ -146,14 +146,14 @@ class HaltTests(HostCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.on_remote("halt-requested"), [{"set": True, "reason": 'a "bad" release'}])
         text = "\n".join(out)
-        self.assertIn('owner/halt.py "a  bad  release"', text)
+        self.assertIn('  python owner/halt.py --clone DOCUMENTS_CLONE "a  bad  release"', text)
         self.assertNotIn("HALT", git(self.remote, "ls-tree", "--name-only", "control").stdout)
 
     def test_the_printed_command_runs_nothing_of_the_reason_in_any_shell(self):
         # The reason comes from a host; the owner pastes the line into a shell.
         code, out = self.run_it(halt, "x $(rm -rf ~) `id` \"q\" %PATH% ; & | > " + chr(92) + " '")
         line = [l for l in out if "owner/halt.py" in l][0]
-        quoted = line.split("owner/halt.py ", 1)[1]
+        quoted = line.split("owner/halt.py --clone DOCUMENTS_CLONE ", 1)[1]
         self.assertTrue(quoted.startswith('"') and quoted.endswith('"'), quoted)
         for c in "$`%;&|><'" + chr(92):
             self.assertNotIn(c, quoted[1:-1], (c, quoted))
@@ -184,7 +184,7 @@ class HaltTests(HostCase):
         self.owner_writes("HALT", "", "stop all")
         code, out = self.run_it(halt, "--clear")
         self.assertEqual(self.on_remote("halt-requested"), [{"set": False, "reason": ""}])
-        self.assertIn("owner/halt.py --clear", "\n".join(out))
+        self.assertIn("  python owner/halt.py --clone DOCUMENTS_CLONE --clear", "\n".join(out))
 
     def test_a_reason_or_clear_and_not_both_or_none(self):
         for args in ((), ("why", "--clear"), ("",), ("  ",)):
@@ -225,6 +225,12 @@ class OwnerHaltTests(ControlCase):
         self.assertEqual(self.run_it("--clear")[0], 0)
         self.assertNotIn("HALT", self.tip())
         self.assertIn("hosts.json", self.tip())
+
+    def test_the_clone_has_no_default(self):
+        # The skill repository holds no control branch, so his clone of the documents is named.
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch("owner.control.host_homes", lambda: []):
+            owner_halt.main(["a bad release"])
 
     def test_twice_is_0_and_changes_nothing(self):
         self.run_it("one")

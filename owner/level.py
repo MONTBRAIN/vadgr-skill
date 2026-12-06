@@ -1,9 +1,9 @@
 """The owner's ceiling, freeze and mode, from the owner's own device.
 
-    python owner/level.py ceiling L<0 to 4>
-    python owner/level.py freeze
-    python owner/level.py unfreeze
-    python owner/level.py mode A|B|schedule
+    python owner/level.py --clone DOCUMENTS_CLONE ceiling L<0 to 4>
+    python owner/level.py --clone DOCUMENTS_CLONE freeze
+    python owner/level.py --clone DOCUMENTS_CLONE unfreeze
+    python owner/level.py --clone DOCUMENTS_CLONE mode A|B|schedule
 
 Each changes one value of what the record says now, and the same value again writes
 nothing. A record that cannot be read says L0 and frozen, or mode A, so a ceiling
@@ -32,7 +32,7 @@ def now() -> datetime:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="owner/level.py")
     parser.add_argument("words", nargs="+")
-    parser.add_argument("--clone", type=Path, default=Path(__file__).resolve().parents[2])
+    parser.add_argument("--clone", type=Path, required=True)      # his clone of the documents
     parser.add_argument("--control-branch", default="control")
     args = parser.parse_args(argv)
     what, _, value = request(args.words, parser).partition(" ")

@@ -11,12 +11,12 @@ from pathlib import Path
 from commands.probes import Call
 
 OWNER, BOT = "the-owner", "vadgr-bot"
-DOCS, STORE = "ORG/docs", "ORG/store"
+DOCS, STORE, SKILL = "ORG/docs", "ORG/store", "ORG/skill"
 PRODUCTS = ["ORG/vadgr", "ORG/vadgr-mobile"]
 RECORDED = ("bypass_actors", "collaborators", "members_cannot_create", "fork_workflows_read_only",
             "store_actions_off", "secretless_trusts", "tailnet_copy_rule", "tailnet_host_policy",
             "agent_login_dedicated")
-SETTINGS = {"schema": 1, "owner": OWNER, "docs": DOCS, "store": STORE, "products": PRODUCTS,
+SETTINGS = {"schema": 1, "owner": OWNER, "docs": DOCS, "store": STORE, "skill": SKILL, "products": PRODUCTS,
             "recorded": {key: "2026-12-01" for key in RECORDED}}
 CEILING = {"schema": 1, "ceiling": "L2", "frozen": False}
 
@@ -47,7 +47,7 @@ class FakeGitHub:
     def __init__(self):
         a: dict[str, object] = {}
         a["user"] = {"login": BOT}
-        for repo in PRODUCTS + [DOCS, STORE]:
+        for repo in PRODUCTS + [SKILL, DOCS, STORE]:
             private = repo in (DOCS, STORE)
             a[f"repos/{repo}"] = {"private": private, "default_branch": "main", "allow_forking": True,
                                   "permissions": WRITE if private else READ}
@@ -56,13 +56,14 @@ class FakeGitHub:
                 {"login": BOT, "role_name": "write" if private else "read"}]
             a[f"repos/{repo}/teams?per_page=100"] = []
             a[f"repos/{repo}/keys?per_page=100"] = []
-        for repo in PRODUCTS + [DOCS]:
+        for repo in PRODUCTS + [SKILL, DOCS]:
             a[f"repos/{repo}/rules/branches/main?per_page=100"] = [PR_RULE] + rules("update")
             a[f"repos/{repo}/codeowners/errors"] = {"errors": []}
             a[f"repos/{repo}/contents/.github/CODEOWNERS"] = content(f"* @{OWNER}\n")
             a[f"repos/{repo}/contents/.github/workflows"] = [{"path": ".github/workflows/ci.yml", "type": "file"}]
             a[f"repos/{repo}/contents/.github/workflows/ci.yml"] = content(
                 "on:\n  push:\n  pull_request:\n# pull_request_target is forbidden here\njobs: {}\n")
+        for repo in PRODUCTS + [DOCS]:
             a[f"repos/{repo}/rulesets?targets=tag&per_page=100"] = [{"id": 7}]
             a[f"repos/{repo}/rulesets/7"] = tag_ruleset(
                 ["refs/tags/v*"] if repo == "ORG/vadgr" else ["~ALL"])

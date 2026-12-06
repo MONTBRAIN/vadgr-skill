@@ -17,7 +17,7 @@ from ledger import lease as L
 from ledger.store import Ledger
 
 OWNER = "TheOwner"
-SETTINGS = {"schema": 1, "owner": OWNER, "docs": DOCS, "store": "ORG/store", "products": [REPO],
+SETTINGS = {"schema": 1, "owner": OWNER, "docs": DOCS, "store": "ORG/store", "skill": "ORG/skill", "products": [REPO],
             "recorded": {k: "2026-12-01" for k in ("bypass_actors", "collaborators", "members_cannot_create",
                                                     "fork_workflows_read_only", "store_actions_off", "secretless_trusts",
                                                     "tailnet_copy_rule", "tailnet_host_policy", "agent_login_dedicated")}}
