@@ -586,7 +586,7 @@ class ScriptTests(unittest.TestCase):
         self.assertEqual(flow(step("tool --python /usr/bin/python3 --out x"))[1], {})
 
     def test_a_body_read_in_its_place_refuses_nothing_more(self):
-        for text in ('python -c "import helper"', "python3 - <<'PY'\nimport helper\nPY", "bash -c 'sh t/b.sh'"):
+        for text in ('python -c "import helper"', "python3 - <<'PYEOF'\nimport helper\nPYEOF", "bash -c 'sh t/b.sh'"):
             with self.subTest(text=text):
                 self.assertEqual(flow(step(text), {"helper.py": "", "t/b.sh": ""})[1], {})
 
@@ -603,6 +603,46 @@ class ScriptTests(unittest.TestCase):
         for text in ("$'tools/run.txt'", '$"tools/run.txt"', "echo THEN tools/run.txt"):
             with self.subTest(text=text):
                 self.assertIn("tools/run.txt", flow(step(text), {"tools/run.txt": "x"})[0].files)
+
+    def test_an_end_word_is_read_as_a_line(self):
+        self.assertIn("reads standard input", self.refuses("python3 - <<'PY'\nimport helper\nPY", {"helper.py": ""}))
+        job = "# python - <<QQ\n\"\"\" \"\ncat t/feed.txt | bash\n\" \"\"\"\nQQ\n"
+        _, refused = flow(step("sh t/job.sh"), {"t/job.sh": job, "t/feed.txt": "x"})
+        self.assertIn("reads standard input", refused.get("t/job.sh", ""))
+        for text in ("cat t/feed.txt | {\n# <<sh\ntrue\nsh\n}", "echo \"\n<<zsh\n\"\nzsh"):
+            with self.subTest(text=text):
+                self.assertIn("reads standard input", self.refuses(text, {"t/feed.txt": "x"}))
+
+    def test_python_reading_standard_input_without_its_body(self):
+        self.assertIn("inline Python", self.refuses("python - < t/feed.txt", {"t/feed.txt": "x"}))
+        self.assertIn("inline Python", self.refuses("python3 - <<A\\ B\nimport helper\nA B", {"helper.py": ""}))
+        self.assertIn("inline Python", self.refuses("python3 - <<EOT\npython3 - 1\nEOT"))
+        self.assertEqual(flow(step("python3 - <<EOT\nx = 1\nEOT"))[1], {})
+
+    def test_a_word_without_its_escapes_names_a_file_or_is_refused(self):
+        self.assertIn("unresolved", self.refuses("s''h $RUN"))
+        found, refused = flow(step(".\\t\\c.ps1 -Mode x"), {"t/c.ps1": ""})
+        self.assertEqual(refused, {})
+
+    def test_the_word_and_the_end_of_a_body(self):
+        more = {"tools/__init__.py": "", "tools/release.py": ""}
+        for text in ("python3 - <<'K L'\nimport tools.release\nK L", "python3 - <<'K;L'\nimport tools.release\nK;L",
+                     "python3 - <<K-L\nK\nimport tools.release\nK-L",
+                     "python3 - <<EOT\nEOT=1\nEOT \nimport tools.release\nEOT",
+                     "python3 - <<-EOT\nimport tools.release\n\tEOT", "python3 - <<\"EOT\" | tee out\nimport tools.release\nEOT"):
+            with self.subTest(text=text):
+                found, refused = flow(step(text), more)
+                self.assertIn("tools/release.py", found.files)
+                self.assertNotIn("inline Python", refused.get(WF, ""))
+        for text in ("python3 - <<$E\nimport tools.release\n$E", "python3 - <<'EOT\nimport tools.release\nEOT",
+                     "python3 - <<E`x`\nimport tools.release\nE`x`"):
+            with self.subTest(text=text):
+                self.assertIn("inline Python", self.refuses(text, more))
+
+    def test_a_long_run_of_continued_lines_within_the_bound(self):
+        self.assertEqual(flow(step(("echo " + "a" * 33 + " \\\n") * 50 + "echo ok"))[1], {})
+        _, refused = flow(step(("echo " + "a" * 33 + " \\\n") * 80 + "echo ok"))
+        self.assertIn("too many continued lines", refused.get(WF, ""))
 
     def test_the_lines_joined_every_way_are_bounded(self):
         _, refused = flow(step("echo \\\n" * 3000 + "echo ok"))
