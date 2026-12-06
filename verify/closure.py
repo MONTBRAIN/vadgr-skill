@@ -41,6 +41,9 @@ _RUNNER_MODULES = frozenset({"pytest", "unittest"})
 _RUNNER_HEADS = frozenset(h for h, _ in _RUNNERS2)
 _RUNNER_WRAPPERS = frozenset({"env", "sudo", "exec", "nice", "time", "timeout", "nohup", "command", "xargs"})
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+# How each shell continues a line; a shell that is none of these joins no line.
+_JOINS = {"sh": re.compile(r"\\\n"), "pwsh": re.compile(r"`\n"), "cmd": re.compile(r"\^\n")}
+_DIALECTS = {"sh": "sh", "bash": "sh", "zsh": "sh", "pwsh": "pwsh", "powershell": "pwsh", "cmd": "cmd"}
 _ASSIGNMENTS = re.compile(r"\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*")
 _ENV_KEYS = frozenset({"PYTHONPATH", "PYTHONSTARTUP", "BASH_ENV", "ENV", "NODE_OPTIONS", "NODE_PATH"})
 _SHADOWS = frozenset(sys.stdlib_module_names) | {"sitecustomize", "usercustomize", "java", "vms_lib", "_winreg",
@@ -119,6 +122,17 @@ def _runner(tokens: list) -> str | None:
     return found
 
 
+def _dialect(shell: str) -> str | None:
+    """The dialect of a `shell` value or an interpreter word, by its first word."""
+    words = shell.replace("{0}", " ").split()
+    return _DIALECTS.get(_name(words[0])) if words else None
+
+
+def _file_dialect(path: str) -> str:
+    low = path.lower()
+    return "pwsh" if low.endswith((".ps1", ".psm1")) else "cmd" if low.endswith((".bat", ".cmd")) else "sh"
+
+
 def _unquote(text: str) -> str:
     if text.startswith("'"):
         return text[1:-1]
@@ -135,6 +149,7 @@ class _Walk:
         self._shell_folder: dict[str, str] = {}
         self._shell_named: dict[str, bool] = {}
         self._py = False
+        self._dialect: str | None = "sh"
         self._queue: list = []
         self._marks: list = []
         self.lower: dict[str, list] = {}
@@ -250,7 +265,7 @@ class _Walk:
         self._shell_named[path] = False          # a file that reaches itself stops here
         text = self.text_of(path)
         if text is not None:
-            self._shell_named[path] = self.text(path, text, folder, comments=not path.lower().endswith((".bat", ".cmd")))
+            self._shell_named[path] = self.text(path, text, folder, dialect=_file_dialect(path))
         return self._shell_named[path]
 
     # -- the workflow rule ------------------------------------------------------------------------
@@ -319,6 +334,10 @@ class _Walk:
                 continue
             job_folder = mine.get("working-directory", top.get("working-directory"))
             job_shell = mine.get("shell", top.get("shell"))
+            runs_on = job.get("runs-on")
+            runner = (None if not isinstance(runs_on, str) or "${{" in runs_on
+                      else "pwsh" if runs_on.startswith("windows-")
+                      else "bash" if runs_on.startswith(("ubuntu-", "macos-")) else None)
             ready = False
             for s in steps:
                 if not isinstance(s, dict):
@@ -337,14 +356,16 @@ class _Walk:
                     continue
                 named = False
                 shell = s.get("shell", job_shell)
-                cmd = isinstance(shell, str) and bool(shell.split()) and _name(shell.split()[0]) == "cmd"
                 if isinstance(s.get("run"), str):
-                    named |= self.text(path, s["run"], folder, comments=not cmd)     # cmd has no # comment
+                    if shell is None and runner is None:
+                        self.refuse(path, f"job {jid}: a run step with no shell on a runner whose shell is not known")
+                    reading = shell if isinstance(shell, str) else runner
+                    named |= self.text(path, s["run"], folder, dialect=_dialect(reading) if reading else None)
                 if isinstance(shell, str):
                     named |= self.shell_value(path, shell, folder)
                 script = (s.get("with") or {}).get("script") if isinstance(s.get("with"), dict) else None
                 if isinstance(script, str):
-                    self.text(path, script, folder)
+                    self.text(path, script, folder, dialect=None)    # JavaScript: no shell continues it
                 if named and not ready:
                     self.refuse(path, f"job {jid}: runs Python without actions/setup-python at {self.pin} before it")
 
@@ -371,10 +392,11 @@ class _Walk:
 
     # -- the script rule --------------------------------------------------------------------------
 
-    def text(self, label: str, text: str, folder: str, process: bool = False, comments: bool = True) -> bool:
-        """Read executable text by the script rule; True when it names a Python interpreter or reaches
-        a file that runs Python."""
+    def text(self, label: str, text: str, folder: str, process: bool = False, dialect: str | None = "sh") -> bool:
+        """Read executable text by the script rule, as the shell `dialect` reads it; True when it names
+        a Python interpreter or reaches a file that runs Python."""
         outer, self._py = self._py, False
+        outer_dialect, self._dialect = self._dialect, dialect
         text = text.replace("\r\n", "\n")
         if text.startswith("#!"):
             text = text.partition("\n")[2]
@@ -387,11 +409,12 @@ class _Walk:
         text = _INLINE_C.sub(lambda m: m.group(1) + mark(
             "expanded" if m.group(2).startswith('"') and re.search(r"[$`]", m.group(2)) else "quoted",
             _unquote(m.group(2))), text)
-        if comments:
+        if dialect != "cmd":                      # cmd has no # comment
             # A line with a quote in it may sit inside a quoted string, where `#` is no comment: read it.
             text = "\n".join("" if line.lstrip().startswith("#") and not re.search("[\"'`]", line) else line
                              for line in text.split("\n"))
-        text = re.sub(r"[\\`]\n", " ", text)       # after the comments: no shell continues a comment
+        if dialect in _JOINS:                       # after the comments: no shell continues a comment
+            text = _JOINS[dialect].sub(" ", text)
         named = False
         for part in _BOUNDARY.split(text.replace("$(", "(")):
             for block in re.split(r"[{}]", part):
@@ -403,6 +426,7 @@ class _Walk:
             named |= self.command(label, words, folder, process, start=len([w for w in _SPLIT.split(prefix) if w]))
         named = named or self._py
         self._py = outer or named
+        self._dialect = outer_dialect
         return named
 
     def lookup(self, word: str, folder: str):
@@ -432,7 +456,8 @@ class _Walk:
         elif strict or word.lower().endswith(_SCRIPT_EXT):
             self.refuse(label, f"{word}: unresolved")
 
-    def inline(self, label: str, n: int, folder: str, python: bool, process: bool) -> None:
+    def inline(self, label: str, n: int, folder: str, python: bool, process: bool, shell: str | None = None) -> None:
+        """`shell`: the dialect of the shell the text feeds, or None for the enclosing text's own."""
         kind, body = self._marks[n]
         if kind == "expanded":
             self.refuse(label, "inline text a shell expands, not a literal: unresolved")
@@ -443,7 +468,7 @@ class _Walk:
         elif python:
             self.refuse(label, "inline Python in a process: unresolved")
         else:
-            self.text(label, body, folder, process)
+            self.text(label, body, folder, process, dialect=shell or self._dialect)
 
     def module(self, label: str, name: str, folder: str, process: bool) -> None:
         if name.split(".")[0] in _RUNNER_MODULES:
@@ -539,10 +564,10 @@ class _Walk:
                 nxt = words[m + 1] if m + 1 < len(words) else None
                 mark = _MARK.fullmatch(nxt) if nxt else None
                 if mark:
-                    self.inline(label, int(mark.group(1)), folder, False, process)
+                    self.inline(label, int(mark.group(1)), folder, False, process, shell=_DIALECTS.get(name))
                     return m + 2
                 if process and nxt is not None:
-                    self.text(label, nxt, folder, process)
+                    self.text(label, nxt, folder, process, dialect=_DIALECTS.get(name))
                     return m + 2
                 return m + 1                       # the rest of the command is read by the rule
             if low == "-file" and m + 1 < len(words) and words[m + 1] is not None:
@@ -553,7 +578,7 @@ class _Walk:
                 continue
             mark = _MARK.fullmatch(w)
             if mark:
-                self.inline(label, int(mark.group(1)), folder, name in _PYTHONS, process)
+                self.inline(label, int(mark.group(1)), folder, name in _PYTHONS, process, shell=_DIALECTS.get(name))
             else:
                 self.script(label, w, folder, process, True)
             return m + 1
