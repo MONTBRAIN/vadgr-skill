@@ -73,7 +73,7 @@ PATTERNS = ("/verify/", "oracle/", "/.github/", "/CODEOWNERS", "/docs/CODEOWNERS
             "/packaging/**", "/lib/**/widgets", "extension", "/scripts/signing", "README.md", "/.github/*/secret-scan.yml",
             "/supervisor/oracle_reading.py")
 # The files the skill repository's own secret-scan.yml runs, outside the folders its code owners give.
-SCANS = ["scripts/check_no_ai_attribution.py", "scripts/check_no_secrets.py"]
+SCAN_WORKFLOW = ".github/workflows/secret-scan.yml"
 OWNERS_FIXTURE = "".join(f"{p} @{LOGIN}\n" for p in PATTERNS)
 
 
@@ -293,19 +293,15 @@ def main(evidence: Path, cache: Path | None = None, skill_at: str | None = None)
         r = results["vadgr-skill"]
         files, found = trees["vadgr-skill"], r["found"]
         under = sorted(p for p in files if p.startswith(("verify/", "oracle/")))
-        skill_owners = Owners.read({".github/CODEOWNERS": OWNERS_FIXTURE.encode("utf-8")})
-        refusals = covered(list(found.files), skill_owners, None, LOGIN, "head")
         outside = sorted(p for p in found.files if not p.startswith(("verify/", "oracle/", ".github/")))
-        refused_outside = sorted(p for p, why in refusals if p in outside and "not the owner's" in why)
         refused_under = sorted({p for p, why in found.refused if p.startswith(("verify/", "oracle/"))})
         cell("E2E-CL4 the skill repository's own set one code",
-             "verify/ and oracle/ as roots, owned by the fixture: all their files are listed, the closure refuses none of them, "
-             "and the only files reached outside the owned folders are the two scan scripts the repository's secret-scan.yml "
-             "runs, each refused as not the owner's",
+             "verify/ and oracle/ as roots: all their files are listed, the closure refuses none of them, lists no file "
+             "outside verify/, oracle/ and .github/, and its only refusals are lines of the repository's secret-scan.yml "
+             "refused as whole lines, so the scan scripts those lines run are not reached",
              {"tree": tips["vadgr-skill"], "under": len(under), "listed_under": sum(p in found.files for p in under),
-              "outside": outside, "refused_outside": refused_outside, "refused_under": refused_under,
-              "closure_refusals": found.refused},
-             all(p in found.files for p in under) and outside == SCANS and refused_outside == outside and not refused_under)
+              "outside": outside, "refused_under": refused_under, "closure_refusals": found.refused},
+             _cl4_passes(under, list(found.files), outside, refused_under, found.refused))
 
         # CL5: the command over each repository's manifest prints the library's lines.
         commands = {}
@@ -387,6 +383,28 @@ def _git_blob(data: bytes) -> str:
 def _appears(path: str, text: str) -> bool:
     """Whether a path of the tree appears in a text as a word, with case ignored and `\\` read as `/`."""
     return bool(re.search(r"(?<![\w./-])(?:\./)?" + re.escape(path) + r"(?![\w./-])", text.replace("\\", "/"), re.I))
+
+
+# The scan step's refusals E2E-CL4 expects: its env keys, and each line that does not fit with the
+# form the grammar stops at.
+_SCAN_STEP = "job scan: step 2: "
+_SCAN_ENV = ("EVENT", "BASE", "BEFORE", "HEAD_SHA", "DEFAULT")
+_SCAN_LINES = {1: "(", 9: "(", 2: "[", 5: "[", 8: "[", 6: "$(", 11: "${ARGS[@]}", 12: "${ARGS[@]}"}
+
+
+def _cl4_passes(under: list, listed: list, outside: list, refused_under: list, refusals: list) -> bool:
+    """E2E-CL4: every file under the owned folders listed and none refused, no file reached outside
+    them and `.github/`, and as the refusals exactly the scan step's env keys and lines, each once."""
+    if not (set(under) <= set(listed) and not outside and not refused_under):
+        return False
+    if any(path != SCAN_WORKFLOW for path, _ in refusals):
+        return False
+    env = sorted(f"{_SCAN_STEP}env {k}: a name script_env does not name, dynamic" for k in _SCAN_ENV)
+    whys = [why for _, why in refusals]
+    lines = sorted(n for why in whys for n, form in _SCAN_LINES.items()
+                   if why.startswith(f"{_SCAN_STEP}line {n}: {form}") and why.endswith("unresolved"))
+    return (len(whys) == len(env) + len(_SCAN_LINES) and sorted(w for w in whys if w in env) == env
+            and lines == sorted(_SCAN_LINES))
 
 
 _A_LINE = re.compile(r"line \d+: ")
