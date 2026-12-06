@@ -6,12 +6,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests.oracle_record import LocalAnswers
 from tests.support import discard, git
 from tests.test_effects_kinds import FakeApi
 
-from gates.mode import Iteration, iterations
-from ledger.records import Record
+from commands.protections import Answer
 from oracle import signals as S
+from oracle.plans import Iteration, iterations
 from oracle.signals import Line, Minor, Pulls, Repo, Times
 
 FULL = "MONTBRAIN/vadgr"
@@ -45,7 +46,7 @@ class Clone:
         return git(self.path, "rev-parse", f"{name}^{{commit}}").stdout.strip()
 
     def repo(self) -> Repo:
-        return Repo("vadgr", FULL, self.path, "refs/heads/master", "refs/tags/", "master")
+        return Repo("vadgr", FULL, "refs/heads/master", "refs/tags/", "master")
 
 
 class FixedTimes:
@@ -77,20 +78,17 @@ def pull(number, merge, ref="feature", title="x", body="", merged_at="2026-12-06
             "merged_at": merged_at, "base": {"ref": "master"}}
 
 
-def forget():
-    """What a process keeps of merged pull requests, which another test's numbers would reuse."""
-    for kept in (S._COMMITS, S._FILES, S._MERGED):
-        kept.clear()
-
-
 class CloneCase(unittest.TestCase):
     def setUp(self):
-        forget()
         self.c = Clone()
         self.addCleanup(discard, self.c.path)
+        self.api = FakeApi()
+
+    def answers(self):
+        return LocalAnswers({"vadgr": self.c.path}, self.api)
 
     def line(self):
-        return Line(self.c.repo())
+        return Line(self.c.repo(), self.answers())
 
 
 class StartTests(CloneCase):
@@ -112,12 +110,8 @@ class EarlyTests(CloneCase):
 
 
 class TimeTests(CloneCase):
-    def setUp(self):
-        super().setUp()
-        self.api = FakeApi()
-
     def times(self):
-        return Times(self.api, self.c.repo(), self.line())
+        return Times(self.answers(), self.c.repo(), self.line())
 
     def test_a_commit_takes_its_earliest_pull_requests_merged_at(self):
         sha = self.c.commit({"src/a.rs": "1"})
@@ -163,28 +157,22 @@ class TimeTests(CloneCase):
         self.api.answers[f"repos/{FULL}/commits/{sha}/pulls"] = [{"merged_at": "2026-12-08T00:00:00Z", "base": {"ref": "master"}}]
         self.assertIsNone(self.times().tag("v0.1.0", sha))
 
-    def test_a_commits_merge_times_are_kept_once_found_and_an_empty_answer_is_read_again(self):
-        sha = self.c.commit({"a": "1"})
+    def test_one_reading_asks_a_commits_pull_requests_once_and_the_next_reading_again(self):
+        sha = self.c.commit({"a": "1"}, when="2026-12-06T00:00:00Z")
         path = f"repos/{FULL}/commits/{sha}/pulls"
         self.api.answers[path] = []
-        self.times().commit(sha)
-        self.times().commit(sha)
-        self.assertEqual(self.api.asked.count(path), 2)
+        times = self.times()
+        self.assertEqual(times.commit(sha), "2026-12-06T00:00:00Z")
         self.api.answers[path] = [{"merged_at": "2026-12-08T00:00:00Z", "base": {"ref": "master"}}]
+        self.assertEqual(times.commit(sha), "2026-12-06T00:00:00Z")      # merged while it read: the next reading
+        self.assertEqual(self.api.asked.count(path), 1)
         self.assertEqual(self.times().commit(sha), "2026-12-08T00:00:00Z")
-        del self.api.answers[path]
-        self.assertEqual(self.times().commit(sha), "2026-12-08T00:00:00Z")
-        self.assertEqual(self.api.asked.count(path), 3)
 
 
 LIST = f"repos/{FULL}/pulls?state=closed&base=master&sort=updated&direction=desc&per_page=100&page="
 
 
 class PullsTests(CloneCase):
-    def setUp(self):
-        super().setUp()
-        self.api = FakeApi()
-
     def test_merged_pull_requests_are_listed_by_update_down_to_a_page_that_ends_before_the_start(self):
         fresh = [dict(pull(n, "a" * 40), updated_at="2026-12-09T00:00:00Z") for n in range(100)]
         self.api.answers[LIST + "1"] = fresh
@@ -193,7 +181,7 @@ class PullsTests(CloneCase):
                                         dict(pull(102, "d" * 40, merged_at=None), updated_at="2026-12-06T00:00:00Z"),
                                         *[dict(pull(103 + n, "e" * 40, merged_at="2026-11-01T00:00:00Z"), updated_at="2026-11-02T00:00:00Z")
                                           for n in range(97)]]
-        merged = Pulls(self.api, self.c.repo()).merged
+        merged = Pulls(self.answers(), self.c.repo()).merged
         self.assertEqual([p["number"] for p in merged], [*range(100), 100])
         self.assertNotIn(LIST + "3", self.api.asked)
 
@@ -201,19 +189,46 @@ class PullsTests(CloneCase):
         for page in range(1, 21):
             self.api.answers[LIST + str(page)] = [dict(pull(n, "a" * 40), updated_at="2026-12-09T00:00:00Z") for n in range(100)]
         with self.assertRaises(ValueError):
-            Pulls(self.api, self.c.repo())
+            Pulls(self.answers(), self.c.repo())
 
-    def test_the_commits_and_the_files_of_a_merged_pull_request_are_read_once_per_process(self):
+    def test_one_reading_asks_a_pull_requests_commits_and_files_once(self):
         self.api.answers[LIST + "1"] = []
         self.api.answers[f"repos/{FULL}/pulls/7/commits?per_page=100&page=1"] = [{"sha": "a" * 40}]
         self.api.answers[f"repos/{FULL}/pulls/7/files?per_page=100&page=1"] = [
             {"filename": "src/a.rs"}, {"filename": "src/new.rs", "previous_filename": "src/old.rs"}]
+        pulls = Pulls(self.answers(), self.c.repo())
         for _ in range(2):
-            pulls = Pulls(self.api, self.c.repo())
             self.assertEqual(pulls.commits(7), [{"sha": "a" * 40}])
             self.assertEqual(pulls.files(7), ["src/a.rs", "src/new.rs", "src/old.rs"])
         self.assertEqual([p for p in self.api.asked if "/pulls/7/" in p],
                          [f"repos/{FULL}/pulls/7/commits?per_page=100&page=1", f"repos/{FULL}/pulls/7/files?per_page=100&page=1"])
+
+
+class KeptTests(unittest.TestCase):
+    REPO = Repo("vadgr", FULL, "refs/heads/master", "refs/tags/", "master")
+
+    def kept(self, path, body, status=200):
+        return S.kept(self.REPO, path, Answer(status, body, {}))
+
+    def test_a_merged_pull_requests_pages_of_commits_and_files_never_change(self):
+        for page in (f"repos/{FULL}/pulls/7/commits?per_page=100&page=1", f"repos/{FULL}/pulls/7/files?per_page=100&page=2"):
+            self.assertTrue(self.kept(page, [{"sha": "a"}]), page)
+            self.assertFalse(self.kept(page, None, status=502), page)
+            self.assertFalse(self.kept(page, None, status=None), page)
+
+    def test_a_commits_pull_requests_never_change_once_one_is_merged_into_the_default_branch(self):
+        path = f"repos/{FULL}/commits/{'a' * 40}/pulls"
+        self.assertTrue(self.kept(path, [{"merged_at": None, "base": {"ref": "master"}},
+                                         {"merged_at": "2026-12-08T00:00:00Z", "base": {"ref": "master"}}]))
+        self.assertFalse(self.kept(path, []))
+        self.assertFalse(self.kept(path, [{"merged_at": "2026-12-08T00:00:00Z", "base": {"ref": "other"}}]))
+        self.assertFalse(self.kept(path, [{"merged_at": None, "base": {"ref": "master"}}]))
+        self.assertFalse(self.kept(path, {"merged_at": "x"}))
+
+    def test_no_other_answer_is_kept(self):
+        for path in (f"repos/{FULL}/releases/tags/v1.0.0", f"repos/{FULL}/pulls?state=closed&per_page=100&page=1",
+                     f"repos/other/vadgr/pulls/7/commits?per_page=100&page=1", f"repos/{FULL}"):
+            self.assertFalse(self.kept(path, [{"sha": "a"}]), path)
 
 
 class RunsTests(unittest.TestCase):
@@ -487,10 +502,9 @@ class FailedTests(CloneCase):
         self.c.commit({"src/a.rs": "0"})
         self.merge = self.c.commit({"src/a.rs": "1"})
         self.c.tag("v0.7.0")
-        self.api = FakeApi()
 
     def found(self, runs):
-        return S.failed(self.c.repo(), self.line(), runs, self.api)
+        return S.failed(self.c.repo(), self.line(), runs, self.answers())
 
     def test_a_failed_timed_out_or_not_started_first_run_counts(self):
         for conclusion in ("failure", "timed_out", "startup_failure"):
@@ -531,60 +545,6 @@ class FailedTests(CloneCase):
 
     def test_a_failed_gate_before_the_start_is_none(self):
         self.assertEqual(self.found([run(1, self.merge, "failure", "2026-12-04T23:59:59Z")]), [])
-
-
-class RegressionTests(unittest.TestCase):
-    RELEASES = {(FULL, "0.7.0"): "2026-12-08T00:00:00Z", (FULL, "0.8.0"): "2026-12-12T00:00:00Z"}
-
-    def records(self, second="fail", definition="d1", platform="linux", released=True, extra=()):
-        item = lambda name, minor, state: {"item": name, "epoch": 1, "state": state, "head": name * 40, "from": "", "why": "",
-                                           "phase": 4, "iteration": 1, "repo": FULL, "minor": minor}
-        cell = lambda name, result, plat, d, q: {"item": name, "platform": plat, "head": name * 40, "qualified": q,
-                                                 "cells": {"A1": {"result": result}}, "definitions": {"A1": d}}
-        rows = [("item", item("a", "0.7.0", "released")), ("cell", cell("a", "pass", "linux", "d1", "qa")),
-                ("item", item("b", "0.8.0", "released" if released else "merged")),
-                ("cell", cell("b", second, platform, definition, "qb")), *extra]
-        return [Record(f"h1-{n}", "h1", kind, "2026-12-05T00:00:00Z", body) for n, (kind, body) in enumerate(rows)]
-
-    def test_pass_then_fail_on_two_released_versions_counts(self):
-        (one,) = S.regressions(self.records(), self.RELEASES)
-        self.assertEqual((one.minor, one.at, one.source, one.commits), ("0.8.0", "2026-12-12T00:00:00Z", "regression:b:linux:A1", frozenset({"b" * 40})))
-
-    def test_a_changed_definition_another_platform_or_an_unreleased_item_does_not(self):
-        for case in (dict(definition="d2"), dict(platform="windows"), dict(released=False)):
-            self.assertEqual(S.regressions(self.records(**case), self.RELEASES), [], case)
-
-    def test_an_older_tree_or_a_fail_then_pass_on_one_tree_does_not(self):
-        newer = ("cell", {"item": "b", "platform": "linux", "head": "c" * 40, "qualified": "qc", "cells": {"A1": {"result": "pass"}},
-                          "definitions": {"A1": "d1"}})
-        self.assertEqual(S.regressions(self.records(extra=[newer]), self.RELEASES), [])
-        again = ("cell", {"item": "b", "platform": "linux", "head": "b" * 40, "qualified": "qb", "cells": {"A1": {"result": "pass"}},
-                          "definitions": {"A1": "d1"}})
-        self.assertEqual(S.regressions(self.records(extra=[again]), self.RELEASES), [])
-        other_cell = ("cell", {"item": "b", "platform": "linux", "head": "c" * 40, "qualified": "qc", "cells": {"A2": {"result": "pass"}},
-                               "definitions": {"A2": "d1"}})
-        self.assertEqual(S.regressions(self.records(extra=[other_cell]), self.RELEASES), [])
-
-    def test_the_newest_result_is_by_the_time_it_was_written_and_not_by_the_order_of_hosts(self):
-        rows = self.records(second="pass")
-        # A second host wrote a failing result of an older tree earlier; its file comes later.
-        older = Record("h2-0", "h2", "cell", "2026-12-04T00:00:00Z", {
-            "item": "b", "platform": "linux", "head": "c" * 40, "qualified": "qold", "cells": {"A1": {"result": "fail"}},
-            "definitions": {"A1": "d1"}})
-        self.assertEqual(S.regressions([*rows, older], self.RELEASES), [])
-
-    def test_a_result_that_cannot_be_read_is_left_out(self):
-        broken = [("cell", {"item": "b", "platform": "linux", "head": "b" * 40, "qualified": "qb", "cells": {"A2": "pass"},
-                            "definitions": {}}),
-                  ("cell", {"item": "b", "platform": "linux", "head": "b" * 40, "qualified": "qz", "cells": {"A1": {"result": "pass"}},
-                            "definitions": None}),
-                  ("cell", {"item": "b", "platform": "linux", "head": "b" * 40, "qualified": "qz", "cells": "fail", "definitions": {}})]
-        (one,) = S.regressions(self.records(extra=broken), self.RELEASES)
-        self.assertEqual(one.source, "regression:b:linux:A1")
-
-    def test_a_regression_released_before_the_start_is_none(self):
-        early = {**self.RELEASES, (FULL, "0.8.0"): "2026-12-04T23:59:59Z"}
-        self.assertEqual(S.regressions(self.records(), early), [])
 
 
 if __name__ == "__main__":

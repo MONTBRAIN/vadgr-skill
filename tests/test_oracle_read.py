@@ -1,4 +1,5 @@
-"""One reading of the oracle, on real clones under the home and a fake GitHub."""
+"""One reading of the oracle: on real clones under the home and a fake GitHub through the host's
+answers, and computed over any answers."""
 
 import os
 import tempfile
@@ -6,12 +7,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests.oracle_record import LocalAnswers
 from tests.support import discard, git
 from tests.test_effects_kinds import FakeApi
-from tests.test_oracle_signals import forget
 
-from ledger.records import Record
-from oracle.read import read
+from oracle.read import Inputs, compute
+from oracle.signals import Repo, Signal
+from supervisor.oracle_reading import HostAnswers, read
 
 FULL = "MONTBRAIN/vadgr"
 DOCS = "MONTBRAIN/vadgr-docs"
@@ -48,7 +50,6 @@ class ReadCase(unittest.TestCase):
     clone is of a fork, with the upstream as a second remote."""
 
     def setUp(self):
-        forget()
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(discard, self.tmp)
         self.home = self.tmp / "home"
@@ -80,7 +81,8 @@ class ReadCase(unittest.TestCase):
         self.api.answers[f"repos/{FULL}/commits/{sha}/pulls"] = [{"merged_at": "2026-12-06T00:00:00Z", "base": {"ref": "master"}}]
 
     def read(self, records=None, first_seen=None):
-        return read(self.home, {"docs": DOCS, "products": [FULL]}, self.api, records, NOW, first_seen)
+        return read(self.home, {"docs": DOCS, "products": [FULL]}, HostAnswers(self.home, self.api), records, NOW,
+                    first_seen)
 
     def private(self) -> set[str]:
         out = git(self.clone, "for-each-ref", "--format=%(refname)", PRIVATE).stdout.split()
@@ -100,24 +102,6 @@ class UntimedTests(ReadCase):
         self.assertEqual([(d.key, d.at) for d in seen.defects], [("patch:v0.9.0", "2026-12-06T00:00:00Z")])
 
 
-class TagTests(ReadCase):
-    def test_only_the_upstreams_tags_are_read_into_the_private_refs(self):
-        reading = self.read()
-        self.assertEqual(self.private(), {"v0.9.0"})
-        self.assertEqual([d.key for d in reading.defects], ["patch:v0.9.0"])
-        self.assertFalse(any("v9.9.9" in p or "v8.8.8" in p for p in self.api.asked))
-
-    def test_a_tag_deleted_upstream_is_pruned(self):
-        later = commit(self.up, {"src/a.rs": "2"})
-        git(self.up, "tag", "v0.9.1")
-        self.untimed("v0.9.1", later)
-        self.assertEqual({d.key for d in self.read().defects}, {"patch:v0.9.0", "patch:v0.9.1"})
-        git(self.up, "tag", "-d", "v0.9.1")
-        reading = self.read()
-        self.assertEqual(self.private(), {"v0.9.0"})
-        self.assertEqual([d.key for d in reading.defects], ["patch:v0.9.0"])
-
-
 RUNS = f"repos/{FULL}/actions/workflows/candidate.yml/runs?created=%3E%3D2026-12-05&per_page=100&page=1"
 
 
@@ -133,6 +117,24 @@ class CandidateTests(ReadCase):
         reading = self.read()
         self.assertIn(RUNS, self.api.asked)
         self.assertIn("failed-gate:7", [s for d in reading.defects for s in d.sources])
+
+
+class ComputeTests(ReadCase):
+    """The same rules over answers the test gives, with no home: the upstream's own clone and refs."""
+
+    def computed(self, extra=()):
+        repo = Repo("vadgr", FULL, "refs/heads/master", "refs/tags/", "master")
+        inputs = Inputs((repo,), PLAN, PATCHES, NOW, None)
+        return compute(LocalAnswers({"vadgr": self.up}, self.api), inputs, extra)
+
+    def test_the_rules_over_any_answers_give_what_the_host_reads(self):
+        computed = self.computed()
+        self.assertEqual(computed, self.read())
+        self.assertEqual(computed.untimed, (("vadgr", "v0.9.0"),))
+
+    def test_extra_signals_join_the_defects(self):
+        extra = Signal("regression", "vadgr", "0.9.0", "2026-12-15T00:00:00Z", frozenset({"c" * 40}), 1, "regression:x:linux:A1")
+        self.assertIn("regression:x:linux:A1", [k for d in self.computed((extra,)).defects for k in d.sources])
 
 
 class RegressionTests(ReadCase):
