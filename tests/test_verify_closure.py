@@ -1355,12 +1355,12 @@ class NpmCommandTests(Text):
     def test_the_word_right_after_npm_names_an_install(self):
         tools = Allow(tools=frozenset({"npm", "npm.cmd", "tool"}))
         for text in ("npm ci", "npm install", "npm i", "npm ins lodash", "npm instal lodash", "npm clean-install",
-                     "npm ci --omit dev", "npm ci -w p", "npm in", "npm inst --global lodash", "npm insta", "tool te npm",
+                     "npm ci --omit dev", "npm ci -w p", "npm in", "npm inst --global lodash", "npm insta",
                      "npm i version"):
             with self.subTest(text=text):
                 self.fits(text, allow=tools)
         for text in ("npm te", "npm pub", "npm --silent sta", "npm star", "npm version minor", "npm explore lib -- ls",
-                     "npm init demo", "npm --prefix ci version", "npm", "npm CI", "npm audit fix", "npm $CMD"):
+                     "npm init demo", "npm --prefix ci version", "npm", "npm CI", "npm audit fix", "npm $CMD", "tool te npm"):
             with self.subTest(text=text):
                 self.unfit(text, allow=tools)
 
@@ -1428,6 +1428,98 @@ class LazyTreeTests(unittest.TestCase):
         files = Watched(mk({WF: doc, "d/n.txt": "x", "far/away.bin": "x", "e/x.sh": "echo ok\n"}))
         closure(files, {WF: ROOT}, {WF: load(doc)}, PIN, TOOLS)
         self.assertNotIn("far/away.bin", read)
+
+
+class GlobBoundTests(Text):
+    """The tree below has three names at the top, `.github`, `d` and `t`, and 997 names in `d`, so a
+    glob word `d/...` read from the top tests 3 + 997 = 1,000 names."""
+
+    WIDE = {f"d/n{k}.txt": "x" for k in range(997)}
+
+    def count(self, body):
+        return flow(step("sh t/a.sh"), {"t/a.sh": body, **self.WIDE}, allow=TOOLS)[1].get("t/a.sh", "")
+
+    def test_a_count_of_exactly_the_bound_passes(self):
+        body = "".join(f"tool d/q{k}*\n" for k in range(1000))
+        self.assertEqual(self.count(body + "tool ok\n"), "")
+
+    def test_the_line_that_passes_the_bound_and_every_later_line(self):
+        body = "".join(f"tool d/q{k}*\n" for k in range(1001)) + "tool ok\n"
+        refused = self.count(body)
+        self.assertNotIn("line 1000:", refused)
+        self.assertIn("line 1001:", refused)
+        self.assertIn("line 1002:", refused)
+
+    def test_a_repeated_word_counts_once(self):
+        body = "tool d/*.txt\n" * 1500 + "".join(f"tool d/q{k}*\n" for k in range(999))
+        self.assertEqual(self.count(body), "")
+
+    def test_a_word_from_another_folder_counts_again(self):
+        body = "".join(f"tool d/q{k}*\n" for k in range(1000)) + "tool ../d/q1*\n"
+        refused = flow(step("sh t/a.sh"), {"t/a.sh": body, **self.WIDE}, allow=TOOLS)[1]
+        self.assertEqual(refused, {})
+        nested = {"t/a.sh": body.replace("tool ../d/q1*\n", "") + "sh t/b.sh\n", "t/b.sh": "tool d/q1*\n", **self.WIDE}
+        self.assertEqual(flow(step("sh t/a.sh"), nested, allow=TOOLS)[1], {})
+
+    def test_a_double_star_word_next_to_the_bound(self):
+        # `**/zz` walks every folder: the top 3, `.github` 1, `.github/workflows` 1, `d` 997 and `t` 1,
+        # 1,003 names, then tests `zz` against the names of each of them again: 2,006 in all.
+        star = "tool **/zz\n"
+        under = "".join(f"tool d/q{k}*\n" for k in range(997)) + star
+        self.assertEqual(self.count(under), "")
+        over = "".join(f"tool d/q{k}*\n" for k in range(998)) + star
+        self.assertIn("line 999:", self.count(over))
+
+    def test_many_distinct_globs_over_a_wide_folder_end_soon(self):
+        import time
+        wide = {f"w/n{k}.txt": "x" for k in range(5000)}
+        body = "".join(f"tool w/r{k}*\n" for k in range(3200))
+        began = time.monotonic()
+        refused = flow(step("sh t/a.sh"), {"t/a.sh": body, **wide}, allow=TOOLS)[1].get("t/a.sh", "")
+        self.assertLess(time.monotonic() - began, 5)
+        self.assertIn("line 3200:", refused)
+
+
+class GlobShapeTests(Text):
+    def test_a_double_star_is_any_number_of_folders(self):
+        sudo = Allow(tools=frozenset({"sudo", "tool"}))
+        self.unfit("sudo **/x.sh", more={"a/b/x.sh": "echo ok\n"}, allow=sudo)
+        self.unfit("tool d/**/x.sh", more={"d/x.sh": "echo ok\n"}, allow=sudo)
+        self.unfit("tool d/**/k/x.sh", more={"d/a/b/k/x.sh": "echo ok\n"}, allow=sudo)
+        self.fits("tool d/**/k/x.sh", more={"d/a/b/x.sh": "echo ok\n", "e/k/x.sh": "echo ok\n"}, allow=sudo)
+
+    def test_a_star_or_a_question_mark_matches_a_hidden_name(self):
+        self.unfit("tool t/*", more={"t/.hook.sh": "echo ok\n"})
+        self.unfit("tool t/?x.sh", more={"t/.x.sh": "echo ok\n"})
+
+    def test_a_link_or_a_submodule_named_as_data(self):
+        sudo = Allow(tools=frozenset({"sudo", "tool"}))
+        for mode in ("120000", "160000"):
+            with self.subTest(mode=mode):
+                self.unfit("sudo t/l", more={"t/l": File(mode, b"x")}, allow=sudo)
+                self.unfit("tool t/*", more={"t/l": File(mode, b"x")}, allow=sudo)
+
+    def test_one_glob_word_from_two_working_folders(self):
+        more = {"a/x.sh": "echo ok\n", "b/n.txt": "x"}
+        for first, second in (("a", "b"), ("b", "a")):
+            with self.subTest(first=first):
+                body = (step("tool *.sh", working_directory=first) + step("tool *.sh", working_directory=second))
+                refused = flow(body, more, allow=TOOLS)[1].get(WF, "")
+                at = 2 if first == "a" else 3
+                self.assertIn(f"step {at}: line 1:", refused)
+                self.assertNotIn(f"step {5 - at}: line 1:", refused)
+
+
+class NpmEverywhereTests(Text):
+    def test_npm_wherever_it_stands(self):
+        tools = Allow(tools=frozenset({"timeout", "brew", "tool"}))
+        for text in ("timeout 600 npm tes", "brew install npm", "tool x/npm.cmd view", "tool npm", "tool npm -v",
+                     "timeout 60 NPM.EXE run-s"):
+            with self.subTest(text=text):
+                self.unfit(text, allow=tools)
+        for text in ("timeout 600 npm ci", "tool npm install lodash", "tool npm i && tool ok"):
+            with self.subTest(text=text):
+                self.fits(text, allow=tools)
 
 
 if __name__ == "__main__":
