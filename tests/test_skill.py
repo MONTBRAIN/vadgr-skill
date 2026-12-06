@@ -110,7 +110,7 @@ class LinkTests(unittest.TestCase):
         import tempfile
         self.home = Path(tempfile.mkdtemp(prefix="vadgr-link-"))
         self.addCleanup(support.discard, self.home)
-        self.skill = self.home / "skill" / "vadgr-skill"
+        self.skill = self.home / "skill"
         self.skill.mkdir(parents=True)
         (self.skill / "SKILL.md").write_text("one")
         self.link = self.home / "agent" / ".claude" / "skills" / "vadgr"

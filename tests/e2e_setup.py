@@ -27,7 +27,7 @@ from ledger.control import validate_hosts  # noqa: E402
 from tests.control_support import host, host_map  # noqa: E402
 
 DISTRO = "Ubuntu-24.04"
-DOCS, STORE = "MONTBRAIN/vadgr-docs", "MONTBRAIN/vadgr-fleet-store"
+DOCS, STORE, SKILL_REPO = "MONTBRAIN/vadgr-docs", "MONTBRAIN/vadgr-fleet-store", "MONTBRAIN/vadgr-skill"
 PRODUCTS = ["MONTBRAIN/vadgr", "MONTBRAIN/vadgr-computer-use", "MONTBRAIN/vadgr-mobile"]
 
 
@@ -179,7 +179,7 @@ class Run:
             assert validate_hosts(obj) == [], validate_hosts(obj)
             return {"hosts.json": obj,
                     "authority/ceiling.json": {"schema": 1, "ceiling": "L2", "frozen": False},
-                    "authority/settings.json": {"schema": 1, "owner": login, "docs": DOCS, "store": STORE,
+                    "authority/settings.json": {"schema": 1, "owner": login, "docs": DOCS, "store": STORE, "skill": SKILL_REPO,
                                                 "products": PRODUCTS, "recorded": {k: "2026-11-30" for k in RECORDED}}}
 
         self.control(records("VADGR-NOT-THIS-ONE"))

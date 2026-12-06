@@ -57,7 +57,7 @@ if args[:2] == ["agents", "--json"]:
     print(json.dumps([r for r in rows if r["live"] or "--all" in args]))
 elif args[:1] == ["--bg"]:
     sid = f"{len(rows) + 0xa0b0c0d0:08x}"
-    bad = os.path.exists(os.path.join(home, "skill", "vadgr-skill", "BAD"))
+    bad = os.path.exists(os.path.join(home, "skill", "BAD"))
     rows.append({"id": sid, "cwd": os.getcwd(), "kind": "background", "sessionId": "u" + sid, "state": "working",
                  "live": not bad, "prompt": args[-1]})
     json.dump(rows, open(book, "w"))
@@ -163,7 +163,7 @@ def main(evidence: Path) -> int:
 
     seen: list = []
     try:
-        for folder in (home, bin_, people, source / "vadgr-skill"):
+        for folder in (home, bin_, people, source):
             folder.mkdir(parents=True)
         (bin_ / "stand_in.py").write_text(STAND_IN, encoding="utf-8", newline="\n")
         (bin_ / "home.txt").write_text(str(home), encoding="utf-8")
@@ -180,8 +180,8 @@ def main(evidence: Path) -> int:
                       ("config", "commit.gpgsign", "false"), ("config", "core.autocrlf", "false"),
                       ("remote", "add", "origin", url.as_uri())):
                 git(repo, *a)
-        zipfile.ZipFile(io.BytesIO(packed)).extractall(source / "vadgr-skill")
-        skill = source / "vadgr-skill"
+        zipfile.ZipFile(io.BytesIO(packed)).extractall(source)
+        skill = source
         mark = skill / "supervisor" / "alive.py"
         text = (skill / "supervisor" / "process.py").read_text(encoding="utf-8")
         one = commit("one", lambda: None)

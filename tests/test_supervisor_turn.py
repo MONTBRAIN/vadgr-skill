@@ -104,7 +104,7 @@ class ScriptTests(TurnCase):
             self.assertEqual(self.run_it(text).returncode, 0, text)
 
     def test_the_settings_call_it_at_the_end_of_a_turn(self):
-        got = hook.settings("C:/Python/python.exe", Path("/v/skill/vadgr-skill"), Path("/v home"))
+        got = hook.settings("C:/Python/python.exe", Path("/v/skill"), Path("/v home"))
         (entry,) = got["hooks"]["Stop"]
         command = entry["hooks"][0]["command"]
         for part in ("supervisor/turn.py", '--home "/v home"'):
