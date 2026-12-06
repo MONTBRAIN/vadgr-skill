@@ -212,13 +212,19 @@ class RunTests(HostCase):
             deadline = started + 60
             phases: list[tuple[float, str | None, str]] = []
             try:
-                while not until() and time.monotonic() < deadline and thread.is_alive():
+                # The condition is read once a round, and the reading that held is the one kept.
+                seen = False
+                while time.monotonic() < deadline and thread.is_alive():
+                    seen = until()
+                    if seen:
+                        break
                     alive = State(self.home).read("alive") or {}
                     phase = (alive.get("phase"), str(alive.get("reason") or "")[:200])
                     if not phases or phases[-1][1:] != phase:
                         phases.append((round(time.monotonic() - started, 1), *phase))
                     time.sleep(0.1)
-                seen = until()
+                if not seen:
+                    seen = until()                  # what the process left when it ended
                 waited, ended, code_then = time.monotonic() - started, not thread.is_alive(), list(code)
             finally:
                 stop.set()
@@ -408,12 +414,16 @@ class RunTests(HostCase):
             if self.phase() != "running":
                 return False
             if not first:
+                alive = State(self.home).read("alive")
+                if alive is None:
+                    return False                # being written now; the next round reads it
                 try:
                     self.remote.rename(self.tmp / "away.git")
                 except PermissionError:
                     return False                # git reads it now
-                first.append(State(self.home).read("alive")["mono"])
-            return State(self.home).read("alive")["mono"] > first[0] + 3
+                first.append(alive["mono"])
+            alive = State(self.home).read("alive")
+            return alive is not None and alive["mono"] > first[0] + 3
 
         defaults = {**DEFAULT_CONSTANTS, "supervisor_cycle_s": 1}
         with mock.patch("commands.view.LedgerView.constants", lambda view: defaults):
@@ -496,11 +506,20 @@ class RunTests(HostCase):
             self.assertEqual(self.run_it(renewed), 0)
         self.assertGreater(json.loads(git(self.remote, "show", "ledger:lease.json").stdout)["sequence"], 0)
 
+    def test_a_condition_that_held_once_ends_the_wait(self):
+        # A condition can read a file another thread is writing, and read it differently a moment
+        # later; the wait ends on the reading that held, not on a second reading.
+        readings = iter([True])
+        self.assertEqual(self.run_it(lambda: next(readings, False)), 0)
+
     def test_a_marker_of_the_launcher_is_recorded_and_removed(self):
         from revival import launcher
         launcher.mark(self.home, "restored", "from a to b")
-        self.assertEqual(self.run_it(lambda: launcher.read_marker(self.home) is None and self.phase() == "running",
+        marker = launcher.RevivalState(self.home).path(launcher.MARKER)
+        # Absence by the path, since a read that meets the chore's rewrite of the marker gives nothing.
+        self.assertEqual(self.run_it(lambda: not marker.exists() and self.phase() == "running",
                                      detail=lambda: f"the marker {launcher.read_marker(self.home)}"), 0)
+        self.assertFalse(marker.exists())          # the process has stopped, and nothing writes it now
         self.assertEqual([r.body["text"] for r in self.mine.records(HOST) if r.kind == "launcher"], ["from a to b"])
 
     def test_a_pending_record_is_pushed_by_the_cycle(self):
