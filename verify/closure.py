@@ -64,7 +64,9 @@ _PROCESS = _SHELL_CALLS | _ARGS_CALLS | _EXEC | _SPAWN | {"asyncio.create_subpro
 
 _SPLIT = re.compile(r"[\s;|&<>(){}=,\"'`]+")
 _BOUNDARY = re.compile(r";|\||&|\(|\)|`")
-_HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n(.*?)\n[ \t]*\2[ \t]*(?=\n|$)", re.S)
+_HEREDOC_AT = re.compile(r"(?<!<)<<(?!<)(-?)")     # `<<<` is a here-string, with no body
+_WORD_ENDS = " \t;|&)<>\n"
+_BODY = "\x01"           # in the reading with bodies in place, the word before a body the cut-out reading matched
 _INLINE_C = re.compile(r"(?<!\S)((?i:-c|/c|-co(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?|-cwa|-commandwithargs))[ \t]+"
                        r"(\"(?:[^\"\\]|\\.)*\"|'[^']*')", re.S)
 _MARK = re.compile(r"\x00(\d+)\x00")
@@ -124,6 +126,74 @@ def _plain(line: str) -> str:
     """A line with every quote, `\\`, backtick and `^` removed from its words, and a `$` before a
     quote with them."""
     return re.sub(r"[\"'`\\^]", "", re.sub(r"\$(?=[\"'])", "", line))
+
+
+def _heredoc_word(text: str, i: int) -> tuple[str, int] | None:
+    """The word after a `<<` that ends at `i`, as the shell reads it, and where it ends; None when
+    it does not fit: a quote that does not close on its line, or `\\`, `$` or a backtick in it."""
+    while i < len(text) and text[i] in " \t":
+        i += 1
+    raw, word = [], []
+    while i < len(text) and text[i] not in _WORD_ENDS:
+        if text[i] in "'\"":
+            close = text.find(text[i], i + 1)
+            line_end = text.find("\n", i + 1)
+            if close < 0 or 0 <= line_end < close:
+                return None
+            raw.append(text[i:close + 1])
+            word.append(text[i + 1:close])
+            i = close + 1
+        else:
+            raw.append(text[i])
+            word.append(text[i])
+            i += 1
+    written = "".join(raw)
+    if not written or any(c in written for c in "\\$`"):
+        return None
+    return "".join(word), i
+
+
+def _heredocs(text: str) -> list:
+    """Each `<<` body as the shell matches it: (start, word end, body start, after the end line, body).
+    The body starts on the line after the `<<`, after the bodies of any earlier `<<` on that line,
+    and ends at the first line that is the word alone, tabs before it allowed after `<<-`; with no
+    such line it runs to the end of the text."""
+    found: list = []
+    taken: list = []                          # the lines each body holds
+    after_line: dict = {}                     # a line's end -> where its next body starts
+    for m in _HEREDOC_AT.finditer(text):
+        if any(a <= m.start() < b for a, b in taken):
+            continue
+        got = _heredoc_word(text, m.end())
+        if got is None:
+            continue
+        word, word_end = got
+        line_end = text.find("\n", word_end)
+        if line_end < 0:
+            continue
+        body_start = after_line.get(line_end, line_end + 1)
+        k, end_start, after = body_start, len(text), len(text)
+        while k < len(text):
+            nl = text.find("\n", k)
+            line = text[k:nl if nl >= 0 else len(text)]
+            if (line.lstrip("\t") if m.group(1) else line) == word:
+                end_start, after = k, (nl + 1 if nl >= 0 else len(text))
+                break
+            if nl < 0:
+                break
+            k = nl + 1
+        body = text[body_start:max(body_start, end_start - 1)] if end_start < len(text) else text[body_start:]
+        found.append((m.start(), word_end, body_start, after, body))
+        taken.append((body_start, after))
+        after_line[line_end] = after
+    return found
+
+
+def _edit(text: str, edits: list) -> str:
+    """The text with each (start, end, new) span replaced; the spans do not overlap."""
+    for start, end, new in sorted(edits, key=lambda e: (e[0], e[1]), reverse=True):
+        text = text[:start] + new + text[end:]
+    return text
 
 
 def _after_starts(words: list) -> list:
@@ -228,6 +298,7 @@ class _Walk:
         self._queue: list = []
         self._marks: list = []
         self._inlined: set = set()         # (mark, dialect) of each body already read
+        self._kept: frozenset | set = frozenset()
         self.lower: dict[str, list] = {}
         self.dirs: set = {""}
         self.children: dict[str, set] = {}
@@ -487,20 +558,29 @@ class _Walk:
             self._marks.append((kind, inner, _flag_dialect(flag) if flag else None))
             return f" \x00{len(self._marks) - 1}\x00 "
 
-        cut = _HEREDOC.sub(lambda m: mark("body", m.group(3), None), text)
+        bodies = _heredocs(text)
+        edits = [e for b in bodies for e in ((b[0], b[1], mark("body", b[4], None)), (b[2], b[3], ""))]
+        cut = _edit(text, edits)
         cut = _INLINE_C.sub(lambda m: m.group(1) + mark(
             "expanded" if m.group(2).startswith('"') and re.search(r"[$`]", m.group(2)) else "quoted",
             _unquote(m.group(2)), m.group(1)), cut)
+        # In place, a body the cut-out reading matched starts after a word of its own, so a Python
+        # interpreter before it knows its text follows.
+        starts = [b[0] for b in bodies] + [m.start(2) for m in _INLINE_C.finditer(text)]
+        in_place_text = _edit(text, [(s, s, f" {_BODY} ") for s in starts])
         named = False
         try:
             # The bodies cut out and read as their own language, and the whole text with each body
             # in its place, since the rule cannot tell where the shell ends a body.
-            for whole, in_place in [(cut, False)] + ([(text, True)] if cut != text else []):
+            for whole, in_place in [(cut, False)] + ([(in_place_text, True)] if cut != text else []):
                 for line in _segments(whole):
-                    named |= self.line(label, line, folder, process, in_place, strict=True)
+                    named |= self.line(label, line, folder, process, in_place)
                     plain = _plain(line)
                     if plain != line:
-                        named |= self.line(label, plain, folder, process, in_place, strict=False)
+                        # A word whose escapes hid a path keeps the file its written form names.
+                        kept = {_plain(w) for w in _SPLIT.split(line) if w and _plain(w) != w
+                                and (self.lookup(w, folder) or ("",))[0] == "file"}
+                        named |= self.line(label, plain, folder, process, in_place, kept)
         except OverflowError:
             self.refuse(label, "too many continued lines to read every way, unresolved")
         named = named or self._py
@@ -508,10 +588,17 @@ class _Walk:
         self._dialect = outer_dialect
         return named
 
-    def line(self, label: str, line: str, folder: str, process: bool, in_place: bool, strict: bool) -> bool:
-        """One logical line: its commands, and a runner anywhere in each. `strict`: a script word that
-        names no file is refused; the reading without escapes lists, and leaves that refusal to the
-        reading of the words as written, whose paths it does not change."""
+    def line(self, label: str, line: str, folder: str, process: bool, in_place: bool,
+             kept: frozenset | set = frozenset()) -> bool:
+        """One logical line: its commands, and a runner anywhere in each. `kept`: words of the reading
+        without escapes that name no file only because their escapes are gone, which are not refused."""
+        outer_kept, self._kept = self._kept, kept
+        try:
+            return self._line(label, line, folder, process, in_place)
+        finally:
+            self._kept = outer_kept
+
+    def _line(self, label: str, line: str, folder: str, process: bool, in_place: bool) -> bool:
         named = False
         for part in _BOUNDARY.split(line.replace("$(", "(")):
             words = [w for w in _SPLIT.split(part) if w]
@@ -527,14 +614,14 @@ class _Walk:
             for found, at in commands:
                 if at < len(found) and found[at].startswith("@"):
                     found = found[:at] + [found[at][1:]] + found[at + 1:]
-                named |= self.command(label, found, folder, process, start=at, in_place=in_place, strict=strict)
+                named |= self.command(label, found, folder, process, start=at, in_place=in_place)
         return named
 
     def lookup(self, word: str, folder: str):
         w = word.replace("\\", "/")
         while w.startswith("./"):
             w = w[2:]
-        if not w or w.startswith("/") or re.match(r"[A-Za-z]:", w) or "\x00" in w:
+        if not w or w.startswith("/") or re.match(r"[A-Za-z]:", w) or "\x00" in w or _BODY in w:
             return None
         path = posixpath.normpath(posixpath.join(folder, w)) if folder else posixpath.normpath(w)
         if path == ".." or path.startswith("../"):
@@ -554,7 +641,7 @@ class _Walk:
                 self.refuse(label, f"{found[1]}: runs a repository file")
             else:
                 self.reach(found[1], label, folder)
-        elif strict:
+        elif strict and word not in self._kept:
             self.refuse(label, f"{word}: unresolved")
 
     def inline(self, label: str, n: int, folder: str, python: bool, process: bool, shell: str | None = None) -> None:
@@ -623,7 +710,7 @@ class _Walk:
                 self.refuse(label, f"-m {name}: a package with no __main__.py")
 
     def command(self, label: str, words: list, folder: str, process: bool, start: int = 0,
-                in_place: bool = False, strict: bool = True) -> bool:
+                in_place: bool = False) -> bool:
         """`start`: the words of the command's `NAME=value` prefix, which are read but are not its
         first word. `in_place`: the text is read with its bodies in place, so a body is words."""
         named = False
@@ -637,7 +724,7 @@ class _Walk:
         k = 0
         while k < len(words):
             w = words[k]
-            if w is None:
+            if w is None or w == _BODY:
                 k += 1
                 continue
             bare = w.lstrip("$")
@@ -654,15 +741,15 @@ class _Walk:
             name = self.interpreter_at(words, k, first, folder)
             if name is not None:
                 named |= name in _PYTHONS
-                k = self.arguments(label, words, k, name, folder, process, in_place, strict)
+                k = self.arguments(label, words, k, name, folder, process, in_place)
                 continue
             nxt = words[k + 1] if k + 1 < len(words) else None
             if nxt is not None and w in ("source", ".") and (first or self.lookup(nxt, folder)):
-                self.script(label, nxt, folder, process, strict)
+                self.script(label, nxt, folder, process, True)
                 k += 2
                 continue
             if w.lower() in ("-file", "import-module") and k + 1 < len(words) and words[k + 1] is not None:
-                self.script(label, words[k + 1], folder, process, strict)
+                self.script(label, words[k + 1], folder, process, True)
                 k += 2
                 continue
             found = self.lookup(w, folder)
@@ -672,7 +759,7 @@ class _Walk:
             elif found:
                 if w.lower().endswith(_SCRIPT_EXT) or self.is_script(w, found[1], first):
                     self.refuse(label, f"{w}: differs in case from {found[1]}")
-            elif strict and w.lower().endswith(_SCRIPT_EXT):
+            elif w.lower().endswith(_SCRIPT_EXT) and w not in self._kept:
                 self.refuse(label, f"{w}: unresolved")
             if first or w.startswith(("./", ".\\")):
                 # cmd and PowerShell look a command up with these extensions first.
@@ -684,7 +771,7 @@ class _Walk:
         return named
 
     def arguments(self, label: str, words: list, k: int, name: str, folder: str, process: bool,
-                  in_place: bool = False, strict: bool = True) -> int:
+                  in_place: bool = False) -> int:
         """The words after an interpreter at `k`; returns the index after them."""
         m = k + 1
         while m < len(words):
@@ -705,8 +792,8 @@ class _Walk:
                 mark = _MARK.fullmatch(nxt) if nxt else None
                 if mark:
                     self.inline(label, int(mark.group(1)), folder, True, process)
-                elif in_place:
-                    return m + 1                   # the body stands in its place, read as words
+                elif in_place and nxt == _BODY:
+                    return m + 2                   # its body follows, in its place, read as words
                 else:
                     self.refuse(label, f"{words[k]} {w}: inline Python that is not a literal, unresolved")
                 return m + 2
@@ -721,7 +808,7 @@ class _Walk:
                     return m + 2
                 return m + 1                       # the rest of the command is read by the rule
             if low == "-file" and m + 1 < len(words) and words[m + 1] is not None:
-                self.script(label, words[m + 1], folder, process, strict)
+                self.script(label, words[m + 1], folder, process, True)
                 return m + 2
             if w.startswith("-"):
                 m += 1
@@ -730,10 +817,9 @@ class _Walk:
             if mark:
                 self.inline(label, int(mark.group(1)), folder, name in _PYTHONS, process, shell=_DIALECTS.get(name))
             else:
-                self.script(label, w, folder, process, strict)
+                self.script(label, w, folder, process, True)
             return m + 1
-        if not in_place:            # in place, the end word of a body, as `PY`, would read as one
-            self.refuse(label, f"{words[k]}: reads standard input, unresolved")
+        self.refuse(label, f"{words[k]}: reads standard input, unresolved")
         return m
 
     # -- the Python rule --------------------------------------------------------------------------
