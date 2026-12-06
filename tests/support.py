@@ -18,6 +18,9 @@ if str(SKILL_ROOT) not in sys.path:
 
 
 _IDENTITY = Path(tempfile.gettempdir()) / "vadgr-test-identity.gitconfig"
+# Maintenance after a commit runs inside that commit, so no git outlives the call and holds a lock.
+_GLOBAL = ("[user]\n\tname = test\n\temail = test@vadgr.invalid\n"
+           "[maintenance]\n\tautoDetach = false\n[gc]\n\tautoDetach = false\n")
 
 
 def git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -25,8 +28,12 @@ def git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProces
     a global config file: a test that commits in a clone stands for another
     writer, and a repository's own identity still wins. A test that names its
     own global file keeps it."""
-    if not _IDENTITY.exists():
-        _IDENTITY.write_text("[user]\n\tname = test\n\temail = test@vadgr.invalid\n", encoding="utf-8")
+    try:
+        current = _IDENTITY.read_text(encoding="utf-8")
+    except OSError:
+        current = None
+    if current != _GLOBAL:
+        _IDENTITY.write_bytes(_GLOBAL.encode("utf-8"))
     env = {**os.environ}
     env.setdefault("GIT_CONFIG_GLOBAL", str(_IDENTITY))
     return subprocess.run(
