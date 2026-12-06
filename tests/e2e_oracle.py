@@ -1,7 +1,9 @@
 """Live e2e of the oracle and the brake: the real product repositories and the
 documents, read-only. Every signal the oracle finds is checked against git and the owner's own
-`gh`, the brake is recomputed here by hand from the defects, and the conductor's chore records a
-real reading once. Nothing is written on GitHub; the clones are in a folder the driver removes.
+`gh`, the brake is recomputed here by hand from the defects, the conductor's chore records a
+real reading once, and a record of the answers a reading used is replayed in a child Python that can
+start no process and open no connection. Nothing is written on GitHub; the clones and the record are
+in a folder the driver removes, and the evidence keeps only the record's hash and its row counts.
 
     python tests/e2e_oracle.py --evidence <dir>
 """
@@ -9,6 +11,7 @@ real reading once. Nothing is written on GitHub; the clones are in a folder the 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -25,13 +28,17 @@ sys.path.insert(0, str(SKILL))
 from commands.clones import remove_tree  # noqa: E402
 from commands.probes import run_tool  # noqa: E402
 from commands.protections import Api  # noqa: E402
-from gates.mode import iterations, plan_at_tip  # noqa: E402
+from gates.mode import plan_at_tip  # noqa: E402
+from ledger.lease import newest  # noqa: E402
 from ledger.records import Record  # noqa: E402
-from oracle import read as R  # noqa: E402
 from oracle import signals as S  # noqa: E402
-from oracle.brake import Oracle, brake, newest, shown  # noqa: E402
+from oracle.brake import brake, shown  # noqa: E402
 from oracle.defects import defects  # noqa: E402
 from oracle.paths import source  # noqa: E402
+from oracle.plans import iterations  # noqa: E402
+from oracle.read import Inputs, compute  # noqa: E402
+from supervisor.oracle_reading import HostAnswers, Oracle, fetched, read  # noqa: E402
+from tests.oracle_record import Recording  # noqa: E402
 from tests.pair_world import head  # noqa: E402
 
 DOCS = "MONTBRAIN/vadgr-docs"
@@ -73,35 +80,36 @@ def main(evidence: Path) -> int:
     def ancestor(clone: Path, older: str, newer: str) -> bool:
         return tool(clone, "git", "merge-base", "--is-ancestor", older, newer, ok=True).returncode == 0
 
-    def collect(api, order, log) -> tuple[list, dict]:
+    def collect(answers, order, log) -> tuple[list, dict]:
         """Every signal of the git and GitHub side, as read() finds them, with what each check needs."""
         found, context = [], {}
         for full in PRODUCTS:
-            repo = R.fetched(home, api, full)
-            line = S.Line(repo)
-            times, pulls = S.Times(api, repo, line), S.Pulls(api, repo)
+            repo = fetched(home, answers, full)
+            answers.repos[repo.name] = repo
+            line = S.Line(repo, answers)
+            times, pulls = S.Times(answers, repo, line), S.Pulls(answers, repo)
             minors = S.minors_of(repo, line, order, pulls)
             mine = S.reverts(repo, line, times, pulls) + S.patches(repo, line, times, S.logged_of(log, repo.name), S.planned_of(order, repo.name))
             mine += S.quiet(repo, line, times, minors, pulls)
-            if git(repo.clone, "ls-tree", "--name-only", repo.head, "--", ".github/workflows/candidate.yml"):
-                mine += S.failed(repo, line, S.runs(api, full, workflow="candidate.yml"), api)
+            if line.has(".github/workflows/candidate.yml"):
+                mine += S.failed(repo, line, S.runs(answers, full, workflow="candidate.yml"), answers)
             for s in mine:
-                context[s.source] = (full, repo, line, {m.version: m for m in minors})
+                context[s.source] = (full, repo, answers.clone(repo.name), line, {m.version: m for m in minors})
             found += mine
         return found, context
 
     def check(s, context, order, log) -> dict:
         """One signal against gh and git directly."""
-        full, repo, line, minors = context[s.source]
+        full, repo, clone, line, minors = context[s.source]
         if s.kind == "revert":
             c = s.source[len("revert:"):]
             rs = sorted(s.commits - {c})
-            brought = git(repo.clone, "log", "--format=%B", f"{c}^1..{c}") if len(line.parents[c]) > 1 else git(repo.clone, "log", "-1", "--format=%B", c)
+            brought = git(clone, "log", "--format=%B", f"{c}^1..{c}") if len(line.parents[c]) > 1 else git(clone, "log", "-1", "--format=%B", c)
             pr = json.loads(gh(f"repos/{full}/commits/{c}/pulls"))
             merged = sorted(p["merged_at"] for p in pr if p.get("merged_at") and p["base"]["ref"] == repo.base)
             named = all(r[:7] in brought or any(r[:7] in gh(f"repos/{full}/pulls/{p['number']}/commits") for p in pr) or
                         any(f"#{q['number']}" in (p.get("body") or "") for p in pr for q in json.loads(gh(f"repos/{full}/commits/{r}/pulls"))) for r in rs)
-            before = all(ancestor(repo.clone, r, f"{c}^1") for r in rs)
+            before = all(ancestor(clone, r, f"{c}^1") for r in rs)
             timed = (merged[0] if merged else None) in (s.at, None)
             return {"signal": s.source, "named": named, "reverted_before": before, "time": s.at, "gh_merged_at": merged[:1], "ok": named and before and timed}
         if s.kind == "patch":
@@ -117,11 +125,11 @@ def main(evidence: Path) -> int:
             (c,) = s.commits
             m = minors[s.minor]
             pull = json.loads(gh(f"repos/{full}/pulls/{m.number}"))
-            first_parent = git(repo.clone, "rev-list", "--first-parent", f"{m.merge}..{repo.head}").split()
+            first_parent = git(clone, "rev-list", "--first-parent", f"{m.merge}..{repo.head}").split()
             files = set(gh(f"repos/{full}/pulls/{m.number}/files", "--paginate", "--jq", ".[].filename").split("\n"))
-            changed = set(git(repo.clone, "diff", "--name-only", "--no-renames", f"{c}^1", c).split("\n"))
+            changed = set(git(clone, "diff", "--name-only", "--no-renames", f"{c}^1", c).split("\n"))
             after = c in first_parent
-            before = ancestor(repo.clone, c, f"{repo.tags}{m.tag}") if m.tag else True
+            before = ancestor(clone, c, f"{repo.tags}{m.tag}") if m.tag else True
             touched = sorted(f for f in files & changed if source(f))
             return {"signal": s.source, "pull": m.number, "merge": m.merge, "gh_merge_commit": pull.get("merge_commit_sha"),
                     "after_merge_on_line": after, "before_tag": before, "tag": m.tag, "source_touched": touched[:5],
@@ -144,16 +152,17 @@ def main(evidence: Path) -> int:
             tool(home / "repos", "gh", "repo", "clone", full, full.rpartition("/")[2], "--", "-q", "--no-checkout")
         settings = {"docs": DOCS, "products": PRODUCTS}
         api = Api(run_tool)
+        answers = HostAnswers(home, api)       # one for the driver, as the chore holds one for its process
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         docs = home / "repos" / "vadgr-docs"
 
         # -- OR1: from the start ------------------------------------------------------------
-        reading = R.read(home, settings, api, [], now)
+        reading = read(home, settings, answers, [], now)
         order = iterations(plan_at_tip(home, DOCS))
         log = git(docs, "show", "refs/vadgr-work/plans:general/PATCHES.md")
         checks: list[dict] = []
         if reading.defects or reading.untimed:
-            found, context = collect(api, order, log)
+            found, context = collect(answers, order, log)
             checks = [check(s, context, order, log) for s in found]
             checks.append({"signal": "the same defects", "ok": sorted(d.key for d in defects(
                 [s if s.at else S.Signal(s.kind, s.repo, s.minor, now, s.commits, s.weight, s.source) for s in found]))
@@ -178,7 +187,7 @@ def main(evidence: Path) -> int:
 
         # -- OR2: the history since HISTORY -----------------------------------------------
         S.START = HISTORY
-        found, context = collect(api, order, log)
+        found, context = collect(answers, order, log)
         checks = [check(s, context, order, log) for s in found]
         timed = [s if s.at else S.Signal(s.kind, s.repo, s.minor, now, s.commits, s.weight, s.source) for s in found]
         history = defects(timed)
@@ -197,6 +206,38 @@ def main(evidence: Path) -> int:
               "checks": checks, "defects": [d.__dict__ for d in history], "brake": computed.__dict__, "brake_by_hand": by_hand,
               "moments": moments},
              all(c["ok"] for c in checks) and by_hand == computed.__dict__ and all(m["brake"] == m["by_hand"] for m in moments))
+
+        # -- OR4: a record of the answers, replayed with nothing else -------------------------
+        recording = Recording(answers)
+        products = tuple(answers.repos[full.rpartition("/")[2]] for full in PRODUCTS)
+        inputs = Inputs(products, git(docs, "show", "refs/vadgr-work/plans:PLANS.md"), log, now, None)
+        direct = compute(recording, inputs)
+        text = recording.record(inputs)
+        doc = json.loads(text)
+        kept = work / "or4"
+        kept.mkdir()
+        (kept / "record.json").write_bytes(text)
+        (kept / "replay.py").write_text(_REPLAY, encoding="utf-8")
+        child_env = {"SYSTEMROOT": os.environ["SYSTEMROOT"]} if os.name == "nt" else {}
+        child = subprocess.run([sys.executable, "-I", "-B", str(kept / "replay.py"), str(SKILL), str(kept / "record.json"), S.START],
+                               cwd=kept, env=child_env, capture_output=True, text=True, encoding="utf-8", timeout=1800,
+                               stdin=subprocess.DEVNULL)
+        replayed = json.loads(child.stdout) if child.returncode == 0 else {"error": child.stderr[-2000:]}
+        mine = {"defects": [[d.key, d.weight, d.at] for d in direct.defects], "untimed": [list(u) for u in direct.untimed]}
+        clones = [str(answers.clone(n)) for n in [r.name for r in products] + ["vadgr-docs"]]
+        cell("E2E-OR4 a record of the answers, replayed with nothing else",
+             "from the start of OR2, a reading through a record of the host's answers, with no regression, finds at least one "
+             "defect; a child Python with an empty environment, a folder outside the clones, and an audit hook installed first "
+             "that refuses every process and connection, replays the record alone and gives the same defects, keys, weights, "
+             "times and untimed tags",
+             {"start": S.START, "record_sha256": hashlib.sha256(text).hexdigest(), "rows": {"git": len(doc["git"]), "get": len(doc["get"])},
+              "defects": len(direct.defects), "child_exit": child.returncode, "child_env": sorted(child_env),
+              "child_cwd_outside_clones": not any(str(kept).startswith(c) for c in clones),
+              "child": {k: v for k, v in replayed.items() if k != "reading"},
+              "equal": replayed.get("reading") == mine},
+             child.returncode == 0 and len(direct.defects) >= 1 and replayed.get("reading") == mine
+             and replayed.get("hook_refuses") == {"subprocess.Popen": True, "socket.connect": True}
+             and replayed.get("environment") == sorted(child_env))
         S.START = "2026-12-05T00:00:00Z"
 
         # -- OR3: the chore -----------------------------------------------------------------
@@ -221,7 +262,7 @@ def main(evidence: Path) -> int:
         clock = [0.0]
         with ThreadPoolExecutor(max_workers=1) as pool:
             chore = Oracle(record=record, records=lambda: list(records),
-                           reading=lambda first_seen: R.read(home, settings, api, list(records), now, first_seen),
+                           reading=lambda first_seen: read(home, settings, answers, list(records), now, first_seen),
                            constants=lambda: {"oracle_events_freeze": FREEZE, "evidence_soak_attended_s": SOAK}, holds=lambda: True,
                            raise_it=lambda condition, why: raised.append(condition), monotonic=lambda: clock[0], now=lambda: now,
                            run=run)
@@ -245,6 +286,53 @@ def main(evidence: Path) -> int:
     (out / "results.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
     print(f"{run_id} {'removed' if removed else 'NOT removed'}")
     return 0 if cells and all(c["result"] == "pass" for c in cells) and removed else 1
+
+
+# The child of OR4. Its audit hook comes before every import, so nothing it loads can start a process
+# or open a connection; it proves the hook refuses both, then replays the record it is given.
+_REPLAY = '''import sys
+
+REFUSED = {"subprocess.Popen", "os.system", "os.exec", "os.spawn", "os.posix_spawn", "os.startfile", "socket.connect"}
+
+
+def hook(event, args):
+    if event in REFUSED:
+        raise PermissionError(f"refused: {event}")
+
+
+sys.addaudithook(hook)
+sys.path.insert(0, sys.argv[1])
+import json
+import os
+import socket
+import subprocess
+
+refuses = {}
+try:
+    subprocess.Popen([sys.executable, "-c", "pass"])
+    refuses["subprocess.Popen"] = False
+except PermissionError:
+    refuses["subprocess.Popen"] = True
+try:
+    socket.create_connection(("127.0.0.1", 9), timeout=1)
+    refuses["socket.connect"] = False
+except PermissionError:
+    refuses["socket.connect"] = True
+except OSError:
+    refuses["socket.connect"] = False
+
+from oracle import signals as S
+from oracle.read import compute
+from tests.oracle_record import Replay
+
+S.START = sys.argv[3]
+with open(sys.argv[2], "rb") as fh:
+    answers, inputs = Replay(fh.read())
+reading = compute(answers, inputs)
+print(json.dumps({"hook_refuses": refuses, "environment": sorted(os.environ),
+                  "reading": {"defects": [[d.key, d.weight, d.at] for d in reading.defects],
+                              "untimed": [list(u) for u in reading.untimed]}}))
+'''
 
 
 def _brake_by_hand(found, now: str) -> dict:
