@@ -260,6 +260,8 @@ class ScriptTests(unittest.TestCase):
                 self.assertIn("t/b.sh", flow(step(text), more)[0].files)
         found, _ = flow(step("cmd /c t\\a.cmd"), {"t/a.cmd": "# call t\\b.bat\n", "t/b.bat": ""})
         self.assertIn("t/b.bat", found.files)
+        found, _ = flow(step("# call t/b.bat", shell="cmd"), {"t/b.bat": ""})
+        self.assertIn("t/b.bat", found.files)
 
     def test_a_sourced_file_anywhere(self):
         more = {"t/env": "#!/bin/sh\n", "t/cleanup": "#!/bin/sh\n"}
