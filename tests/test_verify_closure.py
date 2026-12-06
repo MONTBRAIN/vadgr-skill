@@ -216,6 +216,7 @@ class WorkflowTests(unittest.TestCase):
         _, refused = flow(doc, {"t/a.sh": "python t/x.py\n", "t/x.py": ""})
         self.assertIn("job b: step 1: runs Python", refused[WF])
         self.assertNotIn("job a: step 2: runs Python", refused[WF])
+        self.assertNotIn("line 1: job", refused[WF])          # a refusal after the text names no line of it
 
     def test_a_refusal_names_the_job_the_step_and_the_line(self):
         doc = ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  build:\n    runs-on: ubuntu-24.04\n"
