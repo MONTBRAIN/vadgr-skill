@@ -572,6 +572,17 @@ class SecondReviewTests(Text):
                 self.assertIn(said, refused)
 
 
+class BuiltCommandWordTests(Text):
+    def test_a_word_built_at_run_time_is_never_the_command_word(self):
+        # The constant names each word verbatim, so only the built word rule can refuse it.
+        for word, allow in (("to*l", Allow(tools=frozenset({"to*l"}))), ("50%", Allow(tools=frozenset({"50%"}))),
+                            ("${{ github.sha }}", Allow(tools=frozenset({"${{ github.sha }}"}),
+                                                      expressions=frozenset({"github.sha"}))),
+                            ("$TOOL", Allow(tools=frozenset({"$TOOL"})))):
+            with self.subTest(word=word):
+                self.unfit(f"{word} x", allow=allow, why="built at run time")
+
+
 class SizeTests(Text):
     def test_a_large_input_is_read_in_a_few_seconds(self):
         import time
