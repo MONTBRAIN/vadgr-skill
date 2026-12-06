@@ -34,7 +34,7 @@ sys.path.insert(0, str(SKILL))
 
 from commands.clones import remove_tree  # noqa: E402
 from tests.pair_world import head  # noqa: E402
-from verify.closure import PLACES, File, closure, covered, lines, roots  # noqa: E402
+from verify.closure import PLACES, Allow, File, closure, covered, lines, roots  # noqa: E402
 from verify.closure import _SHADOWS  # noqa: E402
 from verify.owners import Owners, matches  # noqa: E402
 from verify.workflow_yaml import Refused, load  # noqa: E402
@@ -125,7 +125,9 @@ def main(evidence: Path, cache: Path | None = None) -> int:
         pins = {a: gh(f"repos/{a}/commits/HEAD")["sha"] for a in ACTIONS}
         constants = {"expression_allow": EXPRESSIONS, "action_allow": pins, "set_two_environments": [],
                      "set_one_workflows": {f.split("/")[1]: [f"{FOLDER}secret-scan.yml"] for f in REPOS},
-                     "set_one_code": CODE, "python": PIN}
+                     "set_one_code": CODE, "python": PIN,
+                     # Empty, as the real repositories have them: the script rule then allows no tool.
+                     "script_tools": [], "script_modules": [], "script_expressions": [], "script_env": []}
         rules = Rules.of(constants)
         tips, trees, results = {}, {}, {}
         for full in REPOS:
@@ -154,7 +156,7 @@ def main(evidence: Path, cache: Path | None = None) -> int:
                     except (Refused, UnicodeDecodeError):
                         pass
             found_roots, root_refusals = roots(files, workflows, CODE.get(repo, []))
-            found = closure(files, found_roots, docs, PIN)
+            found = closure(files, found_roots, docs, PIN, Allow.of(constants))
             results[repo] = {"workflows": workflows, "docs": docs, "roots": found_roots, "root_refusals": root_refusals,
                              "found": found}
 
@@ -293,7 +295,7 @@ def main(evidence: Path, cache: Path | None = None) -> int:
                     except (Refused, UnicodeDecodeError):
                         pass
             rts, rrefused = roots(sub, wfs, CODE.get(repo, []))
-            lib = closure(sub, rts, docs, PIN)
+            lib = closure(sub, rts, docs, PIN, Allow.of(constants))
             paths = [*lib.files, *(w.path for w in wfs if w.set == 1)]
             own = Owners.read({p: f.data for p, f in sub.items() if p in PLACES})
             refusals = rrefused + covered(paths, own, None, LOGIN, "base") + covered(paths, own, None, LOGIN, "head")
