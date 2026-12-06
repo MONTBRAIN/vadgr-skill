@@ -420,7 +420,7 @@ class _Walk:
         """Read a shell file once, now; True when it runs Python, so the step that reached it does."""
         if path in self._shell_named:
             return self._shell_named[path]
-        self._shell_named[path] = False          # a file that reaches itself stops here
+        self._shell_named[path] = True           # a file that reaches itself stops here, counted as running Python
         text = self.text_of(path)
         if text is not None:
             self._shell_named[path] = self.text(path, text, folder, dialect=_file_dialect(path))
@@ -428,18 +428,18 @@ class _Walk:
 
     # -- the workflow rule ------------------------------------------------------------------------
 
-    def env(self, path: str, env) -> None:
+    def env(self, path: str, env, at: str = "") -> None:
         if isinstance(env, dict):
             for key in env:
                 if str(key) not in self.allow.env:
-                    self.refuse(path, f"env {key}: a name script_env does not name, dynamic")
+                    self.refuse(path, f"{at}env {key}: a name script_env does not name, dynamic")
 
-    def folder(self, path: str, value) -> str | None:
+    def folder(self, path: str, value, at: str = "") -> str | None:
         if value is None:
             return ""
         value = str(value)
         if "${{" in value:
-            self.refuse(path, f"working-directory {value}: a working folder that holds an expression")
+            self.refuse(path, f"{at}working-directory {value}: a working folder that holds an expression")
             return None
         value = value.replace("\\", "/")
         while value.startswith("./"):
@@ -487,7 +487,7 @@ class _Walk:
             if isinstance(uses, str) and uses.startswith("./"):
                 self.refuse(path, f"job {jid}: a local reusable workflow, refused until a set one file needs one")
                 continue
-            self.env(path, job.get("env"))
+            self.env(path, job.get("env"), f"job {jid}: ")
             mine = self.run_defaults(path, job, f"job {jid}: ")
             steps = job.get("steps") or []
             if mine is None or not isinstance(steps, list):
@@ -508,7 +508,7 @@ class _Walk:
                 if not isinstance(s, dict):
                     self.refuse(path, f"{at}a step of an unexpected shape")
                     continue
-                self.env(path, s.get("env"))
+                self.env(path, s.get("env"), at)
                 uses = s.get("uses")
                 given = s.get("with") if isinstance(s.get("with"), dict) else {}
                 if isinstance(uses, str):
@@ -518,7 +518,7 @@ class _Walk:
                         ready = given.get("python-version") == self.pin      # the last one decides
                     elif uses.split("@")[0] == "actions/github-script" and "script" in given:
                         self.refuse(path, f"{at}with.script: JavaScript that no rule parses")
-                folder = self.folder(path, s.get("working-directory", job_folder))
+                folder = self.folder(path, s.get("working-directory", job_folder), at)
                 if folder is None:
                     continue
                 if "shell" in s:
@@ -601,6 +601,9 @@ class _Walk:
             self.refuse(label, f"{changed}: changes the folder or the job's environment")
             return False
         k = 0
+        if dialect == "sh":
+            while k < len(words) and words[k].text in _SH_KEYWORDS and not words[k].built:
+                k += 1
         while k < len(words) and words[k].name is not None:
             name = words[k].name
             if name == "PATH":
@@ -668,7 +671,8 @@ class _Walk:
             found = self.lookup(name, folder)
             if found:
                 f = self.files[found[1]]
-                if found[1].lower().endswith(_SCRIPT_EXT) or f.data.startswith(b"#!") or f.mode == _EXECUTABLE:
+                if (found[1].lower().endswith(_SCRIPT_EXT + (".exe", ".com")) or f.data.startswith(b"#!")
+                        or f.mode == _EXECUTABLE):
                     return True
         return False
 
@@ -676,7 +680,7 @@ class _Walk:
         w = word.replace("\\", "/")
         while w.startswith("./"):
             w = w[2:]
-        if not w or w.startswith("/") or re.match(r"[A-Za-z]:", w) or "$" in w or "%" in w:
+        if not w or w.startswith("/") or re.match(r"[A-Za-z]:", w) or "$" in w:
             return None
         path = posixpath.normpath(posixpath.join(folder, w)) if folder else posixpath.normpath(w)
         if path == ".." or path.startswith("../"):
@@ -1000,6 +1004,15 @@ class _Walk:
             self.process(label, node, qual)
 
     def process(self, label: str, node: ast.Call, qual: str) -> None:
+        """A call that starts a process, its refusals named by the line of the call."""
+        outer = (self._at, self._at_label)
+        self._at, self._at_label = f"line {getattr(node, 'lineno', 0)}: ", label
+        try:
+            self._process(label, node, qual)
+        finally:
+            self._at, self._at_label = outer
+
+    def _process(self, label: str, node: ast.Call, qual: str) -> None:
         keywords = {k.arg: k.value for k in node.keywords if k.arg}
         for key in ("cwd", "executable"):
             if key in keywords:
@@ -1025,7 +1038,7 @@ class _Walk:
             return self.items(label, args, qual)
         first = args[0] if args else keywords.get("args", keywords.get("cmd"))
         if isinstance(first, ast.Constant) and isinstance(first.value, str):
-            self.text(label, first.value, "", True, dialect=None)
+            self.text(label, first.value, "", True, dialect=None, where=self._at + "string ")
         elif isinstance(first, (ast.List, ast.Tuple)) and not shelled:
             self.items(label, list(first.elts), qual)
         else:
