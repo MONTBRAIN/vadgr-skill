@@ -123,7 +123,7 @@ def _name(word: str) -> str:
     """A command word by its last path segment, lower case, with `.exe` and a version dropped."""
     last = word.replace("\\", "/").rsplit("/", 1)[-1].lower()
     last = last.removesuffix(".exe")
-    return re.sub(r"(?<=[a-z])[0-9.]+$", "", last) if last not in ("python3",) else last
+    return re.sub(r"(?<=[a-z])[0-9.]+$", "", last)
 
 
 def _runner_name(word: str) -> str:
@@ -678,11 +678,9 @@ class _Walk:
         w = word.replace("\\", "/")
         while w.startswith("./"):
             w = w[2:]
-        if not w or w.startswith("/") or re.match(r"[A-Za-z]:", w) or "$" in w:
+        if not w or re.match(r"[A-Za-z]:", w) or "$" in w:
             return None
         path = posixpath.normpath(posixpath.join(folder, w)) if folder else posixpath.normpath(w)
-        if path == ".." or path.startswith("../"):
-            return None
         if path in self.files:
             return ("file", path)
         same = self.lower.get(path.lower())
@@ -727,9 +725,7 @@ class _Walk:
                 return kind == "python" or _file_dialect(path) == "sh"
             if dialect == "cmd":
                 return path.endswith((".bat", ".cmd"))
-            if dialect == "pwsh":
-                return path.endswith((".ps1", ".bat", ".cmd"))
-            return False                         # no known shell runs a script as the command word
+            return dialect == "pwsh" and path.endswith((".ps1", ".bat", ".cmd"))
         named = self.scripts(label, word, folder, process, extensions, fits)
         self.data(label, args, folder)
         return named
