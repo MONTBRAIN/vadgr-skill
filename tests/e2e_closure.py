@@ -67,7 +67,8 @@ DATA: dict[str, dict[str, str]] = {
 
 # The driver's code owners fixture: forms where git and GitHub agree, so git's engine is a reference.
 # `/supervisor/oracle_reading.py` is the host's half of the oracle, the owner's though no set one job
-# runs it: a record of its line, which no cell reaches.
+# runs it, so no closure reaches it. E2E-CL3 still asks that every fixture line match a path: until the
+# file is on the default branch, that holds only with `--skill-at` at a commit that has it.
 PATTERNS = ("/verify/", "oracle/", "/.github/", "/CODEOWNERS", "/docs/CODEOWNERS", "scripts/candidate/", "**/tests",
             "/packaging/**", "/lib/**/widgets", "extension", "/scripts/signing", "README.md", "/.github/*/secret-scan.yml",
             "/supervisor/oracle_reading.py")

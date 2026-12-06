@@ -223,20 +223,23 @@ def main(evidence: Path) -> int:
                                stdin=subprocess.DEVNULL)
         replayed = json.loads(child.stdout) if child.returncode == 0 else {"error": child.stderr[-2000:]}
         mine = {"defects": [[d.key, d.weight, d.at] for d in direct.defects], "untimed": [list(u) for u in direct.untimed]}
-        clones = [str(answers.clone(n)) for n in [r.name for r in products] + ["vadgr-docs"]]
+        clones = [os.path.normcase(str(answers.clone(n))) for n in [r.name for r in products] + ["vadgr-docs"]]
+        child_cwd = os.path.normcase(str(replayed.get("cwd", "")))
+        outside = bool(child_cwd) and not any(child_cwd == c or child_cwd.startswith(c + os.sep) for c in clones)
         cell("E2E-OR4 a record of the answers, replayed with nothing else",
              "from the start of OR2, a reading through a record of the host's answers, with no regression, finds at least one "
-             "defect; a child Python with an empty environment, a folder outside the clones, and an audit hook installed first "
-             "that refuses every process and connection, replays the record alone and gives the same defects, keys, weights, "
-             "times and untimed tags",
+             "defect; a child Python whose environment holds only SYSTEMROOT on Windows and nothing elsewhere, whose folder is "
+             "outside the clones, and whose audit hook, installed first, refuses every process and connection, replays the "
+             "record alone, loads no module of gates/, ledger/, commands/ or supervisor/, and gives the same defects, keys, "
+             "weights, times and untimed tags",
              {"start": S.START, "record_sha256": hashlib.sha256(text).hexdigest(), "rows": {"git": len(doc["git"]), "get": len(doc["get"])},
               "defects": len(direct.defects), "child_exit": child.returncode, "child_env": sorted(child_env),
-              "child_cwd_outside_clones": not any(str(kept).startswith(c) for c in clones),
-              "child": {k: v for k, v in replayed.items() if k != "reading"},
+              "child_cwd_outside_clones": outside,
+              "child": {k: v for k, v in replayed.items() if k not in ("reading", "cwd")},
               "equal": replayed.get("reading") == mine},
-             child.returncode == 0 and len(direct.defects) >= 1 and replayed.get("reading") == mine
+             child.returncode == 0 and len(direct.defects) >= 1 and replayed.get("reading") == mine and outside
              and replayed.get("hook_refuses") == {"subprocess.Popen": True, "socket.connect": True}
-             and replayed.get("environment") == sorted(child_env))
+             and replayed.get("environment") == sorted(child_env) and replayed.get("host_modules") == [])
         S.START = "2026-12-05T00:00:00Z"
 
         # -- OR3: the chore -----------------------------------------------------------------
@@ -291,12 +294,17 @@ def main(evidence: Path) -> int:
 # or open a connection; it proves the hook refuses both, then replays the record it is given.
 _REPLAY = '''import sys
 
-REFUSED = {"subprocess.Popen", "os.system", "os.exec", "os.spawn", "os.posix_spawn", "os.startfile", "socket.connect"}
+REFUSED = {"subprocess.Popen", "_winapi.CreateProcess", "os.system", "os.exec", "os.spawn", "os.posix_spawn", "os.fork",
+           "os.forkpty", "os.startfile", "socket.connect"}
+
+
+class Refused(Exception):
+    """An event the hook refuses; no caller of the standard library catches it as its own error."""
 
 
 def hook(event, args):
     if event in REFUSED:
-        raise PermissionError(f"refused: {event}")
+        raise Refused(event)
 
 
 sys.addaudithook(hook)
@@ -310,12 +318,12 @@ refuses = {}
 try:
     subprocess.Popen([sys.executable, "-c", "pass"])
     refuses["subprocess.Popen"] = False
-except PermissionError:
+except Refused:
     refuses["subprocess.Popen"] = True
 try:
     socket.create_connection(("127.0.0.1", 9), timeout=1)
     refuses["socket.connect"] = False
-except PermissionError:
+except Refused:
     refuses["socket.connect"] = True
 except OSError:
     refuses["socket.connect"] = False
@@ -328,7 +336,8 @@ S.START = sys.argv[3]
 with open(sys.argv[2], "rb") as fh:
     answers, inputs = Replay(fh.read())
 reading = compute(answers, inputs)
-print(json.dumps({"hook_refuses": refuses, "environment": sorted(os.environ),
+host = sorted({name.split(".")[0] for name in sys.modules} & {"gates", "ledger", "commands", "supervisor"})
+print(json.dumps({"hook_refuses": refuses, "environment": sorted(os.environ), "cwd": os.getcwd(), "host_modules": host,
                   "reading": {"defects": [[d.key, d.weight, d.at] for d in reading.defects],
                               "untimed": [list(u) for u in reading.untimed]}}))
 '''
