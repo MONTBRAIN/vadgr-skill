@@ -297,6 +297,12 @@ class OwnerPinTests(ControlCase):
         self.assertEqual(self.shown(), {"schema": 1, "every": C, "hosts": {}})
         self.assertIn("hosts.json", git(self.remote, "ls-tree", "--name-only", "control").stdout)
 
+    def test_the_clone_has_no_default(self):
+        # The skill repository holds no control branch, so his clone of the documents is named.
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch("owner.control.host_homes", lambda: []):
+            owner_pin.main([A])
+
     def test_the_same_again_changes_nothing(self):
         self.run_it(A)
         head = git(self.remote, "rev-parse", "control").stdout
