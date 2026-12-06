@@ -614,10 +614,6 @@ class _Walk:
             k += 1
         rest = words[k:]
         if dialect == "sh":
-            skip = 0
-            while skip < len(rest) and rest[skip].text in _SH_KEYWORDS and not rest[skip].built:
-                skip += 1
-            rest = rest[skip:]
             if rest and rest[0].text == "for":
                 if len(rest) < 3 or not _NAME.match(rest[1].text) or rest[2].text != "in":
                     raise _Unfit("for: not for NAME in")
