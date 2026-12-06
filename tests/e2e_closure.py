@@ -4,10 +4,12 @@ Each cell has a reference of its own: a search of every path of the tree in ever
 Python's own finder over the tree written to a folder, git's own pattern engine, and the command
 over a real manifest. Nothing is written on GitHub; the trees are in a folder the driver removes.
 
-    python tests/e2e_closure.py --evidence <dir> [--cache <dir>]
+    python tests/e2e_closure.py --evidence <dir> [--cache <dir>] [--skill-at <commit>]
 
 `--cache` keeps the fetched files by their git object id, which names their content, so a later run
-reads them again without asking GitHub.
+reads them again without asking GitHub. `--skill-at` reads this repository's tree at a commit of this
+checkout, through git, in place of its default branch on GitHub: a branch not yet pushed or merged
+is checked that way.
 """
 
 from __future__ import annotations
@@ -64,8 +66,13 @@ DATA: dict[str, dict[str, str]] = {
 }
 
 # The driver's code owners fixture: forms where git and GitHub agree, so git's engine is a reference.
+# `/supervisor/oracle_reading.py` is the host's half of the oracle, the owner's though no set one job
+# runs it: a record of its line, which no cell reaches.
 PATTERNS = ("/verify/", "oracle/", "/.github/", "/CODEOWNERS", "/docs/CODEOWNERS", "scripts/candidate/", "**/tests",
-            "/packaging/**", "/lib/**/widgets", "extension", "/scripts/signing", "README.md", "/.github/*/secret-scan.yml")
+            "/packaging/**", "/lib/**/widgets", "extension", "/scripts/signing", "README.md", "/.github/*/secret-scan.yml",
+            "/supervisor/oracle_reading.py")
+# The files the skill repository's own secret-scan.yml runs, outside the folders its code owners give.
+SCANS = ["scripts/check_no_ai_attribution.py", "scripts/check_no_secrets.py"]
 OWNERS_FIXTURE = "".join(f"{p} @{LOGIN}\n" for p in PATTERNS)
 
 
@@ -84,7 +91,7 @@ class Lazy(dict):
         return value
 
 
-def main(evidence: Path, cache: Path | None = None) -> int:
+def main(evidence: Path, cache: Path | None = None, skill_at: str | None = None) -> int:
     commit, dirty = head()
     run_id = "closure-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out = evidence / run_id
@@ -108,6 +115,22 @@ def main(evidence: Path, cache: Path | None = None) -> int:
             raise RuntimeError(f"gh api {path}: {r.stderr}")
         return json.loads(r.stdout)
 
+    def local(rev: str) -> tuple[str, dict, object]:
+        """This repository's tree at a commit of this checkout, read through git."""
+        def run(*a: str, data: bytes | None = None) -> bytes:
+            r = subprocess.run(["git", "-C", str(SKILL), *a], capture_output=True, input=data, timeout=600)
+            if r.returncode != 0:
+                raise RuntimeError(f"git {a}: {r.stderr.decode(errors='replace')}")
+            return r.stdout
+        sha = run("rev-parse", "--verify", f"{rev}^{{commit}}").decode().strip()
+        entries = {}
+        for row in filter(None, run("ls-tree", "-r", "-z", sha).split(b"\0")):
+            meta, _, path = row.partition(b"\t")
+            mode, kind, obj = meta.decode().split()
+            if kind in ("blob", "commit"):
+                entries[path.decode("utf-8")] = (mode, obj)
+        return sha, entries, lambda obj: run("cat-file", "blob", obj)
+
     def fetcher(full: str):
         def fetch(sha: str) -> bytes:
             cached = blobs / sha
@@ -130,14 +153,18 @@ def main(evidence: Path, cache: Path | None = None) -> int:
         tips, trees, results = {}, {}, {}
         for full in REPOS:
             repo = full.split("/")[1]
-            branch = gh(f"repos/{full}")["default_branch"]
-            sha = gh(f"repos/{full}/commits/{branch}")["sha"]
-            listing = gh(f"repos/{full}/git/trees/{sha}?recursive=1")
-            if listing.get("truncated"):
-                raise RuntimeError(f"{full}: the tree listing is truncated")
-            entries = {e["path"]: (e["mode"], e["sha"]) for e in listing["tree"] if e["type"] in ("blob", "commit")}
-            tips[repo] = {"branch": branch, "commit": sha, "files": len(entries)}
-            fetch = fetcher(full)
+            if repo == "vadgr-skill" and skill_at:
+                sha, entries, fetch = local(skill_at)
+                tips[repo] = {"branch": f"this checkout at {skill_at}", "commit": sha, "files": len(entries)}
+            else:
+                branch = gh(f"repos/{full}")["default_branch"]
+                sha = gh(f"repos/{full}/commits/{branch}")["sha"]
+                listing = gh(f"repos/{full}/git/trees/{sha}?recursive=1")
+                if listing.get("truncated"):
+                    raise RuntimeError(f"{full}: the tree listing is truncated")
+                entries = {e["path"]: (e["mode"], e["sha"]) for e in listing["tree"] if e["type"] in ("blob", "commit")}
+                tips[repo] = {"branch": branch, "commit": sha, "files": len(entries)}
+                fetch = fetcher(full)
             if repo in WHOLE:
                 with ThreadPoolExecutor(8) as pool:
                     list(pool.map(fetch, [s for m, s in entries.values() if m != "160000"]))
@@ -260,13 +287,15 @@ def main(evidence: Path, cache: Path | None = None) -> int:
         refusals = covered(list(found.files), skill_owners, None, LOGIN, "head")
         outside = sorted(p for p in found.files if not p.startswith(("verify/", "oracle/", ".github/")))
         refused_outside = sorted(p for p, why in refusals if p in outside and "not the owner's" in why)
+        refused_under = sorted({p for p, why in found.refused if p.startswith(("verify/", "oracle/"))})
         cell("E2E-CL4 the skill repository's own set one code",
-             "verify/ and oracle/ as roots, owned by the fixture: all their files are listed, the oracle's imports lead the walk "
-             "into gates/ and ledger/, and every file reached outside the owned folders is refused",
-             {"under": len(under), "listed_under": sum(p in found.files for p in under), "outside": outside,
-              "refused_outside": refused_outside, "closure_refusals": found.refused},
-             all(p in found.files for p in under) and any(p.startswith("gates/") for p in outside)
-             and any(p.startswith("ledger/") for p in outside) and refused_outside == outside)
+             "verify/ and oracle/ as roots, owned by the fixture: all their files are listed, the closure refuses none of them, "
+             "and the only files reached outside the owned folders are the two scan scripts the repository's secret-scan.yml "
+             "runs, each refused as not the owner's",
+             {"tree": tips["vadgr-skill"], "under": len(under), "listed_under": sum(p in found.files for p in under),
+              "outside": outside, "refused_outside": refused_outside, "refused_under": refused_under,
+              "closure_refusals": found.refused},
+             all(p in found.files for p in under) and outside == SCANS and refused_outside == outside and not refused_under)
 
         # CL5: the command over each repository's manifest prints the library's lines.
         commands = {}
@@ -485,5 +514,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--cache", type=Path)
+    parser.add_argument("--skill-at", help="read this repository's tree at a commit of this checkout")
     args = parser.parse_args()
-    sys.exit(main(args.evidence, args.cache))
+    sys.exit(main(args.evidence, args.cache, args.skill_at))
