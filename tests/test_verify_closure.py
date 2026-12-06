@@ -1078,5 +1078,154 @@ class CliTests(unittest.TestCase):
             self.assertEqual(subprocess.run(args, cwd=SKILL, capture_output=True).returncode, 2)
 
 
+class FileKindTests(Text):
+    def test_a_hash_bang_names_one_interpreter_in_a_system_folder(self):
+        bad = (("t/go.sh", "#!/bin/bash -x\necho ok\n", "sh t/go.sh"),
+               ("t/go.sh", "#!/bin/zsh t/other.sh\necho ok\n", "sh t/go.sh"),
+               ("t/go", "#!./t/python\nprint(1)\n", "sh t/go"),
+               ("t/go", "#!/opt/tools/bash\necho ok\n", "sh t/go"),
+               ("t/go", "#!/usr/bin/env -S bash\necho ok\n", "sh t/go"),
+               ("t/go", "#!/usr/bin/env\necho ok\n", "sh t/go"))
+        for name, data, command in bad:
+            with self.subTest(data=data):
+                self.unfit(command, more={name: data}, why="#!", where=name)
+        good = (("t/go", "#! /bin/sh\necho ok\n", "sh t/go"),
+                ("t/go", "#!/usr/local/bin/bash\necho ok\n", "sh t/go"),
+                ("t/go", "#!/usr/bin/env zsh\r\necho ok\n", "sh t/go"),
+                ("t/go.py", "#!/usr/bin/env python3\nprint(1)\n", "python t/go.py"),
+                ("t/go", "#!/usr/bin/python3.12\nprint(1)\n", "python t/go"))
+        for name, data, command in good:
+            with self.subTest(data=data):
+                self.assertIn(name, self.fits(command, more={name: data}).files)
+
+    def test_an_extension_decides_the_kind(self):
+        # A hash bang of another kind than the extension is refused; the extension still decides how it is read.
+        for name, data, command in (("t/job.py", "#!/bin/sh\nprint(1)\n", "python t/job.py"),
+                                    ("t/w.ps1", "#!/usr/bin/env python3\nWrite-Output 1\n", "pwsh -File t/w.ps1"),
+                                    ("t/w.sh", "#!/usr/bin/python3\necho ok\n", "sh t/w.sh")):
+            with self.subTest(name=name):
+                self.unfit(command, more={name: data}, why="#!", where=name)
+        self.unfit("python t/job.py", more={"t/job.py": "echo $(x)\n"}, why="does not parse", where="t/job.py")
+
+
+class StepCommentTests(Text):
+    def test_a_comment_of_a_step_with_an_expression(self):
+        allow = Allow(tools=frozenset({"echo"}), expressions=frozenset({"github.ref"}))
+        self.unfit("# built for ${{ github.ref }}\necho ok", allow=allow)
+        self.unfit("rem built for ${{ github.ref }}", shell="cmd", allow=allow)
+        self.unfit(":: built for ${{ github.ref }}", shell="cmd", allow=allow)
+        self.fits("# built for the tag\necho ok", allow=allow)
+        # A file is not filled in by GitHub, so its comment holds no value.
+        self.assertEqual(self.shell_file("t/a.sh", "# from ${{ github.ref }}\necho ok\n", allow=allow)[1], {})
+
+
+class PathextTests(Text):
+    def test_a_bare_command_word_in_cmd_text(self):
+        git = Allow(tools=frozenset({"git", "cargo"}))
+        for name in ("git.js", "git.vbs", "git.wsf", "git.py"):
+            with self.subTest(name=name):
+                # cmd runs the file, so the command word is a script word of another kind than cmd runs.
+                self.assertTrue(self.read("git status", shell="cmd", more={name: "x"}, allow=git)[1])
+        self.fits("cargo build", shell="cmd", more={"Cargo.toml": "x"}, allow=git)
+        self.fits("git status", shell="bash", more={"git.js": "x"}, allow=git)
+        self.fits("git status", shell="pwsh", more={"git.js": "x"}, allow=git)
+
+
+class TrailingDotTests(Text):
+    def test_windows_drops_each_trailing_dot(self):
+        found = self.fits("call t\\run.cmd.", shell="cmd", more={"t/run.cmd": "echo ok\n"})
+        self.assertIn("t/run.cmd", found.files)
+        self.unfit("tool t\\run.bat.", shell="pwsh", more={"t/run.bat": "echo ok\n"})
+        self.unfit("tool x.cmd..", shell="cmd", more={"x.cmd": "echo ok\n"})
+        self.fits("tool t/run.bat.", more={"t/run.bat": "echo ok\n"})
+
+
+class JobEnvironmentTests(Text):
+    def test_the_job_files_anywhere_in_a_word(self):
+        for text, shell in (("tool of=$GITHUB_ENV", "bash"), ("tool --out=${GITHUB_PATH}", "bash"),
+                            ("tool -Path:$env:github_env", "pwsh"), ("tool x >> $env:Github_Path", "pwsh"),
+                            ("tool x >> %github_env%", "cmd"), ('tool "to $GITHUB_ENV"', "bash"),
+                            ("tool $env:Path", "pwsh"), ("tool %path%", "cmd")):
+            with self.subTest(text=text):
+                self.unfit(text, shell=shell, why="changes the folder")
+        self.fits("tool $github_env $Path")
+
+
+class GlobTests(Text):
+    def test_a_glob_that_matches_a_runnable_file(self):
+        more = {"t/b.sh": "echo ok\n", "t/n.txt": "x"}
+        self.unfit("sudo t/*.sh", more=more, allow=Allow(tools=frozenset({"sudo"})))
+        self.unfit("tool x > t/?.sh", more=more, why="file of the tree")
+        self.unfit("tool T/*.SH", shell="pwsh", more=more)
+        self.fits("tool t/*.txt", more=more)
+        self.fits("tool T/*.SH", more=more)
+
+
+class ProcessArgumentTests(unittest.TestCase):
+    refused = ProcessTests.refused
+
+    def test_spread_and_extra_positional_arguments(self):
+        git = Allow(tools=frozenset({"git"}))
+        for text in ("import subprocess\nsubprocess.run(['git'], **opts)\n",
+                     "import subprocess\nsubprocess.run(['git', 'log'], 0, 'git')\n",
+                     "import subprocess\nsubprocess.Popen(['git'], -1)\n"):
+            with self.subTest(text=text):
+                self.assertIn("unresolved", self.refused(text, allow=git))
+
+    def test_an_environment_given_to_a_process(self):
+        named = Allow(tools=frozenset({"git"}), env=frozenset({"ZONE"}))
+        bad = ("subprocess.run(['git'], env={'HOME': 'x'})", "subprocess.run(['git'], env=dict(os.environ))",
+               "subprocess.run(['git'], env={key: 'x'})", "subprocess.run(['git'], env=os.environ)",
+               "os.execlpe('git', 'git', 'log', {'HOME': '1'})", "os.spawnvpe(os.P_WAIT, 'git', ['git'], {'HOME': '1'})",
+               "os.posix_spawnp('git', ['git'], {'HOME': '1'})", "os.execvpe('git', ['git'], {**extra})")
+        for call in bad:
+            with self.subTest(call=call):
+                self.assertNotEqual(self.refused(f"import os\nimport subprocess\n{call}\n", allow=named), "")
+        good = ("subprocess.run(['git'], env={'ZONE': 'x'})", "subprocess.run(['git'], env={**os.environ, 'ZONE': '1'})",
+                "os.execlpe('git', 'git', 'log', {'ZONE': '1'})", "os.spawnvpe(os.P_WAIT, 'git', ['git'], {'ZONE': '1'})",
+                "os.posix_spawnp('git', ['git'], {'ZONE': '1'})")
+        for call in good:
+            with self.subTest(call=call):
+                self.assertEqual(self.refused(f"import os\nimport subprocess\n{call}\n", allow=named), "")
+
+
+class EnvironReadTests(unittest.TestCase):
+    def refused(self, body, allow=Allow(env=frozenset({"LANG"}))):
+        return py({"m.py": "import os\n" + body + "\n"}, allow=allow)[1].get("m.py", "")
+
+    def test_a_read_of_the_environment(self):
+        for body in ("x = os.environ['HOME']", "x = os.environ.get('HOME')", "x = 'HOME' in os.environ",
+                     "x = 'HOME' not in os.environ", "x = list(os.environ.items())", "x = sorted(os.environ.keys())",
+                     "x = set(os.environ.values())", "x = os.environ.copy()", "x = os.environb.get(b'HOME')",
+                     "from os import environ\nx = environ.get('HOME')", "x = {**os.environ}"):
+            with self.subTest(body=body):
+                self.assertEqual(self.refused(body), "")
+
+    def test_a_named_write(self):
+        for body in ("os.environ['LANG'] = 'C'", "os.environ.update({'LANG': 'C'})", "os.environ.update(LANG='C')",
+                     "os.environ.setdefault('LANG', 'C')"):
+            with self.subTest(body=body):
+                self.assertEqual(self.refused(body), "")
+
+    def test_any_other_use(self):
+        for body in ("os.environ['PYTHONPATH'] = 't'", "os.environ |= {'LANG': 'C'}", "os.putenv('LANG', 'C')",
+                     "os.unsetenv('LANG')", "os.environ.pop('HOME')", "del os.environ['HOME']", "os.environ.clear()",
+                     "e = os.environ", "print(os.environ)", "os.environ.update(extra)", "os.environ.update({k: 'C'})",
+                     "os.environ.update(**extra)", "os.environ.setdefault(k, 'C')", "os.environ[k] = 'C'",
+                     "from os import environ\nenviron['PYTHONPATH'] = 't'"):
+            with self.subTest(body=body):
+                self.assertIn("environment", self.refused(body))
+
+
+class MoreRunnerTests(Text):
+    def test_the_runners_that_run_a_package_s_scripts(self):
+        tools = Allow(tools=frozenset({"npm", "cargo", "go"}))
+        for text in ("npm start", "npm publish --dry-run", "npm cit", "npm install-ci-test", "npm x thing",
+                     "npm rum build", "npm urn build", "npm stop", "npm restart", "npm exec thing", "npm it",
+                     "npm install-test", "npm pack", "cargo t", "cargo r --release", "go generate ./..."):
+            with self.subTest(text=text):
+                self.unfit(text, allow=tools, why="runs repository files")
+
+
 if __name__ == "__main__":
     unittest.main()
