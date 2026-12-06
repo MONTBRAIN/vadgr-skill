@@ -64,6 +64,11 @@ class AnswersTests(unittest.TestCase):
             A.listed(self.api, PATH)
         self.assertEqual(len(self.api.asked), A.PAGES)
 
+    def test_the_gates_stop_at_until_too(self):
+        self.api.answers[self.at(1)] = page(1, A.PAGE, created="2026-01-01T00:00:00Z")
+        self.assertEqual(len(M.listed(self.api, PATH, until="2026-06-01T00:00:00Z")), A.PAGE)
+        self.assertEqual(self.api.asked, [self.at(1)])
+
     def test_the_gates_raise_unjudged_with_the_same_message(self):
         self.api.answers[self.at(1)] = {"a": 1}
         with self.assertRaises(ValueError) as pure:
@@ -129,6 +134,13 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(answers.get("z").body, {"b": 1, "a": "caf\u00e9"})
         self.assertEqual(inputs, INPUTS)
 
+    def test_no_first_seen_and_no_answer_round_trip(self):
+        self.source.api.answers["gone"] = None          # no answer at all: a status of None
+        self.assertIsNone(self.recording.get("gone").status)
+        answers, inputs = Replay(self.recording.record(Inputs(INPUTS.products, "p", "l", "n", None)))
+        self.assertIsNone(inputs.first_seen)
+        self.assertEqual((answers.get("gone").status, answers.get("gone").said), (None, "no answer"))
+
     def test_a_record_of_another_schema_is_refused(self):
         doc = json.loads(self.recording.record(INPUTS))
         for schema in (2, None, "1"):
@@ -179,6 +191,9 @@ class PureTests(unittest.TestCase):
         self.assertEqual([p for p in found.files if not p.startswith(("verify/", "oracle/"))], [])
         self.assertEqual(found.refused, [])
 
+    # What the oracle may import: no module that starts a process, opens a connection or reads a file.
+    ALLOWED = {"__future__", "dataclasses", "datetime", "re", "typing", "oracle"}
+
     def test_every_import_of_the_oracle_names_the_standard_library_or_the_oracle(self):
         for path in sorted((ROOT / "oracle").glob("*.py")):
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
@@ -187,7 +202,7 @@ class PureTests(unittest.TestCase):
                 for name in names:
                     top = name.split(".")[0]
                     with self.subTest(file=path.name, name=name):
-                        self.assertTrue(top == "oracle" or top in sys.stdlib_module_names or top == "__future__", name)
+                        self.assertIn(top, self.ALLOWED, name)
 
 
 if __name__ == "__main__":

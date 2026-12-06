@@ -47,6 +47,21 @@ class HostAnswersTests(unittest.TestCase):
             self.host.git("vadgr", "rev-parse", "HEAD")
         self.assertEqual(run.call_args.kwargs["timeout"], 600)
 
+    def test_a_failed_git_says_why(self):
+        run = self.host.git("vadgr", "log", "no-such-ref")
+        self.assertNotEqual(run.code, 0)
+        self.assertIn("no-such-ref", run.err)
+
+    def test_each_answer_is_held_by_its_own_repository(self):
+        self.host.repos["vadgr-mobile"] = Repo("vadgr-mobile", "MONTBRAIN/vadgr-mobile", "refs/heads/main", "refs/tags/", "main")
+        mobile = f"repos/MONTBRAIN/vadgr-mobile/commits/{'b' * 40}/pulls"
+        self.api.answers[mobile] = [{"merged_at": "2026-12-08T00:00:00Z", "base": {"ref": "main"}}]
+        self.api.answers[PULLS] = [{"merged_at": "2026-12-08T00:00:00Z", "base": {"ref": "main"}}]
+        for _ in range(2):
+            self.host.get(mobile)
+            self.host.get(PULLS)
+        self.assertEqual((self.api.asked.count(mobile), self.api.asked.count(PULLS)), (1, 2))
+
     def test_a_git_that_gives_no_exit_code_is_no_answer(self):
         for error in (gitcmd.GitTimeout(("log",), None, "no answer in 600 s"), FileNotFoundError("git")):
             with self.subTest(error=error), mock.patch.object(gitcmd, "run", side_effect=error):
@@ -156,6 +171,17 @@ class RegressionReadingTests(ReadCase):
         rows = [("item", item("a", "0.7.0")), ("cell", cell("a", "pass")), ("item", item("b", "0.8.0")), ("cell", cell("b", "fail"))]
         return [Record(f"h1-{n}", "h1", kind, "2026-12-05T00:00:00Z", body) for n, (kind, body) in enumerate(rows)]
 
+    def test_a_release_not_published_gives_no_regression_and_no_error(self):
+        self.api.answers[f"repos/{FULL}/releases/tags/v0.7.0"] = {"published_at": "2026-12-08T00:00:00Z"}
+        reading = self.read(self.records())
+        self.assertNotIn("regression", [k for d in reading.defects for k in d.kinds])
+
+    def test_an_item_of_another_repository_is_not_read_for_this_one(self):
+        rows = self.records()
+        rows[2] = Record("h1-2", "h1", "item", "2026-12-05T00:00:00Z", {**rows[2].body, "repo": "MONTBRAIN/other", "minor": "0.9.9"})
+        self.read(rows)
+        self.assertFalse(any("releases/tags/v0.9.9" in p for p in self.api.asked))
+
     def test_records_none_reads_no_regression(self):
         for minor, at in (("0.7.0", "2026-12-08T00:00:00Z"), ("0.8.0", "2026-12-12T00:00:00Z")):
             self.api.answers[f"repos/{FULL}/releases/tags/v{minor}"] = {"published_at": at}
@@ -170,6 +196,25 @@ class HostReadingTests(ReadCase):
     def test_the_default_branch_is_the_one_github_gives(self):
         self.api.answers[f"repos/{FULL}"] = {"default_branch": "trunk"}
         with self.assertRaisesRegex(ValueError, "cannot be fetched"):
+            self.read()
+
+    def test_a_default_branch_that_is_not_a_word_is_refused(self):
+        for given in (5, "", None, ["master"]):
+            with self.subTest(given=given):
+                self.api.answers[f"repos/{FULL}"] = {"default_branch": given}
+                with self.assertRaisesRegex(ValueError, "default branch"):
+                    self.read()
+
+    def test_a_plan_that_cannot_be_judged_is_no_reading(self):
+        with mock.patch.object(R, "plan_at_tip", side_effect=R.Unjudged("no plan")):
+            with self.assertRaisesRegex(ValueError, "no plan"):
+                self.read()
+
+    def test_a_patch_log_that_cannot_be_read_is_no_reading(self):
+        docs = self.tmp / "docs"
+        git(docs, "rm", "-q", "general/PATCHES.md")
+        git(docs, "commit", "-q", "-m", "no log")
+        with self.assertRaisesRegex(ValueError, "PATCHES.md cannot be read"):
             self.read()
 
     def test_a_fetched_product_is_known_to_the_answers(self):

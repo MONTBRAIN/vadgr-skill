@@ -139,6 +139,57 @@ class ComputeTests(ReadCase):
         self.assertIn("regression:x:linux:A1", [k for d in self.computed((extra,)).defects for k in d.sources])
 
 
+class TwoProductsTests(ReadCase):
+    def test_each_product_is_read(self):
+        mobile = self.tmp / "mobile"
+        git(self.tmp, "init", "-q", "-b", "main", str(mobile))
+        sha = commit(mobile, {"lib/a.dart": "0"})
+        git(mobile, "tag", "v1.0.0")
+        other = "MONTBRAIN/vadgr-mobile"
+        self.api.answers[f"repos/{other}/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page=1"] = []
+        self.api.answers[f"repos/{other}/actions/runs?branch=v1.0.0&per_page=100&page=1"] = NO_RUNS
+        self.api.answers[f"repos/{other}/commits/{sha}/pulls"] = []
+        products = (Repo("vadgr", FULL, "refs/heads/master", "refs/tags/", "master"),
+                    Repo("vadgr-mobile", other, "refs/heads/main", "refs/tags/", "main"))
+        reading = compute(LocalAnswers({"vadgr": self.up, "vadgr-mobile": mobile}, self.api),
+                          Inputs(products, PLAN, PATCHES, NOW, None))
+        self.assertEqual({d.repo for d in reading.defects}, {"vadgr", "vadgr-mobile"})
+
+
+class MergedReplayTests(ReadCase):
+    """A reading with a merged pull request of an iteration, its fix before release and a failed gate."""
+
+    def setUp(self):
+        super().setUp()
+        merge = commit(self.up, {"src/b.rs": "1"})
+        fix = commit(self.up, {"src/b.rs": "2"})
+        tip = commit(self.up, {".github/workflows/candidate.yml": "on: push\n"})
+        merged = {"merged_at": "2026-12-07T00:00:00Z", "base": {"ref": "master"}}
+        self.api.answers[f"repos/{FULL}/pulls?state=closed&base=master&sort=updated&direction=desc&per_page=100&page=1"] = [
+            {"number": 5, "merge_commit_sha": merge, "head": {"ref": "vadgr/4.1/one"}, "title": "one", "body": "",
+             "updated_at": "2026-12-07T00:00:00Z", **merged}]
+        self.api.answers[f"repos/{FULL}/pulls/5/files?per_page=100&page=1"] = [{"filename": "src/b.rs"}]
+        self.api.answers[f"repos/{FULL}/pulls/5/commits?per_page=100&page=1"] = [{"sha": merge, "commit": {"message": "one"}}]
+        self.api.answers[f"repos/{FULL}/commits/{merge}/pulls"] = [merged]
+        for sha in (fix, tip):
+            self.api.answers[f"repos/{FULL}/commits/{sha}/pulls"] = []
+        self.api.answers[RUNS] = {"total_count": 1, "workflow_runs": [
+            {"id": 9, "run_number": 1, "run_attempt": 1, "head_sha": fix, "status": "completed", "conclusion": "failure",
+             "created_at": "2026-12-08T00:00:00Z", "path": ".github/workflows/candidate.yml"}]}
+        repo = Repo("vadgr", FULL, "refs/heads/master", "refs/tags/", "master")
+        self.inputs = Inputs((repo,), PLAN, PATCHES, NOW, None)
+
+    def test_a_replay_of_merged_pull_requests_gives_the_same_reading(self):
+        recording = Recording(LocalAnswers({"vadgr": self.up}, self.api))
+        direct = compute(recording, self.inputs)
+        self.assertTrue({"quiet-fix", "failed-gate"} <= {k for d in direct.defects for k in d.kinds})
+        text = recording.record(self.inputs)
+        asked = {row[0] for row in json.loads(text)["get"]}
+        self.assertTrue({f"repos/{FULL}/pulls/5/files?per_page=100&page=1", f"repos/{FULL}/pulls/5/commits?per_page=100&page=1", RUNS} <= asked)
+        answers, inputs = Replay(text)
+        self.assertEqual(compute(answers, inputs), direct)
+
+
 class ReplayTests(ReadCase):
     """The reading computed again from a record of the answers it used, with no git and no GitHub."""
 

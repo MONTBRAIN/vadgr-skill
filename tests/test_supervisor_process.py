@@ -576,6 +576,21 @@ class RunTests(HostCase):
         self.assertIsInstance(chore, oracle_reading.Oracle)
         self.assertEqual(made.call_count, 1)
 
+    def test_the_oracle_reads_with_one_set_of_answers(self):
+        from supervisor import oracle_reading
+        view = LedgerView(self.home / "ledger", control_branch="control")
+        view.refresh()
+        seen = []
+        when = datetime(2027, 1, 1, tzinfo=timezone.utc)
+        with mock.patch.object(P, "oracle_read", lambda home, settings, answers, *rest: seen.append(answers)), \
+                mock.patch.object(P, "settings_of", lambda judging: {}), mock.patch.object(P, "github_time", lambda api: when):
+            chore = P.oracle_chore(self.home, None, self.mine, view, view, lambda: True, dict, lambda condition, why: None)
+            chore._reading({})
+            chore._reading({})
+        self.assertEqual(len(seen), 2)
+        self.assertIs(seen[0], seen[1])
+        self.assertIsInstance(seen[0], oracle_reading.HostAnswers)
+
     def test_the_oracle_is_the_chore_named_oracle(self):
         made = {}
 
