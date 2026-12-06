@@ -267,7 +267,12 @@ class ScriptTests(unittest.TestCase):
         for text in ("check-source --source source --target x", "build.ps1 -SourceDirectory source -Out o"):
             with self.subTest(text=text):
                 self.assertEqual(flow(step(text), {"build.ps1": ""})[1], {})
-        self.assertIn("unresolved", self.refuses("source missing.sh"))
+        self.assertIn("unresolved", self.refuses("source missing"))
+        self.assertIn("unresolved", self.refuses("X=1 source missing"))
+
+    def test_a_hash_line_with_a_quote_is_read(self):
+        found, _ = flow(step('echo "text\n# not a comment"; sh t/b.sh'), {"t/b.sh": ""})
+        self.assertIn("t/b.sh", found.files)
 
     def test_a_later_hash_is_read(self):
         more = {"t/b.sh": ""}
