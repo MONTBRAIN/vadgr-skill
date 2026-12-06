@@ -1507,5 +1507,15 @@ class ReachSizeTests(Text):
         self.unfit("echo x > ../../t/run.sh", more={"t/run.sh": "echo ok\n"}, allow=Allow(tools=frozenset({"echo"})))
 
 
+class ScriptWordLookupTests(Text):
+    def test_a_script_word_with_a_trailing_space(self):
+        found = self.fits('sh "t/run.sh "', more={"t/run.sh": "echo ok\n"})
+        self.assertIn("t/run.sh", found.files)
+
+    def test_startfile_on_a_tree_name_with_a_percent(self):
+        refused = ProcessTests.refused(self, "import os\nos.startfile('notes%1.txt')\n", {"notes%1.txt": "x"}, allow=TOOLS)
+        self.assertIn("os.startfile", refused)
+
+
 if __name__ == "__main__":
     unittest.main()
