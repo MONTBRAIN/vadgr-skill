@@ -475,8 +475,8 @@ class _Walk:
             self.refuse(label, f"{word}: unresolved")
 
     def inline(self, label: str, n: int, folder: str, python: bool, process: bool, shell: str | None = None) -> None:
-        """`shell`: the dialect of the shell the text feeds; without one, the shell its flag names, or
-        the enclosing text's own."""
+        """The text reads as the shell its flag names, `/c` or `-Command`; else as `shell`, the dialect
+        of the shell it feeds; else as the enclosing text's own."""
         kind, body, flagged = self._marks[n]
         if kind == "expanded":
             self.refuse(label, "inline text a shell expands, not a literal: unresolved")
@@ -487,7 +487,7 @@ class _Walk:
         elif python:
             self.refuse(label, "inline Python in a process: unresolved")
         else:
-            self.text(label, body, folder, process, dialect=shell or flagged or self._dialect)
+            self.text(label, body, folder, process, dialect=flagged or shell or self._dialect)
 
     def module(self, label: str, name: str, folder: str, process: bool) -> None:
         if name.split(".")[0] in _RUNNER_MODULES:
