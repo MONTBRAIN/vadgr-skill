@@ -220,7 +220,7 @@ class _Walk:
                 elif what == "shell":
                     self.reach_shell(path, ctx)
             except Exception as exc:          # an input of a shape no rule expects is refused, never raised
-                self.refuse(path, f"an input of an unexpected shape: {exc.__class__.__name__}")
+                self.refuse(path, f"cannot be read by any rule: {exc.__class__.__name__}")
         self.out.edges = {k: sorted(v) for k, v in self._edges.items()}
         return self.out
 
