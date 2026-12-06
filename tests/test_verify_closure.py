@@ -622,6 +622,8 @@ class ScriptTests(unittest.TestCase):
         self.assertEqual(flow(step("python -c 'import helper'"), {"helper.py": ""})[1], {})
         after = "cat <<EOT\none\ntwo\nEOT\necho <<END x\nthree\nEND\npython -c 'import helper'"
         self.assertEqual(flow(step(after), {"helper.py": ""})[1], {})
+        before = "python -c 'import helper'\ncat <<EOT\none\nEOT"
+        self.assertEqual(flow(step(before), {"helper.py": ""})[1], {})
 
     def test_python_reads_its_body_only_when_the_body_comes_right_after_the_dash(self):
         for text in ('cat t/in.txt | python3 - "<<Q "\nx = 1', "python3 - 2>err.txt <<PYEOF\nx = 1\nPYEOF"):
