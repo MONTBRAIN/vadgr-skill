@@ -1483,6 +1483,11 @@ class ReachTests(Text):
         self.fits("tool %DIR%\\run.sh", shell="cmd", more={"x/run.sh": "echo ok\n"}, allow=self.TOOLS)
         self.unfit("tool a%b\\run.sh", shell="pwsh", more={"a%b/run.sh": "echo ok\n"}, allow=self.TOOLS)
 
+    def test_a_tree_name_spelled_like_a_variable(self):
+        # The shell puts a value in place of the variable, so the word cannot reach the literal name.
+        self.fits("tool $A/t/$B/run.sh", more={"t/$B/run.sh": "echo ok\n"}, allow=self.TOOLS)
+        self.fits("tool %DIR%\\run.sh", shell="cmd", more={"%DIR%/run.sh": "echo ok\n"}, allow=self.TOOLS)
+
 
 if __name__ == "__main__":
     unittest.main()
