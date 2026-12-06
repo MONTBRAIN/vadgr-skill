@@ -348,10 +348,7 @@ class _Walk:
         self.lower: dict[str, list] = {}
         self.dirs: set = {""}
         self.base_names = {path.rsplit("/", 1)[-1].lower() for path in files}
-        # The files a step could run: a script extension, a `#!` first line or an executable mode.
-        self.runnable_files = {path for path, f in files.items()
-                               if path.lower().endswith(_SCRIPT_EXT + (".exe", ".com"))
-                               or f.data.startswith(b"#!") or f.mode == _EXECUTABLE}
+        self._runnable: dict[str, bool] = {}
         self._globs: dict = {}
         self.children: dict[str, set] = {}
         for path in files:
@@ -722,7 +719,7 @@ class _Walk:
                 raise _Unfit(f"{s} {items[k + 1]}: sources a file of the tree, as data")
             if self.runnable(s, folder):
                 raise _Unfit(f"{s}: names a script of the tree, as data")
-            if any(path in self.runnable_files for path in self.globbed(s, folder)):
+            if any(self.runnable_file(path) for path in self.globbed(s, folder)):
                 raise _Unfit(f"{s}: a glob that matches a script of the tree, as data")
 
     def runnable(self, word: str, folder: str) -> bool:
@@ -730,9 +727,18 @@ class _Walk:
         a step could run: a script extension, a `#!` first line or an executable mode."""
         for name in (word, *(word + e for e in _LOOKUP_EXT)):
             found = self.lookup(name, folder)
-            if found and found[1] in self.runnable_files:
+            if found and self.runnable_file(found[1]):
                 return True
         return False
+
+    def runnable_file(self, path: str) -> bool:
+        """Whether a step could run a file of the tree: a script extension, a `#!` first line or an
+        executable mode. Read once, and only for a file a word reaches, so no other file is read."""
+        if path not in self._runnable:
+            f = self.files[path]
+            self._runnable[path] = (path.lower().endswith(_SCRIPT_EXT + (".exe", ".com"))
+                                    or f.data.startswith(b"#!") or f.mode == _EXECUTABLE)
+        return self._runnable[path]
 
     def lookup(self, word: str, folder: str):
         w = word.replace("\\", "/")
