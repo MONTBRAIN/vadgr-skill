@@ -9,34 +9,21 @@ import hashlib
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 from commands.protections import check_records
 from gates.desk import Unjudged
 from ledger import gitcmd
 from ledger.control import MODE, Mode, mode_of
+from oracle.answers import listed as _listed
+from oracle.plans import RULING, Iteration, iterations  # noqa: F401  read here and by callers
 
-RULING = "2026-12-05T00:00:00Z"     # an iteration counts when it started after 2026-12-04
 FIVE = 5
-_PHASE = re.compile(r"^## Phase (\d+)\b")
-_IN_PHASE = "### The iterations in this phase"
-_VERSION = re.compile(r"`(\d+\.\d+\.\d+)`")
 _BRANCH = re.compile(r"\Avadgr/(\d+)\.(\d+)/(.+)\Z")
 # A comment, or a review not yet sent, decides nothing; any other state, even one not known
 # here, ends an earlier approval.
 _UNDECIDED = ("COMMENTED", "PENDING")
-_PAGE, _PAGES, _TIMEOUT_S = 100, 20, 600
-
-
-@dataclass(frozen=True)
-class Iteration:
-    phase: int
-    number: int
-    versions: dict[str, tuple[str, ...]]    # repository name -> each version of its column
-
-    @property
-    def name(self) -> str:
-        return f"{self.phase}.{self.number}"
+_TIMEOUT_S = 600
 
 
 class Pull(NamedTuple):
@@ -54,29 +41,6 @@ class Pull(NamedTuple):
 class Facts:
     pulls: tuple[Pull, ...]                  # each pull request of an iteration created after the ruling
     releases: dict[tuple[str, str], str]     # (repository name, version) -> published_at, published ones only
-
-
-# -- the plan -------------------------------------------------------------------------
-
-def iterations(text: str) -> list[Iteration]:
-    found, phase, inside, names = [], None, False, []
-    # What is in a code fence is an example, and no plan.
-    for line in re.sub(r"^```.*?^```\s*$", "", text, flags=re.MULTILINE | re.DOTALL).splitlines():
-        if re.match(r"^#{1,2} ", line):
-            at = _PHASE.match(line)
-            phase, inside = (int(at.group(1)) if at is not None else None), False
-        elif line.startswith("#"):
-            inside, names = line.strip() == _IN_PHASE and phase is not None, []
-        elif inside and line.startswith("|"):
-            cells = [c.strip() for c in line.strip().strip("|").split("|")]
-            if cells[0] == "#":
-                names = [c.strip("`") for c in cells]
-            elif cells[0].isdigit() and names:
-                versions = {n: tuple(_VERSION.findall(c)) for n, c in zip(names, cells) if n.startswith("vadgr")}
-                found.append(Iteration(phase, int(cells[0]), {n: v for n, v in versions.items() if v}))
-    if not found:
-        raise ValueError("PLANS.md names no iteration")
-    return found
 
 
 # -- one iteration ----------------------------------------------------------------------
@@ -164,23 +128,11 @@ def open_iteration(order: list[Iteration], facts: Facts) -> Iteration | None:
 
 # -- what GitHub records ----------------------------------------------------------------
 
-def _get(api, path: str) -> Any:
-    answer = api.get(path)
-    if answer.status != 200:
-        raise Unjudged(f"{path}: {answer.said}")
-    return answer.body
-
-
 def listed(api, path: str, *, until: str | None = None) -> list[dict]:
-    rows: list[dict] = []
-    for page in range(1, _PAGES + 1):
-        some = _get(api, f"{path}per_page={_PAGE}&page={page}")
-        if not isinstance(some, list) or not all(isinstance(r, dict) for r in some):
-            raise Unjudged(f"{path} cannot be read")
-        rows += some
-        if len(some) < _PAGE or (until is not None and some and str(some[-1].get("created_at")) < until):
-            return rows
-    raise Unjudged(f"{path} has more than {_PAGES} pages")
+    try:
+        return _listed(api, path, until=until)
+    except ValueError as exc:
+        raise Unjudged(str(exc)) from exc
 
 
 def _pulls(api, repo: str, owner: str, docs: bool) -> list[Pull]:
