@@ -1227,5 +1227,25 @@ class MoreRunnerTests(Text):
                 self.unfit(text, allow=tools, why="runs repository files")
 
 
+class GapSurvivorTests(Text):
+    def test_a_glob_stays_in_one_folder(self):
+        self.fits("tool t/*.sh", more={"t/sub/b.sh": "echo ok\n"})
+
+    def test_an_e_form_or_posix_spawn_with_no_environment(self):
+        named = Allow(tools=frozenset({"git"}), env=frozenset({"ZONE"}))
+        for call in ("os.execle('git', 'git')", "os.posix_spawn('git', ['git'])"):
+            with self.subTest(call=call):
+                self.assertIn("environment", ProcessTests.refused(self, f"import os\n{call}\n", allow=named))
+
+    def test_the_environment_of_an_e_form_is_not_an_item(self):
+        named = Allow(tools=frozenset({"sudo", "git"}), env=frozenset({"ZONE"}))
+        text = "import os\nos.execlpe('sudo', 'sudo', 'git', {'ZONE': '1'})\n"
+        self.assertEqual(ProcessTests.refused(self, text, allow=named), "")
+
+    def test_a_comparison_other_than_in(self):
+        refused = py({"m.py": "import os\nx = os.environ == {}\n"})[1].get("m.py", "")
+        self.assertIn("environment", refused)
+
+
 if __name__ == "__main__":
     unittest.main()
