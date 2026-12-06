@@ -1248,5 +1248,17 @@ class GapSurvivorTests(Text):
                 self.assertIn("environment", py({"m.py": f"import os\n{body}\n"})[1].get("m.py", ""))
 
 
+class SecondWordTests(Text):
+    def test_a_runner_s_second_word_is_a_whole_word(self):
+        tools = Allow(tools=frozenset({"go", "cargo", "npm"}))
+        for text in ("go vet ./internal/run", "cargo build --manifest-path x/test", "go build ./cmd/test",
+                     "npm ci --prefix web/start"):
+            with self.subTest(text=text):
+                self.fits(text, allow=tools)
+        for text in ("go test ./...", "npm --prefix ext run build", "cargo --locked r"):
+            with self.subTest(text=text):
+                self.unfit(text, allow=tools, why="runs repository files")
+
+
 if __name__ == "__main__":
     unittest.main()
