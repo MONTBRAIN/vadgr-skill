@@ -150,9 +150,11 @@ def _runner_name(word: str) -> str:
 
 
 def _runner(words: list) -> str | None:
-    """A runner anywhere in a command; a two-word runner's second word may be any later word of it."""
+    """A runner anywhere in a command; a two-word runner's second word may be any later word of it,
+    matched as the whole word, where the first word is matched by its last path segment."""
     names = [_runner_name(w) for w in words if w]
-    last = {name: j for j, name in enumerate(names)}      # each name's last place, so a head looks ahead once
+    # Each word's last place, so a head word looks ahead once.
+    last = {word: j for j, word in enumerate(w for w in words if w)}
     for j, name in enumerate(names):
         if name in _RUNNERS:
             return name
