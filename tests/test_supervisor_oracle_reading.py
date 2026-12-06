@@ -40,6 +40,11 @@ class HostAnswersTests(unittest.TestCase):
         self.assertEqual((run.code, run.out.strip()), (0, git(self.clone, "rev-parse", "HEAD").stdout.strip()))
         self.assertEqual(self.host.git("vadgr", "rev-parse", "--verify", "--quiet", "nothing^{commit}").code, 1)
 
+    def test_git_is_given_the_one_time_out(self):
+        with mock.patch.object(gitcmd, "run", wraps=gitcmd.run) as run:
+            self.host.git("vadgr", "rev-parse", "HEAD")
+        self.assertEqual(run.call_args.kwargs["timeout"], 600)
+
     def test_a_git_that_gives_no_exit_code_is_no_answer(self):
         for error in (gitcmd.GitTimeout(("log",), None, "no answer in 600 s"), FileNotFoundError("git")):
             with self.subTest(error=error), mock.patch.object(gitcmd, "run", side_effect=error):
@@ -144,6 +149,20 @@ class RegressionReadingTests(ReadCase):
         reading = self.read(None)
         self.assertNotIn("regression", [k for d in reading.defects for k in d.kinds])
         self.assertFalse(any("releases/tags/v0.8.0" in p for p in self.api.asked[asked:]))
+
+
+class HostReadingTests(ReadCase):
+    def test_the_default_branch_is_the_one_github_gives(self):
+        self.api.answers[f"repos/{FULL}"] = {"default_branch": "trunk"}
+        with self.assertRaisesRegex(ValueError, "cannot be fetched"):
+            self.read()
+
+    def test_one_set_of_answers_asks_what_never_changes_once_across_readings(self):
+        host = HostAnswers(self.home, self.api)
+        settings = {"docs": "MONTBRAIN/vadgr-docs", "products": [FULL]}
+        for _ in range(2):
+            R.read(self.home, settings, host, None, "2026-12-20T00:00:00Z")
+        self.assertEqual(self.api.asked.count(f"repos/{FULL}/commits/{self.tagged}/pulls"), 1)
 
 
 class TagTests(ReadCase):

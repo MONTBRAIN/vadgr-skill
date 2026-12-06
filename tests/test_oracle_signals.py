@@ -226,6 +226,8 @@ class KeptTests(unittest.TestCase):
         self.assertFalse(self.kept(path, {"merged_at": "x"}))
 
     def test_no_other_answer_is_kept(self):
+        merged = [{"merged_at": "2026-12-08T00:00:00Z", "base": {"ref": "master"}}]
+        self.assertFalse(self.kept(f"repos/other/vadgr/commits/{'a' * 40}/pulls", merged))
         for path in (f"repos/{FULL}/releases/tags/v1.0.0", f"repos/{FULL}/pulls?state=closed&per_page=100&page=1",
                      f"repos/other/vadgr/pulls/7/commits?per_page=100&page=1", f"repos/{FULL}"):
             self.assertFalse(self.kept(path, [{"sha": "a"}]), path)
@@ -253,6 +255,8 @@ class LineTests(CloneCase):
         self.assertEqual((line.ancestor(first, second), line.ancestor(second, first)), (True, False))
         with self.assertRaises(ValueError):
             line.ancestor("0123456789abcdef0123456789abcdef01234567", second)
+        with self.assertRaises(ValueError):
+            line.files(None, "0123456789abcdef0123456789abcdef01234567")      # a question that is not yes or no
         (self.c.path / ".git").rename(self.c.path / "moved")
         with self.assertRaises(ValueError):
             line.resolve(first[:8])

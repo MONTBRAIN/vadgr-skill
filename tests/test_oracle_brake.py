@@ -45,6 +45,10 @@ class BrakeTests(unittest.TestCase):
         self.assertEqual(run(two, DAY + SOAK).state, "on")
         self.assertEqual(run(two, DAY + SOAK + 1), Brake("off", None, None, ()))
 
+    def test_a_gap_of_exactly_one_soak_keeps_it(self):
+        got = run([defect(0), defect(DAY), defect(DAY + SOAK)], DAY + SOAK + 1)
+        self.assertEqual((got.state, got.tripped_at), ("on", at(DAY)))
+
     def test_a_third_event_inside_the_soak_keeps_it_and_since_and_adds_its_minor(self):
         got = run([defect(0, "0.7.8"), defect(DAY, "0.7.8"), defect(5 * DAY, "0.6.2")], 5 * DAY + 1)
         self.assertEqual(got, Brake("on", at(DAY), at(5 * DAY + SOAK), ("vadgr 0.6.2", "vadgr 0.7.8")))

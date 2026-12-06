@@ -20,6 +20,13 @@ class PlansTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             P.iterations("# Plan\n")
 
+    def test_another_table_of_a_phase_is_not_read(self):
+        # The plan's second phase has another table first; give it a header row of its own.
+        header = "| # | iteration | `vadgr` | `vadgr-mobile` | `vadgr-computer-use` | how it ends |\n|---|---|---|---|---|---|\n"
+        plan = PLANS.replace("### Not the table\n\n", "### Not the table\n\n" + header)
+        self.assertNotEqual(plan, PLANS)
+        self.assertEqual([i.versions for i in P.iterations(plan)], [i.versions for i in P.iterations(PLANS)])
+
     def test_the_gates_read_the_plan_with_the_same_objects(self):
         self.assertIs(M.iterations, P.iterations)
         self.assertIs(M.Iteration, P.Iteration)
