@@ -430,6 +430,9 @@ class PythonCommandTests(Text):
         self.unfit("python -m unittest discover", allow=EMPTY, why="runs repository files")
         self.unfit("python -m pkg", more=more, allow=EMPTY, why="__main__")
         self.unfit("python -m $MODULE", allow=EMPTY)
+        # A module the owner allows still runs from a folder whose files may shadow the standard library.
+        self.unfit("python -m zipfile x", more={"struct.py": ""}, allow=Allow(modules=frozenset({"zipfile"})),
+                   why="shadows", where="struct.py")
 
     def test_the_script_after_python(self):
         self.unfit("python t/x.sh", more={"t/x.sh": "echo\n"}, allow=EMPTY, why="another kind")
@@ -524,6 +527,25 @@ class DataTests(Text):
         tools = Allow(tools=frozenset({"find", "pip"}))
         self.fits("find . -name notes.txt", allow=tools)
         self.fits("pip install . --no-deps", allow=tools)
+
+    def test_a_word_with_a_quote_is_read_whole(self):
+        more = {"t/data": "x", "t/x.sh": ""}
+        tools = Allow(tools=frozenset({"trap", "eval"}))
+        for text in ('trap ". "t/data EXIT', 'eval "sudo "t/x.sh', "trap '.'' 't/data EXIT"):
+            with self.subTest(text=text):
+                self.unfit(text, more=more, allow=tools)
+
+
+class SizeTests(Text):
+    def test_a_large_input_is_read_in_a_few_seconds(self):
+        import time
+        many_lines = "echo $(x)\n" * 40000
+        many_words = "tool " + "go " * 10000 + "then " * 10000 + "\n"
+        heads = "then " * 20000 + "\n"
+        began = time.monotonic()
+        _, refused = flow(step("sh t/a.sh"), {"t/a.sh": many_lines + many_words + heads}, allow=TOOLS)
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertIn("line 40000:", refused.get("t/a.sh", ""))
 
 
 class EnvTests(Text):
@@ -717,7 +739,7 @@ class ProcessTests(unittest.TestCase):
                           ("import subprocess\nsubprocess.run(['./build.sh'], cwd='scripts')\n", "unresolved"),
                           ("import subprocess\nsubprocess.run(['env', 'python', 'tools/y.py'])\n", "unresolved"),
                           ("import subprocess\nsubprocess.run(['cmd', '/c', 'scripts\\\\x.bat'])\n", "unresolved"),
-                          ("import subprocess\nsubprocess.run(['bash', '-c', './tools/x.sh --go'])\n", "runs a repository file"),
+                          ("import subprocess\nsubprocess.run(['bash', '-c', './tools/x.sh --go'])\n", "unresolved"),
                           ("import os\nos.system('sh tools/x.sh')\n", "runs a repository file")):
             with self.subTest(text=text):
                 self.assertIn(why, self.refused(text, more))
@@ -729,6 +751,14 @@ class ProcessTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertTrue(self.refused(text, {"tools/x.sh": ""}, allow=git))
         self.assertEqual(self.refused("import os\nos.system('git log $HOME')\n", allow=git), "")
+
+    def test_a_list_with_a_shell_text_flag_does_not_fit(self):
+        more = {"t/x.bat": "", "t/x.ps1": ""}
+        echo = Allow(tools=frozenset({"echo"}))
+        for items in ('["cmd", "/c", "echo", "&", "t/x.bat"]', '["powershell", "-Command", "echo", ";", "t/x.ps1"]',
+                      '["bash", "-c", "echo ok"]', '["pwsh", "-c", "echo"]'):
+            with self.subTest(items=items):
+                self.assertIn("unresolved", self.refused(f"import subprocess\nsubprocess.run({items})\n", more, allow=echo))
 
     def test_a_list_is_one_command(self):
         git = Allow(tools=frozenset({"git"}))
