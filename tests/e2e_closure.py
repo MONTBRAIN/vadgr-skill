@@ -4,7 +4,10 @@ Each cell has a reference of its own: a search of every path of the tree in ever
 Python's own finder over the tree written to a folder, git's own pattern engine, and the command
 over a real manifest. Nothing is written on GitHub; the trees are in a folder the driver removes.
 
-    python tests/e2e_closure.py --evidence <dir>
+    python tests/e2e_closure.py --evidence <dir> [--cache <dir>]
+
+`--cache` keeps the fetched files by their git object id, which names their content, so a later run
+reads them again without asking GitHub.
 """
 
 from __future__ import annotations
@@ -82,7 +85,7 @@ class Lazy(dict):
         return value
 
 
-def main(evidence: Path) -> int:
+def main(evidence: Path, cache: Path | None = None) -> int:
     commit, dirty = head()
     run_id = "closure-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out = evidence / run_id
@@ -94,8 +97,8 @@ def main(evidence: Path) -> int:
         print(f"{cell_id}: {'pass' if passed else 'FAIL'} {datetime.now():%H:%M:%S}", flush=True)
 
     work = Path(tempfile.mkdtemp(prefix="vadgr-closure-"))
-    blobs = work / "blobs"
-    blobs.mkdir()
+    blobs = cache or work / "blobs"
+    blobs.mkdir(parents=True, exist_ok=True)
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     removed = False
 
@@ -109,6 +112,8 @@ def main(evidence: Path) -> int:
     def fetcher(full: str):
         def fetch(sha: str) -> bytes:
             cached = blobs / sha
+            if cached.exists() and _git_blob(cached.read_bytes()) != sha:
+                cached.unlink()
             if not cached.exists():
                 body = gh(f"repos/{full}/git/blobs/{sha}")
                 if body.get("encoding") != "base64":
@@ -328,6 +333,11 @@ def main(evidence: Path) -> int:
     return 0 if len(cells) == 6 and all(c["result"] == "pass" for c in cells) and removed else 1
 
 
+def _git_blob(data: bytes) -> str:
+    """The git object id of a file's bytes, which a cached file must still have."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
 def _executable(doc: dict):
     """Every executable text of a workflow: run, shell, with.script and the default shells."""
     if not isinstance(doc, dict):
@@ -461,4 +471,6 @@ def _git_lines(repo: Path, paths: list, env: dict) -> dict:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--evidence", type=Path, required=True)
-    sys.exit(main(parser.parse_args().evidence))
+    parser.add_argument("--cache", type=Path)
+    args = parser.parse_args()
+    sys.exit(main(args.evidence, args.cache))
