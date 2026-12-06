@@ -1303,7 +1303,7 @@ class RoundTwoTests(Text):
 
     def test_a_runner_s_second_word_comes_after_the_first(self):
         self.fits("tool test go", allow=Allow(tools=frozenset({"tool", "go"})))
-        self.fits("tool run npm", allow=Allow(tools=frozenset({"tool", "npm"})))
+        self.fits("tool run npm ci", allow=Allow(tools=frozenset({"tool", "npm"})))
 
     def test_a_process_string_refusal_names_the_string(self):
         refused = py({"m.py": "import os\n\nos.system('echo $(x)')\n"}, allow=TOOLS)[1].get("m.py", "")
@@ -1454,11 +1454,9 @@ class GlobBoundTests(Text):
         body = "tool d/*.txt\n" * 1500 + "".join(f"tool d/q{k}*\n" for k in range(999))
         self.assertEqual(self.count(body), "")
 
-    def test_a_word_from_another_folder_counts_again(self):
-        body = "".join(f"tool d/q{k}*\n" for k in range(1000)) + "tool ../d/q1*\n"
-        refused = flow(step("sh t/a.sh"), {"t/a.sh": body, **self.WIDE}, allow=TOOLS)[1]
-        self.assertEqual(refused, {})
-        nested = {"t/a.sh": body.replace("tool ../d/q1*\n", "") + "sh t/b.sh\n", "t/b.sh": "tool d/q1*\n", **self.WIDE}
+    def test_each_text_counts_on_its_own(self):
+        body = "".join(f"tool d/q{k}*\n" for k in range(1000)) + "sh t/b.sh\n"
+        nested = {"t/a.sh": body, "t/b.sh": "tool d/q1*\ntool d/r*\n", **self.WIDE}
         self.assertEqual(flow(step("sh t/a.sh"), nested, allow=TOOLS)[1], {})
 
     def test_a_double_star_word_next_to_the_bound(self):

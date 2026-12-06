@@ -62,6 +62,8 @@ _CMD_EXT = (".ps1",) + _PATHEXT
 # A `#!` line names one interpreter in a system folder, or `/usr/bin/env` and a name, with no argument.
 _HASH_BANG = re.compile(rb"#! ?(?:/bin/|/usr/bin/|/usr/local/bin/|/usr/bin/env )([A-Za-z0-9_.+-]+)\Z")
 _ENVIRON = frozenset({"os.environ", "os.environb"})
+# The names of folders one text's glob words may test, so a text of many glob words ends soon.
+_GLOB_BOUND = 1_000_000
 _ENVIRON_READS = frozenset({"get", "items", "keys", "values", "copy"})
 # The step `shell` values the script rule reads, and the shell each is: the names and GitHub's own forms.
 _SHELL_VALUES = {"bash": "sh", "sh": "sh", "pwsh": "pwsh", "powershell": "pwsh", "cmd": "cmd",
@@ -349,7 +351,8 @@ class _Walk:
         self.dirs: set = {""}
         self.base_names = {path.rsplit("/", 1)[-1].lower() for path in files}
         self._runnable: dict[str, bool] = {}
-        self._globs: dict = {}
+        self._globs: dict = {}                    # a glob path: the files it matches and the names it tests
+        self._glob_count, self._glob_read = 0, set()   # of the text being read: names tested, words read
         self.children: dict[str, set] = {}
         for path in files:
             self.lower.setdefault(path.lower(), []).append(path)
@@ -597,16 +600,19 @@ class _Walk:
         is not known; each line that does not fit is refused. `where`: the job and the step whose
         text it is, which each refusal of it names before its line. True when it names a Python
         interpreter or reaches a file that runs Python."""
-        named, outer = False, (self._at, self._at_label)
+        named, outer = False, (self._at, self._at_label, self._glob_count, self._glob_read)
+        self._glob_count, self._glob_read = 0, set()
         try:
             for number, line in enumerate(text.replace("\r\n", "\n").split("\n"), start=1):
                 self._at, self._at_label = f"{where}line {number}: ", label
                 try:
+                    if self._glob_count > _GLOB_BOUND:
+                        raise _Unfit(f"a line after the glob work of its text passed {_GLOB_BOUND:,}")
                     named |= self.line(label, line, folder, process, dialect)
                 except _Unfit as exc:
                     self.refuse(label, f"{exc}: unresolved")
         finally:
-            self._at, self._at_label = outer
+            self._at, self._at_label, self._glob_count, self._glob_read = outer
         return named
 
     def line(self, label: str, line: str, folder: str, process: bool, dialect: str | None) -> bool:
@@ -649,6 +655,9 @@ class _Walk:
         if runner:
             self.refuse(label, f"{runner}: runs repository files")
             return False
+        for k, s in enumerate(items):
+            if _runner_name(s) == "npm" and not (k + 1 < len(items) and items[k + 1] in _NPM_INSTALLS):
+                raise _Unfit(f"{s}: npm with no install right after it, which may run the package's scripts")
         targets = [t.text for _, _, t in redirects if t is not None]
         fold = (lambda s: s) if dialect == "sh" else str.upper     # the case each shell reads names in
         changed = next((s for s in items + targets if s.lower() in _FOLDER or any(n in fold(s) for n in _JOB_ENV)
@@ -700,8 +709,6 @@ class _Walk:
         tools = self.allow.tools if dialect in ("sh", None) else {t.lower() for t in self.allow.tools}
         if name in _INTERPRETER_WORDS or (word if dialect in ("sh", None) else word.lower()) not in tools:
             raise _Unfit(f"{word}: not a tool script_tools names")
-        if _runner_name(word) == "npm" and not (args and args[0].text in _NPM_INSTALLS):
-            raise _Unfit(f"{word}: a command of npm other than an install, which may run the package's scripts")
         self.data(label, args, folder)
         return False
 
@@ -732,12 +739,13 @@ class _Walk:
         return False
 
     def runnable_file(self, path: str) -> bool:
-        """Whether a step could run a file of the tree: a script extension, a `#!` first line or an
-        executable mode. Read once, and only for a file a word reaches, so no other file is read."""
+        """Whether a step could run a file of the tree: a script extension, an executable mode, a link
+        or a submodule, whose target the rule does not follow, or a `#!` first line. Read once, and
+        only for a file a word reaches, so no other file is read."""
         if path not in self._runnable:
             f = self.files[path]
             self._runnable[path] = (path.lower().endswith(_SCRIPT_EXT + (".exe", ".com"))
-                                    or f.data.startswith(b"#!") or f.mode == _EXECUTABLE)
+                                    or f.mode in (_EXECUTABLE, _LINK, _SUBMODULE) or f.data.startswith(b"#!"))
         return self._runnable[path]
 
     def lookup(self, word: str, folder: str):
@@ -761,20 +769,49 @@ class _Walk:
         if not ("*" in w or "?" in w) or "$" in w or re.match(r"[A-Za-z]:", w):
             return []
         path = posixpath.normpath(posixpath.join(folder, w))
-        if path not in self._globs:
-            self._globs[path] = self.walk(path.lower().split("/"))
-        return self._globs[path]
+        if path in self._globs:
+            found, cost = self._globs[path]
+        else:
+            found, cost = self.walk(path.lower().split("/"), _GLOB_BOUND - self._glob_count)
+            if found is not None:                       # a walk the bound ended is not kept
+                self._globs[path] = found, cost
+        if (folder, word) not in self._glob_read:      # a word read again from its folder counts nothing
+            self._glob_read.add((folder, word))
+            self._glob_count += cost
+        if self._glob_count > _GLOB_BOUND:
+            raise _Unfit(f"{word}: the glob work of this text passes {_GLOB_BOUND:,}")
+        return found
 
-    def walk(self, patterns: list) -> list:
-        """The files whose names match the patterns one by one, read folder by folder from the top, so
-        only the folders the patterns reach are read."""
-        places = [""]
+    def walk(self, patterns: list, budget: int):
+        """The files whose names match the patterns one by one, read folder by folder from the top, and
+        the names tested, each name of a folder against one pattern; a `**` pattern before another is
+        any number of folders, none included, and tests the names of each folder it walks. None for
+        the files when the names tested pass `budget`, which ends the walk there."""
+        places, cost = [""], 0
         for k, pattern in enumerate(patterns):
-            held = self.files if k == len(patterns) - 1 else self.dirs
-            places = [found for place in places for child in self.children.get(place, ())
-                      if _wildcard(pattern, child.lower())
-                      and (found := f"{place}/{child}" if place else child) in held]
-        return places
+            last = k == len(patterns) - 1
+            if pattern == "**" and not last:
+                walked, stack = [], list(reversed(places))
+                while stack:
+                    place = stack.pop()
+                    walked.append(place)
+                    names = sorted(self.children.get(place, ()))
+                    cost += len(names)
+                    if cost > budget:
+                        return None, cost
+                    stack += [d for d in (f"{place}/{n}" if place else n for n in reversed(names)) if d in self.dirs]
+                places = walked
+                continue
+            held, reached = self.files if last else self.dirs, []
+            for place in places:
+                names = self.children.get(place, ())
+                cost += len(names)
+                if cost > budget:
+                    return None, cost
+                reached += [found for child in names if _wildcard(pattern, child.lower())
+                            and (found := f"{place}/{child}" if place else child) in held]
+            places = reached
+        return places, cost
 
     def matches(self, word: str, folder: str, extensions: tuple) -> list:
         """Each file a script word names: as written, and with the extensions a shell adds."""
@@ -1206,11 +1243,15 @@ class _Walk:
         if _name(words[0]) in _RUNS_OTHERS and any(w is None for w in words[1:]):
             self.refuse(label, f"{qual}(): an argument that is not a literal after {words[0]}, unresolved")
             return
+        outer = (self._glob_count, self._glob_read)
+        self._glob_count, self._glob_read = 0, set()   # a list is a text of its own
         try:
             parsed = [_Word("", built=True) if w is None else self.item(w) for w in words]
             self.command(label, [("word", p) for p in parsed], "", True, None)
         except _Unfit as exc:
             self.refuse(label, f"{qual}(): {exc}: unresolved")
+        finally:
+            self._glob_count, self._glob_read = outer
 
     def item(self, text: str) -> _Word:
         """One literal item of a process list as one word; an item with white space as a quoted part."""
