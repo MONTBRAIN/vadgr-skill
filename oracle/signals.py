@@ -1,23 +1,19 @@
-"""The signals of the oracle: whether the system shipped a defect, read from git, GitHub and the
-cell records, never from what it says of itself."""
+"""The signals of the oracle: whether the system shipped a defect, read from git's and GitHub's
+answers, never from what it says of itself. The one signal that lives on the ledger, the
+regression, is the host's."""
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
-from gates.desk import Unjudged
-from gates.items import Item, current
-from gates.mode import RULING, Iteration, listed
-from ledger import gitcmd
-from ledger.records import Record
+from oracle.answers import Answers, listed
 from oracle.paths import pinned, source
+from oracle.plans import RULING, Iteration
 
 START = RULING
-_TIMEOUT_S = 300
 _PAGE, _PAGES = 100, 20
 _EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 _VERSION = re.compile(r"\Av(\d+)\.(\d+)\.(\d+)\Z")
@@ -32,20 +28,11 @@ _FAILED = ("failure", "timed_out", "startup_failure")
 # commit dated a day before the start or earlier never counts.
 _SLACK_S = 86400
 
-# What never changes once a pull request is merged, kept for the life of the process: its
-# commits and its files by (repository, number), and a commit's merge times by (repository, sha)
-# once a merged pull request contains it.
-_COMMITS: dict[tuple[str, int], list[dict]] = {}
-_FILES: dict[tuple[str, int], list[str]] = {}
-_MERGED: dict[tuple[str, str], list[str]] = {}
-
-
 @dataclass(frozen=True)
 class Repo:
     name: str          # the column of the plan, `vadgr`
     full: str          # `MONTBRAIN/vadgr`
-    clone: Path
-    head: str          # the ref of the upstream's default branch in the clone
+    head: str          # the ref of the upstream's default branch in the product's history
     tags: str          # the ref prefix of the upstream's tags in the clone
     base: str          # the name of the default branch on GitHub
 
@@ -82,8 +69,8 @@ def _seconds(when: str) -> float:
     return datetime.strptime(when, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
 
 
-def _get(api, path: str, missing: bool = False) -> Any:
-    answer = api.get(path)
+def _get(answers: Answers, path: str, missing: bool = False) -> Any:
+    answer = answers.get(path)
     if missing and answer.status == 404:
         return None
     if answer.status != 200:
@@ -94,8 +81,8 @@ def _get(api, path: str, missing: bool = False) -> Any:
 class Line:
     """The first-parent commits of the default branch, oldest first, and what git says of them."""
 
-    def __init__(self, repo: Repo):
-        self.repo = repo
+    def __init__(self, repo: Repo, answers: Answers):
+        self.repo, self.answers = repo, answers
         self.commits: list[str] = []
         self.dates: dict[str, str] = {}
         self.parents: dict[str, list[str]] = {}
@@ -114,11 +101,12 @@ class Line:
             self.bounded[sha] = highest
         self._versions: list[tuple[tuple[int, int, int], str, str]] | None = None
 
-    def _git(self, *args: str, check: bool = True) -> str:
-        try:
-            return gitcmd.run(self.repo.clone, *args, timeout=_TIMEOUT_S, check=check).stdout
-        except gitcmd.GitError as exc:
-            raise ValueError(str(exc)) from exc
+    def _git(self, *args: str) -> str:
+        """Git's output; any exit but 0 is no answer."""
+        run = self.answers.git(self.repo.name, *args)
+        if run.code != 0:
+            raise ValueError(f"git {' '.join(args)}: {run.err.strip() or f'exit {run.code}'}")
+        return run.out
 
     def since(self, start: str) -> list[str]:
         """The line commits whose time can be from the start on."""
@@ -127,10 +115,10 @@ class Line:
 
     def _answer(self, *args: str) -> bool:
         """Exit 0 is yes and 1 is no; anything else is git failing, which is no answer."""
-        out = gitcmd.run(self.repo.clone, *args, timeout=_TIMEOUT_S, check=False)
-        if out.returncode not in (0, 1):
-            raise ValueError(f"git {' '.join(args)}: {out.stderr.strip()}")
-        return out.returncode == 0
+        run = self.answers.git(self.repo.name, *args)
+        if run.code not in (0, 1):
+            raise ValueError(f"git {' '.join(args)}: {run.err.strip() or f'exit {run.code}'}")
+        return run.code == 0
 
     def resolve(self, ref: str) -> str | None:
         args = ("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
@@ -177,6 +165,10 @@ class Line:
     def tag(self, name: str) -> str | None:
         return next((commit for _, n, commit in self.versions() if n == name), None)
 
+    def has(self, path: str) -> bool:
+        """Whether the tip of the default branch has that file."""
+        return bool(self._git("ls-tree", "--name-only", self.repo.head, "--", path).strip())
+
     def minor_of(self, sha: str) -> str:
         """The lowest version tag that contains the commit, or "" when none does."""
         return next((name[1:] for _, name, commit in self.versions() if self.ancestor(sha, commit)), "")
@@ -191,24 +183,18 @@ class Line:
 class Times:
     """GitHub's clock, the one seam to it: every time a signal carries comes from here."""
 
-    def __init__(self, api, repo: Repo, line: Line):
-        self.api, self.repo, self.line = api, repo, line
+    def __init__(self, answers: Answers, repo: Repo, line: Line):
+        self.answers, self.repo, self.line = answers, repo, line
         self._merged: dict[str, list[str]] = {}
 
     def _merges(self, sha: str) -> list[str]:
-        """The merge times of the merged pull requests that contain it. One that has some keeps
-        them; one that has none may gain one, and is read again at the next reading."""
-        kept = _MERGED.get((self.repo.full, sha))
-        if kept is not None:
-            return kept
+        """The merge times of the merged pull requests that contain it, asked once in a reading: a
+        pull request merged while it reads counts at the next reading."""
         if sha not in self._merged:
-            rows = _get(self.api, f"repos/{self.repo.full}/commits/{sha}/pulls")
+            rows = _get(self.answers, f"repos/{self.repo.full}/commits/{sha}/pulls")
             if not isinstance(rows, list):
                 raise ValueError(f"the pull requests of {sha[:8]} cannot be read")
-            self._merged[sha] = sorted(str(p["merged_at"]) for p in rows if isinstance(p, dict) and p.get("merged_at")
-                                       and isinstance(p.get("base"), dict) and p["base"].get("ref") == self.repo.base)
-            if self._merged[sha]:
-                _MERGED[(self.repo.full, sha)] = self._merged[sha]
+            self._merged[sha] = sorted(str(p["merged_at"]) for p in rows if _merged_into(p, self.repo.base))
         return self._merged[sha]
 
     def commit(self, sha: str) -> str:
@@ -219,10 +205,10 @@ class Times:
 
     def tag(self, tag: str, commit: str) -> str | None:
         found = []
-        release = _get(self.api, f"repos/{self.repo.full}/releases/tags/{tag}", missing=True)
+        release = _get(self.answers, f"repos/{self.repo.full}/releases/tags/{tag}", missing=True)
         if isinstance(release, dict) and isinstance(release.get("published_at"), str):
             found.append(release["published_at"])
-        found += [str(r.get("created_at")) for r in runs(self.api, self.repo.full, branch=tag)
+        found += [str(r.get("created_at")) for r in runs(self.answers, self.repo.full, branch=tag)
                   if r.get("event") == "push" and r.get("head_sha") == commit
                   and isinstance(r.get("head_repository"), dict) and r["head_repository"].get("full_name") == self.repo.full]
         floor = self.commit(commit)
@@ -231,12 +217,34 @@ class Times:
         return None if self._merges(commit) else floor
 
 
-def _updated(api, path: str) -> list[dict]:
+def _merged_into(pull: Any, base: str) -> bool:
+    return (isinstance(pull, dict) and bool(pull.get("merged_at")) and isinstance(pull.get("base"), dict)
+            and pull["base"].get("ref") == base)
+
+
+_PAGES_OF_A_PULL = re.compile(r"\Arepos/(?P<full>[^/]+/[^/]+)/pulls/\d+/(?:commits|files)\?per_page=\d+&page=\d+\Z")
+_PULLS_OF_A_COMMIT = re.compile(r"\Arepos/(?P<full>[^/]+/[^/]+)/commits/[0-9a-f]{40}/pulls\Z")
+
+
+def kept(repo: Repo, path: str, answer: Any) -> bool:
+    """Whether an answer of that repository never changes once given: a page of the commits or the
+    files of a pull request, which the rules ask only of merged ones, and the pull requests of a
+    commit once one of them is merged into the default branch."""
+    if answer.status != 200:
+        return False
+    pages, pulls = _PAGES_OF_A_PULL.match(path), _PULLS_OF_A_COMMIT.match(path)
+    if pages is not None:
+        return pages["full"] == repo.full
+    return (pulls is not None and pulls["full"] == repo.full and isinstance(answer.body, list)
+            and any(_merged_into(p, repo.base) for p in answer.body))
+
+
+def _updated(answers: Answers, path: str) -> list[dict]:
     """Pull requests by their last update, newest first, every page down to one that ends before
     the start: a pull request merged from the start on was updated from then on."""
     rows: list[dict] = []
     for page in range(1, _PAGES + 1):
-        some = _get(api, f"{path}per_page={_PAGE}&page={page}")
+        some = _get(answers, f"{path}per_page={_PAGE}&page={page}")
         if not isinstance(some, list) or not all(isinstance(r, dict) for r in some):
             raise ValueError(f"{path} cannot be read")
         rows += some
@@ -245,36 +253,30 @@ def _updated(api, path: str) -> list[dict]:
     raise ValueError(f"{path} has more than {_PAGES} pages")
 
 
-def _every(api, path: str) -> list[dict]:
-    try:
-        return listed(api, path)
-    except Unjudged as exc:
-        raise ValueError(str(exc)) from exc
-
-
 class Pulls:
     """The repository's pull requests merged into the default branch from the start, and their
-    commits and files, which never change once merged and so are read once per process."""
+    commits and files, each asked once in a reading."""
 
-    def __init__(self, api, repo: Repo):
-        self.api, self.repo = api, repo
-        rows = _updated(api, f"repos/{repo.full}/pulls?state=closed&base={repo.base}&sort=updated&direction=desc&")
+    def __init__(self, answers: Answers, repo: Repo):
+        self.answers, self.repo = answers, repo
+        rows = _updated(answers, f"repos/{repo.full}/pulls?state=closed&base={repo.base}&sort=updated&direction=desc&")
         self.merged = [p for p in rows if isinstance(p.get("merged_at"), str) and p["merged_at"] >= START]
+        self._commits: dict[int, list[dict]] = {}
+        self._files: dict[int, list[str]] = {}
 
     def commits(self, number_: int) -> list[dict]:
-        key = (self.repo.full, number_)
-        if key not in _COMMITS:
-            _COMMITS[key] = _every(self.api, f"repos/{self.repo.full}/pulls/{number_}/commits?")
-        return _COMMITS[key]
+        if number_ not in self._commits:
+            self._commits[number_] = listed(self.answers, f"repos/{self.repo.full}/pulls/{number_}/commits?")
+        return self._commits[number_]
 
     def files(self, number_: int) -> list[str]:
         """Every path the pull request changed, both names of a rename, whatever its merge method
         kept on the line."""
-        key = (self.repo.full, number_)
-        if key not in _FILES:
-            rows = _every(self.api, f"repos/{self.repo.full}/pulls/{number_}/files?")
-            _FILES[key] = [str(f[k]) for f in rows for k in ("filename", "previous_filename") if isinstance(f.get(k), str)]
-        return _FILES[key]
+        if number_ not in self._files:
+            rows = listed(self.answers, f"repos/{self.repo.full}/pulls/{number_}/files?")
+            self._files[number_] = [str(f[k]) for f in rows for k in ("filename", "previous_filename")
+                                    if isinstance(f.get(k), str)]
+        return self._files[number_]
 
     def of(self, sha: str) -> dict | None:
         return next((p for p in self.merged if p.get("merge_commit_sha") == sha), None)
@@ -283,14 +285,14 @@ class Pulls:
         return next((p for p in self.merged if p.get("number") == n), None)
 
 
-def runs(api, full: str, *, branch: str | None = None, workflow: str | None = None) -> list[dict]:
+def runs(answers: Answers, full: str, *, branch: str | None = None, workflow: str | None = None) -> list[dict]:
     """The runs of a repository, by tag or branch or of one workflow, every page, with the
     total GitHub gives checked."""
     path = (f"repos/{full}/actions/workflows/{workflow}/runs?created=%3E%3D{START[:10]}&" if workflow
             else f"repos/{full}/actions/runs?branch={branch}&")
     rows: list[dict] = []
     for page in range(1, _PAGES + 1):
-        body = _get(api, f"{path}per_page={_PAGE}&page={page}")
+        body = _get(answers, f"{path}per_page={_PAGE}&page={page}")
         some = body.get("workflow_runs") if isinstance(body, dict) else None
         total = body.get("total_count") if isinstance(body, dict) else None
         if not isinstance(some, list) or type(total) is not int:
@@ -412,7 +414,7 @@ def quiet(repo: Repo, line: Line, times, minors: list[Minor], pulls: Pulls) -> l
     return found
 
 
-def failed(repo: Repo, line: Line, all_runs: list[dict], api) -> list[Signal]:
+def failed(repo: Repo, line: Line, all_runs: list[dict], answers: Answers) -> list[Signal]:
     """The verdict of each line commit is its first run that was not cancelled or skipped, as its
     first attempt ended; a run not completed is no verdict yet."""
     first: dict[str, dict] = {}
@@ -427,57 +429,12 @@ def failed(repo: Repo, line: Line, all_runs: list[dict], api) -> list[Signal]:
         if r.get("status") != "completed":
             continue
         if int(r.get("run_attempt") or 1) > 1:
-            r = _get(api, f"repos/{repo.full}/actions/runs/{r.get('id')}/attempts/1")
+            r = _get(answers, f"repos/{repo.full}/actions/runs/{r.get('id')}/attempts/1")
             if not isinstance(r, dict):
                 raise ValueError(f"the first attempt of run {sha[:8]} cannot be read")
         at = str(r.get("created_at"))
         if r.get("conclusion") in _FAILED and at >= START:
             found.append(Signal("failed-gate", repo.name, line.minor_of(sha), at, frozenset({sha}), 1, f"failed-gate:{r.get('id')}"))
-    return found
-
-
-def regressions(records: list[Record], releases: dict[tuple[str, str], str]) -> list[Signal]:
-    """A cell that passed in an earlier released version and fails in a later one."""
-    released: dict[str, Item] = {}
-    for r in records:
-        if r.kind == "item" and not r.opaque and isinstance(r.body.get("item"), str):
-            item = current(records, r.body["item"])
-            if item is not None and item.state == "released" and number(item.minor) is not None:
-                released[item.item] = item
-    results: dict[str, dict[tuple[str, str], tuple[str, str]]] = {}
-    for name in released:
-        # The oldest first by when each was written, as obligations/state.py reads them: records of
-        # several hosts come in no order of time.
-        rows = [r for r in records if r.kind == "cell" and not r.opaque and r.body.get("item") == name
-                and isinstance(r.body.get("cells"), dict) and isinstance(r.body.get("definitions"), dict)]
-        cells = [r.body for r in sorted(rows, key=lambda r: r.at or "")]
-        if not cells:
-            continue
-        tree = cells[-1].get("qualified")
-        mine: dict[tuple[str, str], tuple[str, str]] = {}
-        for body in cells:
-            if body.get("qualified") != tree:
-                continue
-            for cell, row in body["cells"].items():
-                if isinstance(row, dict):
-                    mine[(str(body.get("platform")), cell)] = (str(row.get("result")), str(body["definitions"].get(cell)))
-        results[name] = mine
-    found = []
-    by_repo: dict[str, list[Item]] = {}
-    for item in released.values():
-        by_repo.setdefault(item.repo, []).append(item)
-    for full, items in by_repo.items():
-        items.sort(key=lambda i: number(i.minor))
-        for n, later in enumerate(items):
-            at = releases.get((full, later.minor))
-            if at is None or at < START:
-                continue
-            for (platform, cell), (result, definition) in sorted(results.get(later.item, {}).items()):
-                if result != "fail":
-                    continue
-                if any(results.get(earlier.item, {}).get((platform, cell)) == ("pass", definition) for earlier in items[:n]):
-                    found.append(Signal("regression", full.rpartition("/")[2], later.minor, at, frozenset({later.head}), 1,
-                                        f"regression:{later.item}:{platform}:{cell}"))
     return found
 
 

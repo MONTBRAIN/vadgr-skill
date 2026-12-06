@@ -137,28 +137,5 @@ class ComputeTests(ReadCase):
         self.assertIn("regression:x:linux:A1", [k for d in self.computed((extra,)).defects for k in d.sources])
 
 
-class RegressionTests(ReadCase):
-    def records(self):
-        def item(name, minor):
-            return {"item": name, "epoch": 1, "state": "released", "head": name * 40, "from": "", "why": "", "phase": 4,
-                    "iteration": 1, "repo": FULL, "minor": minor}
-
-        def cell(name, result):
-            return {"item": name, "platform": "linux", "head": name * 40, "qualified": "q" + name,
-                    "cells": {"A1": {"result": result}}, "definitions": {"A1": "d1"}}
-
-        rows = [("item", item("a", "0.7.0")), ("cell", cell("a", "pass")), ("item", item("b", "0.8.0")), ("cell", cell("b", "fail"))]
-        return [Record(f"h1-{n}", "h1", kind, "2026-12-05T00:00:00Z", body) for n, (kind, body) in enumerate(rows)]
-
-    def test_records_none_reads_no_regression(self):
-        for minor, at in (("0.7.0", "2026-12-08T00:00:00Z"), ("0.8.0", "2026-12-12T00:00:00Z")):
-            self.api.answers[f"repos/{FULL}/releases/tags/v{minor}"] = {"published_at": at}
-        self.assertIn("regression:b:linux:A1", [d.key for d in self.read(self.records()).defects])
-        asked = len(self.api.asked)
-        reading = self.read(None)
-        self.assertNotIn("regression", [k for d in reading.defects for k in d.kinds])
-        self.assertFalse(any("releases/tags/v0.8.0" in p for p in self.api.asked[asked:]))
-
-
 if __name__ == "__main__":
     unittest.main()

@@ -41,7 +41,8 @@ from fleet.hand import Hand  # noqa: E402
 from fleet.judge import Judge  # noqa: E402
 from fleet.relay import Relay  # noqa: E402
 from oracle.brake import Oracle  # noqa: E402
-from oracle.read import read as oracle_read  # noqa: E402
+from supervisor.oracle_reading import HostAnswers  # noqa: E402
+from supervisor.oracle_reading import read as oracle_read  # noqa: E402
 from fleet.watch import Watch  # noqa: E402
 from ledger import gitcmd  # noqa: E402
 from gates.desk import Unjudged  # noqa: E402
@@ -205,7 +206,9 @@ def oracle_chore(home: Path, api, ledger: Ledger, judging: LedgerView, view: Led
                  constants: Callable[[], dict], raise_it: Callable[[str, str], None]) -> Oracle:
     """The oracle of this host's clones, which acts only while this host holds the lease and HALT
     is absent. Its own thread does the reading and never fetches into the ledger clone, which only
-    the cycle fetches; it works from the records the cycle fetched last."""
+    the cycle fetches; it works from the records the cycle fetched last. One set of the host's answers
+    serves every reading, so what never changes is asked once."""
+    answers = HostAnswers(home, api)
 
     def github_now() -> str:
         when = github_time(api)
@@ -228,7 +231,7 @@ def oracle_chore(home: Path, api, ledger: Ledger, judging: LedgerView, view: Led
             settings = settings_of(judging)
         except Unjudged as exc:
             raise ValueError(str(exc)) from exc
-        return oracle_read(home, settings, api, mine_and_theirs(), github_now(), first_seen)
+        return oracle_read(home, settings, answers, mine_and_theirs(), github_now(), first_seen)
 
     return Oracle(record=lambda kind, body: conductor_record(ledger, kind, body), records=records, reading=reading,
                   constants=constants, holds=lambda: may_act() and view.halted() is None, raise_it=raise_it,
