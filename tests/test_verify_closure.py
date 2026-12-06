@@ -1243,8 +1243,9 @@ class GapSurvivorTests(Text):
         self.assertEqual(ProcessTests.refused(self, text, allow=named), "")
 
     def test_a_comparison_other_than_in(self):
-        refused = py({"m.py": "import os\nx = os.environ == {}\n"})[1].get("m.py", "")
-        self.assertIn("environment", refused)
+        for body in ("x = os.environ == {}", "x = {} == os.environ", "x = 'HOME' in os.environ != {}"):
+            with self.subTest(body=body):
+                self.assertIn("environment", py({"m.py": f"import os\n{body}\n"})[1].get("m.py", ""))
 
 
 if __name__ == "__main__":
