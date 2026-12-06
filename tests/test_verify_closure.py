@@ -69,6 +69,30 @@ class TreeTests(unittest.TestCase):
                 self.assertIn("tools/x.sh", refused)
 
 
+class ShapeTests(unittest.TestCase):
+    def test_a_workflow_of_an_unexpected_shape(self):
+        for doc in ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  - a\n",
+                    "on: workflow_dispatch\npermissions:\n  contents: write\ndefaults:\n  run: x\njobs:\n  a:\n"
+                    "    runs-on: x\n    steps:\n      - run: echo ok\n",
+                    "on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: x\n"
+                    "    defaults: x\n    steps:\n      - run: echo ok\n",
+                    "on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: x\n"
+                    "    steps: x\n"):
+            with self.subTest(doc=doc):
+                _, refused = flow(doc)
+                self.assertIn(WF, refused)
+
+    def test_python_nested_too_deep(self):
+        for text in ("x = " + "(" * 2000 + ")" * 2000 + "\n", "x = a" + ".b" * 5000 + "\n"):
+            with self.subTest(n=len(text)):
+                self.assertIn("m.py", py({"m.py": text})[1])
+
+    def test_a_code_entry_that_is_not_a_string(self):
+        found, refused = roots(mk({"a.py": ""}), [], [5, ["x"]])
+        self.assertEqual(found, {})
+        self.assertEqual(len(refused), 2)
+
+
 class RootTests(unittest.TestCase):
     CONSTANTS = {"expression_allow": [], "action_allow": {}, "set_two_environments": [],
                  "set_one_workflows": {"r": []}}
@@ -145,6 +169,14 @@ class WorkflowTests(unittest.TestCase):
                     _, refused = flow(doc)
                     self.assertIn("dynamic", refused.get(WF, ""))
 
+    def test_the_last_setup_python_decides_and_python_reached_through_files(self):
+        later = SETUP + SETUP.replace("3.12", "3.13")
+        self.assertIn("setup-python", flow(step("python t.py"), {"t.py": ""}, steps_prefix=later)[1][WF])
+        more = {"t/a.sh": "python t/x.py\n", "t/x.py": "", "t/tool": File("100755", b"#!/usr/bin/env python3\n")}
+        self.assertIn("setup-python", flow(step("sh t/a.sh"), more, steps_prefix="")[1][WF])
+        self.assertIn("setup-python", flow(step("./t/tool"), more, steps_prefix="")[1][WF])
+        self.assertEqual(flow(step("sh t/a.sh"), more)[1], {})
+
     def test_a_job_that_runs_python_sets_up_the_pinned_one_first(self):
         more = {"t.py": ""}
         _, refused = flow(step("python t.py"), more)
@@ -212,6 +244,38 @@ class ScriptTests(unittest.TestCase):
                            (". t/b.sh", "t/b.sh"), ("source t/b.sh", "t/b.sh"), (". t/env", "t/env"), ("source t/env", "t/env"), ("Import-Module t/c.ps1", "t/c.ps1")):
             with self.subTest(text=text, want=want):
                 self.joins(text, more, want)
+
+    def test_a_shebang_and_comments_are_not_read(self):
+        more = {"t/a.sh": "#!/bin/sh\n# run the python tests later\nsh t/b.sh  # then the rest\n", "t/b.sh": ""}
+        found, refused = flow(step("sh t/a.sh"), more)
+        self.assertIn("t/b.sh", found.files)
+        self.assertEqual(refused, {})
+        found, refused = flow(step("echo ok  # python t/missing.py"))
+        self.assertEqual(refused, {})
+
+    def test_a_sourced_file_anywhere(self):
+        more = {"t/env": "#!/bin/sh\n", "t/cleanup": "#!/bin/sh\n"}
+        for text, want in (("X=1 source t/env", "t/env"), ("trap '. t/cleanup' EXIT", "t/cleanup"),
+                           ("X=1 . t/env", "t/env")):
+            with self.subTest(text=text):
+                found, refused = flow(step(text), more)
+                self.assertIn(want, found.files)
+                self.assertEqual(refused, {})
+        self.assertEqual(flow(step("pip install . --no-deps"))[1], {})
+
+    def test_a_case_difference_on_an_executable(self):
+        self.assertIn("case", self.refuses("./T/Deploy", {"t/deploy": File("100755", b"#!/bin/sh\n")}))
+
+    def test_environment_names_in_the_text(self):
+        for text in ("export PYTHONPATH=vendor", "BASH_ENV=t/e bash -c 'echo ok'", "NODE_OPTIONS=--require=x node"):
+            with self.subTest(text=text):
+                self.refuses(text)
+
+    def test_runners_after_assignments_and_wrappers(self):
+        for text in ("CI=1 pytest", "sudo pytest", "exec pytest", "env X=1 pytest", "time pytest",
+                     "nice -n 5 pytest", "npm --prefix extension run build", "PYTHONUTF8=1 npm run build"):
+            with self.subTest(text=text):
+                self.assertIn("runs repository files", self.refuses(text))
 
     def test_a_data_path_ending_in_python_is_not_an_interpreter(self):
         found, refused = flow(step("tool provision --output build/wheels/python"))
@@ -347,6 +411,14 @@ class ImportTests(unittest.TestCase):
         self.assertIn("not source", py({"m.py": "import a\n", "a.pyc": ""})[1]["m.py"])
         self.assertIn("namespace", py({"m.py": "import a.b\n", "a/b.py": ""})[1]["m.py"])
 
+    def test_star_imports(self):
+        files = {"m.py": "from pkg import *\n", "pkg/__init__.py": "__all__ = ['sub']\n", "pkg/sub.py": ""}
+        self.assertIn("dynamic", py(files)[1]["m.py"])
+        for text in ("from subprocess import *\n", "from os import *\n", "from pty import *\n", "from asyncio import *\n"):
+            with self.subTest(text=text):
+                self.assertIn("dynamic", py({"m.py": text})[1]["m.py"])
+        self.assertEqual(py({"m.py": "from json import *\n"})[1], {})
+
     def test_the_standard_library(self):
         found, refused = py({"m.py": "import json, os.path\nfrom collections import abc\n"})
         self.assertEqual(found.files, {"m.py": ROOT})
@@ -429,6 +501,17 @@ class ProcessTests(unittest.TestCase):
                           ("import os\nos.system('sh tools/x.sh')\n", "runs a repository file")):
             with self.subTest(text=text):
                 self.assertIn(why, self.refused(text, more))
+
+    def test_every_argument_of_exec_and_spawn(self):
+        more = {"scripts/deploy": File("100755", b"#!/bin/sh\n")}
+        for text in ("import os\nos.execlp('env', 'env', 'sh', 'scripts/deploy')\n",
+                     "import os\nos.spawnlp(os.P_WAIT, 'nice', 'nice', 'scripts/deploy')\n",
+                     "import os, sys\nos.execv('/usr/bin/env', sys.argv)\n"):
+            with self.subTest(text=text):
+                self.assertTrue(self.refused(text, more))
+
+    def test_an_executable_keyword(self):
+        self.assertIn("unresolved", self.refused("import subprocess\nsubprocess.run(['x'], executable='scripts/deploy')\n"))
 
     def test_a_working_folder_for_a_process(self):
         self.assertIn("cwd", self.refused("import subprocess\nsubprocess.run(['git', 'log'], cwd='x')\n"))
@@ -533,6 +616,12 @@ class CliTests(unittest.TestCase):
         r = self.cli({"verify/a.py": ("100644", b"import json\n")}, owners_text=self.OWNERS)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn('closure ["verify/a.py","root"]', r.stdout)
+
+    def test_a_code_owners_file_that_is_a_link(self):
+        files = {"verify/a.py": ("100644", b""), ".github/CODEOWNERS": ("120000", self.OWNERS.encode())}
+        r = self.cli(files)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn('".github/CODEOWNERS"', r.stdout)
 
     def test_a_refusal(self):
         r = self.cli({"verify/a.py": ("100644", b"import yaml\n")}, owners_text=self.OWNERS)

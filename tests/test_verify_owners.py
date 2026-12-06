@@ -118,6 +118,22 @@ class OwnersTests(unittest.TestCase):
                 found = owners(f"* @a\n{line}\n")
                 self.assertEqual([n for n, _ in found.refused], [2])
 
+    def test_lines_end_only_at_a_line_feed_and_words_only_at_spaces_and_tabs(self):
+        for text in ("* @a\n# scripts\u2028/t/ @boss\n", "* @a\n# scripts\x0c/t/ @boss\n",
+                     "* @a\n# scripts\r/t/ @boss\n", "* @a\n/scripts/\u00a0@boss\n", "* @a\n/t/\x0b@boss\n"):
+            with self.subTest(text=repr(text)):
+                found = owners(text)
+                self.assertTrue(found.refused)
+                self.assertIsNone(found.of("t/x.sh"))
+        found = owners("* @a\r\n/t/ @b\r\n")
+        self.assertEqual(found.refused, [])
+        self.assertEqual(found.of("t/x.sh"), frozenset({"@b"}))
+        found = owners("* @a\n/t/\t@b\n")
+        self.assertEqual(found.of("t/x.sh"), frozenset({"@b"}))
+
+    def test_a_double_slash_is_refused(self):
+        self.assertEqual([n for n, _ in owners("* @a\n//x @a\n").refused], [2])
+
     def test_a_byte_order_mark_is_refused(self):
         found = Owners.read({".github/CODEOWNERS": b"\xef\xbb\xbf* @a\n"})
         self.assertTrue(found.refused)
