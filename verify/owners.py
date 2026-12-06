@@ -1,9 +1,10 @@
-"""The code owners file, read as GitHub reads it: the first of three places, its last matching line
-deciding a path's owners, and its patterns matched by git's rules for the forms GitHub reads."""
+"""The code owners file, read as GitHub reads it: the first of three places, one pattern and its
+owners per line, and each pattern matched by GitHub's documented reading."""
 
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 
 PLACES = (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
@@ -85,14 +86,18 @@ class Owners:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
             return cls(None, [], [(0, f"{path} is not UTF-8")])
+        text = text.replace("\r\n", "\n")
+        odd = next((c for c in text if c not in "\n\t " and unicodedata.category(c) in ("Cc", "Zl", "Zp", "Zs")), None)
+        if odd is not None:
+            return cls(None, [], [(0, f"{path} holds U+{ord(odd):04X}, which another reader would split where GitHub does not")])
         found = cls(path)
-        for number, raw in enumerate(text.splitlines(), start=1):
-            words = raw.split()
+        for number, raw in enumerate(text.split("\n"), start=1):
+            words = [w for w in re.split(r"[ \t]+", raw) if w]
             if not words or words[0].startswith("#"):
                 continue
             cut = next((n for n, w in enumerate(words) if w.startswith("#")), len(words))
             pattern, owners = words[0], frozenset(w.lower() for w in words[1:cut])
-            if any(c in pattern for c in _UNREAD):
+            if any(c in pattern for c in _UNREAD) or "//" in pattern:
                 found.refused.append((number, f"{pattern}: a pattern GitHub does not read as git does"))
                 continue
             if any("**" in s and s != "**" for s in pattern.split("/")) or pattern.strip("/") == "**":
