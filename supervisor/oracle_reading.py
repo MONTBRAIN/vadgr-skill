@@ -17,7 +17,7 @@ from ledger import gitcmd
 from ledger.lease import NotHolder, newest
 from ledger.records import Record
 from oracle import signals as S
-from oracle.answers import Run, body
+from oracle import answers as A
 from oracle.brake import Brake, brake
 from oracle.read import Inputs, Reading, compute
 from oracle.signals import Repo, Signal, number
@@ -38,12 +38,12 @@ class HostAnswers:
     def clone(self, name: str) -> Path:
         return self.home / "repos" / name
 
-    def git(self, repo: str, *args: str) -> Run:
+    def git(self, repo: str, *args: str) -> A.Run:
         try:
             out = gitcmd.run(self.clone(repo), *args, timeout=_TIMEOUT_S, check=False)
         except (gitcmd.GitError, OSError) as exc:      # no exit code: no answer
             raise ValueError(f"git {' '.join(args)} in {repo}: {exc}") from exc
-        return Run(out.returncode, out.stdout, out.stderr)
+        return A.Run(out.returncode, out.stdout, out.stderr)
 
     def get(self, path: str) -> Any:
         if path in self._held:
@@ -65,7 +65,7 @@ def fetched(home: Path, answers: HostAnswers, full: str) -> Repo:
     name = full.rpartition("/")[2]
     clone = Path(home) / "repos" / name
     head, tags = f"refs/vadgr-work/oracle/{name}/head", f"refs/vadgr-work/oracle/{name}/tags/"
-    about = body(answers, f"repos/{full}")
+    about = A.body(answers, f"repos/{full}")
     base = about.get("default_branch") if isinstance(about, dict) else None
     if not isinstance(base, str) or not base:
         raise ValueError(f"the default branch of {full} cannot be read")
@@ -107,7 +107,7 @@ def read(home: Path, settings: dict, answers: HostAnswers, records: list[Record]
             for r in records:
                 item = current(records, r.body.get("item")) if r.kind == "item" and not r.opaque else None
                 if item is not None and item.repo == full and item.state == "released" and (full, item.minor) not in releases:
-                    release = body(answers, f"repos/{full}/releases/tags/v{item.minor}", missing=True)
+                    release = A.body(answers, f"repos/{full}/releases/tags/v{item.minor}", missing=True)
                     if isinstance(release, dict) and isinstance(release.get("published_at"), str):
                         releases[(full, item.minor)] = release["published_at"]
         extra = regressions(records, releases)

@@ -194,7 +194,7 @@ class PureTests(unittest.TestCase):
     # What the oracle may import: no module that starts a process, opens a connection or reads a file.
     ALLOWED = {"__future__", "dataclasses", "datetime", "re", "typing", "oracle"}
 
-    def test_every_import_of_the_oracle_names_the_standard_library_or_the_oracle(self):
+    def test_the_oracle_imports_only_the_modules_it_is_allowed(self):
         for path in sorted((ROOT / "oracle").glob("*.py")):
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
                 names = ([a.name for a in node.names] if isinstance(node, ast.Import)

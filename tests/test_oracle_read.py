@@ -143,10 +143,15 @@ class TwoProductsTests(ReadCase):
     def test_each_product_is_read(self):
         mobile = self.tmp / "mobile"
         git(self.tmp, "init", "-q", "-b", "main", str(mobile))
-        sha = commit(mobile, {"lib/a.dart": "0"})
+        commit(mobile, {"lib/a.dart": "0"})
+        sha = commit(mobile, {"lib/a.dart": "1"})          # a commit with a parent, which a merge can be
         git(mobile, "tag", "v1.0.0")
         other = "MONTBRAIN/vadgr-mobile"
-        self.api.answers[f"repos/{other}/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page=1"] = []
+        # A merged pull request of the second product, whose commits only its own pull requests give.
+        self.api.answers[f"repos/{other}/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page=1"] = [
+            {"number": 1, "merge_commit_sha": sha, "head": {"ref": "x"}, "title": "x", "body": "",
+             "merged_at": "2026-12-06T00:00:00Z", "updated_at": "2026-12-06T00:00:00Z", "base": {"ref": "main"}}]
+        self.api.answers[f"repos/{other}/pulls/1/commits?per_page=100&page=1"] = [{"sha": sha, "commit": {"message": "x"}}]
         self.api.answers[f"repos/{other}/actions/runs?branch=v1.0.0&per_page=100&page=1"] = NO_RUNS
         self.api.answers[f"repos/{other}/commits/{sha}/pulls"] = []
         products = (Repo("vadgr", FULL, "refs/heads/master", "refs/tags/", "master"),
@@ -154,6 +159,7 @@ class TwoProductsTests(ReadCase):
         reading = compute(LocalAnswers({"vadgr": self.up, "vadgr-mobile": mobile}, self.api),
                           Inputs(products, PLAN, PATCHES, NOW, None))
         self.assertEqual({d.repo for d in reading.defects}, {"vadgr", "vadgr-mobile"})
+        self.assertIn(f"repos/{other}/pulls/1/commits?per_page=100&page=1", self.api.asked)
 
 
 class MergedReplayTests(ReadCase):
