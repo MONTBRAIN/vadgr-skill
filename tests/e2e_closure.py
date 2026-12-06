@@ -67,7 +67,6 @@ DATA: dict[str, dict[str, str]] = {
 PATTERNS = ("/verify/", "oracle/", "/.github/", "/CODEOWNERS", "/docs/CODEOWNERS", "scripts/candidate/", "**/tests",
             "/packaging/**", "/lib/**/screens", "extension", "/scripts/signing", "README.md", "/.github/*/secret-scan.yml")
 OWNERS_FIXTURE = "".join(f"{p} @{LOGIN}\n" for p in PATTERNS)
-IGNORE_FIXTURE = "".join(f"{p}\n" for p in PATTERNS)      # git reads the whole line as the pattern
 
 
 class Lazy(dict):
@@ -225,7 +224,6 @@ def main(evidence: Path, cache: Path | None = None) -> int:
         # CL3: the code owners matcher against git's engine where the two agree, and the real trees with no file.
         repo_git = work / "owners"
         subprocess.run(["git", "init", "-q", str(repo_git)], check=True, env=env)
-        (repo_git / ".gitignore").write_text(IGNORE_FIXTURE, encoding="utf-8")
         fixture = Owners.read({".github/CODEOWNERS": OWNERS_FIXTURE.encode("utf-8")})
         checked, differ, real, used = 0, [], {}, set()
         for repo, r in results.items():
@@ -233,7 +231,7 @@ def main(evidence: Path, cache: Path | None = None) -> int:
             every = [p for p in trees[repo] if repo in WHOLE or p.startswith(".github/")]
             paths = sorted(set(listed) | set(every))
             ours = {p: next((ln.number for ln in reversed(fixture.lines) if matches(ln.pattern, p)), None) for p in paths}
-            git = _git_lines(repo_git, paths, env)
+            git = _git_lines(repo_git, PATTERNS, paths, env)
             for p in paths:
                 checked += 1
                 used.add(ours[p])
@@ -466,14 +464,20 @@ def _imports(root: Path, files, found, path: str, places: tuple) -> dict:
     return {"same": edges == expected, "edges": sorted(edges), "finder": sorted(expected), "skipped": sorted(skipped)}
 
 
-def _git_lines(repo: Path, paths: list, env: dict) -> dict:
-    r = subprocess.run(["git", "-C", str(repo), "-c", "core.ignorecase=false", "check-ignore", "--no-index", "-v", "-n",
-                        "--stdin", "-z"], input="\0".join(paths) + "\0", capture_output=True, text=True, env=env)
-    fields = r.stdout.split("\0")
-    out = {}
-    for k in range(0, len(fields) - 3, 4):
-        source, number, pattern, path = fields[k:k + 4]
-        out[path] = int(number) if number else None
+def _git_lines(repo: Path, patterns: tuple, paths: list, env: dict) -> dict:
+    """The last fixture line git's engine matches for each path, asking it about one pattern at a
+    time: with every pattern in one file git stops at a folder an earlier line excludes, which code
+    owners do not, since there the last matching line wins for each file."""
+    out: dict = {p: None for p in paths}
+    for number, pattern in enumerate(patterns, start=1):
+        (repo / ".gitignore").write_text(pattern + "\n", encoding="utf-8")
+        r = subprocess.run(["git", "-C", str(repo), "-c", "core.ignorecase=false", "check-ignore", "--no-index", "--stdin",
+                            "-z"], input="\0".join(paths) + "\0", capture_output=True, text=True, env=env)
+        if r.returncode not in (0, 1):
+            raise RuntimeError(f"git check-ignore: {r.stderr}")
+        for path in r.stdout.split("\0"):
+            if path:
+                out[path] = number
     return out
 
 
