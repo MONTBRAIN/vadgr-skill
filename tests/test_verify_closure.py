@@ -77,7 +77,8 @@ class ShapeTests(unittest.TestCase):
                     "on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: x\n"
                     "    defaults: x\n    steps:\n      - run: echo ok\n",
                     "on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: x\n"
-                    "    steps: x\n"):
+                    "    steps: x\n",
+                    "on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a: x\n"):
             with self.subTest(doc=doc):
                 _, refused = flow(doc)
                 self.assertIn("an unexpected shape", refused[WF])
@@ -177,6 +178,13 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("setup-python", flow(step("./t/tool"), more, steps_prefix="")[1][WF])
         self.assertEqual(flow(step("sh t/a.sh"), more)[1], {})
 
+    def test_a_shell_file_read_once_still_counts_for_each_job(self):
+        doc = ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: x\n    steps:\n" + SETUP +
+               "      - run: sh t/a.sh\n  b:\n    runs-on: x\n    steps:\n      - run: sh t/a.sh\n")
+        _, refused = flow(doc, {"t/a.sh": "python t/x.py\n", "t/x.py": ""})
+        self.assertIn("job b: runs Python", refused[WF])
+        self.assertNotIn("job a: runs Python", refused[WF])
+
     def test_a_job_that_runs_python_sets_up_the_pinned_one_first(self):
         more = {"t.py": ""}
         _, refused = flow(step("python t.py"), more)
@@ -274,6 +282,12 @@ class ScriptTests(unittest.TestCase):
     def test_a_hash_line_with_a_quote_is_read(self):
         found, _ = flow(step('echo "text\n# not a comment"; sh t/b.sh'), {"t/b.sh": ""})
         self.assertIn("t/b.sh", found.files)
+
+    def test_a_shebang_with_a_quote_is_not_read(self):
+        more = {"t/a.sh": "#!/usr/bin/env bash 'x'\nsh t/b.sh\n", "t/b.sh": ""}
+        found, refused = flow(step("sh t/a.sh"), more)
+        self.assertIn("t/b.sh", found.files)
+        self.assertEqual(refused, {})
 
     def test_a_later_hash_is_read(self):
         more = {"t/b.sh": ""}
