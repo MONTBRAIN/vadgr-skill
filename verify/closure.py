@@ -1243,15 +1243,12 @@ class _Walk:
         if _name(words[0]) in _RUNS_OTHERS and any(w is None for w in words[1:]):
             self.refuse(label, f"{qual}(): an argument that is not a literal after {words[0]}, unresolved")
             return
-        outer = (self._glob_count, self._glob_read)
-        self._glob_count, self._glob_read = 0, set()   # a list is a text of its own
+        self._glob_count, self._glob_read = 0, set()   # a list is a text of its own, read from no other text
         try:
             parsed = [_Word("", built=True) if w is None else self.item(w) for w in words]
             self.command(label, [("word", p) for p in parsed], "", True, None)
         except _Unfit as exc:
             self.refuse(label, f"{qual}(): {exc}: unresolved")
-        finally:
-            self._glob_count, self._glob_read = outer
 
     def item(self, text: str) -> _Word:
         """One literal item of a process list as one word; an item with white space as a quoted part."""
