@@ -71,7 +71,7 @@ class Context:
     host_id: str | None        # --host-id, for WSL
     run: probes.Run
     base_url: str
-    skill: Path                # the clone this setup runs from
+    skill: Path                # <home>/skill, the clone the skill runs from
     row: dict | None = None
     settings: dict | None = None
     ledger: Ledger | None = None
@@ -168,21 +168,20 @@ def _clones(context: Context) -> Result:
             reasons.append(reason)
         return reason is None
 
-    for repo in settings["products"]:
+    forked = [*settings["products"], settings["skill"]]      # a host works in its forks
+    for repo in forked:
         name = clones.name_of(repo)
         if note(clones.ensure_fork(work, repo)):
             note(clones.ensure_clone(context.home / "repos" / name, work.url(f"{account}/{name}"), work.url(repo)))
     docs, skill = work.url(settings["docs"]), work.url(settings["skill"])
     # The bootstrap made the documents' clone and the skill clone with no setting of ours.
     note(clones.ensure_clone(context.home / "repos" / clones.name_of(settings["docs"]), docs, None))
-    note(clones.ensure_clone(context.home / "repos" / clones.name_of(settings["skill"]), skill, None))
     note(clones.ensure_clone(context.skill, skill, None))
     note(clones.probe_store(work))
     if not reasons:
         kept = [Clone(f"repos/{clones.name_of(r)}", work.url(f"{account}/{clones.name_of(r)}"), work.url(r))
-                for r in settings["products"]]
-        kept += [Clone(f"repos/{clones.name_of(settings['docs'])}", docs, None),
-                 Clone(f"repos/{clones.name_of(settings['skill'])}", skill, None)]
+                for r in forked]
+        kept.append(Clone(f"repos/{clones.name_of(settings['docs'])}", docs, None))
         if context.skill.resolve().is_relative_to(context.home.resolve()):
             kept.append(Clone(context.skill.resolve().relative_to(context.home.resolve()).as_posix(), skill, None))
         write_config(context.home, Config(docs, context.view.control_branch, kept, settings["docs"],
@@ -318,7 +317,6 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="/vadgr setup")
     parser.add_argument("--home", required=True, type=Path)
     parser.add_argument("--clone", required=True, type=Path)      # the documents' clone, with the control branch
-    parser.add_argument("--skill", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--host-id")
     parser.add_argument("--control-branch", default="control")
     parser.add_argument("--github-url", default="https://github.com")
@@ -362,7 +360,7 @@ def main(argv: list[str]) -> int:
             # ledger knows it.
             (args.home / ENABLED_FILE).unlink(missing_ok=True)
         results = run(Context(args.home, host_map, view, platform, args.host_id, run_tool, args.github_url,
-                              args.skill))
+                              args.home / "skill"))
     finally:
         if lock is not None:
             lock.release()

@@ -100,7 +100,7 @@ def main(evidence: Path) -> int:
         git(product, "remote", "rename", "origin", "upstream")
         git(product, "remote", "add", "origin", fork.as_uri())
         (home / "skill" / "scripts").mkdir(parents=True)
-        shutil.copy(SKILL.parent / "scripts" / "check_style.py", home / "skill" / "scripts")
+        shutil.copy(SKILL / "scripts" / "check_style.py", home / "skill" / "scripts")
         write_config(home, Config(remote.as_uri(), "control", [Clone("repos/vadgr", fork.as_uri(), UPSTREAM)]))
         ledger = Ledger(home / "ledger", HOST, remote.as_uri(), lock_path=home / "ledger.lock")
         ledger.create_or_join(Lease(HOST, 1, 0, 900))
