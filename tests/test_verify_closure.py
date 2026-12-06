@@ -1540,5 +1540,44 @@ class GlobBoundSurvivorTests(Text):
         self.assertEqual(refused, {})
 
 
+class NoGlobTests(Text):
+    def test_a_star_or_a_question_mark_does_not_fit(self):
+        for text in ("tool a*b", "tool notes?", "tool *", "tool 'a*b'", 'tool "where?"', "tool x > out*",
+                     "tool 'one * two'"):
+            with self.subTest(text=text):
+                self.unfit(text)
+        for text, shell in (("tool a*b", "cmd"), ("tool a?b", "pwsh")):
+            with self.subTest(text=text, shell=shell):
+                self.unfit(text, shell=shell)
+
+    def test_an_expression_may_hold_a_star(self):
+        self.fits("tool ${{ inputs.n * 2 }}", allow=Allow(tools=frozenset({"tool"}),
+                                                           expressions=frozenset({"inputs.n * 2"})))
+
+    def test_a_process_item_or_string_with_a_star(self):
+        for text in ("import subprocess\nsubprocess.run(['tool', '*.py'])\n", "import os\nos.system('tool *.py')\n",
+                     "import subprocess\nsubprocess.run(['tool', 'why?'])\n"):
+            with self.subTest(text=text):
+                self.assertIn("unresolved", ProcessTests.refused(self, text, allow=TOOLS))
+
+
+class XargsTests(Text):
+    def test_xargs_hands_its_words_to_what_it_runs(self):
+        xargs = Allow(tools=frozenset({"xargs"}))
+        self.unfit("xargs -n 1 t/x.sh", more={"t/x.sh": "echo ok\n"}, allow=xargs)
+        self.unfit("xargs pytest", allow=xargs, why="runs repository files")
+
+
+class QuotedNpmTests(Text):
+    def test_a_quoted_npm_word(self):
+        npm = Allow(tools=frozenset({"npm", "tool"}))
+        for text in ('"npm" ci', "'npm' install", 'npm "ci"', "\"npm\" 'i' lodash"):
+            with self.subTest(text=text):
+                self.fits(text, allow=npm)
+        for text in ('"npm" tes', "tool 'npm tes'", "tool 'run npm'", '"npm"'):
+            with self.subTest(text=text):
+                self.unfit(text, allow=npm)
+
+
 if __name__ == "__main__":
     unittest.main()
