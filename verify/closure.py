@@ -174,10 +174,6 @@ def _runner(words: list) -> str | None:
     return None
 
 
-def _each_name_matches(patterns: list, names: list) -> bool:
-    return len(patterns) == len(names) and all(map(_wildcard, patterns, names))
-
-
 def _wildcard(pattern: str, name: str) -> bool:
     """Whether one name matches a pattern of `*` and `?`, read once from left to right: a `*` keeps
     only its last place to go back to, so no input makes the match slow."""
@@ -358,6 +354,11 @@ class _Walk:
         self.lower: dict[str, list] = {}
         self.dirs: set = {""}
         self.base_names = {path.rsplit("/", 1)[-1].lower() for path in files}
+        # The files a step could run: a script extension, a `#!` first line or an executable mode.
+        self.runnable_files = {path for path, f in files.items()
+                               if path.lower().endswith(_SCRIPT_EXT + (".exe", ".com"))
+                               or f.data.startswith(b"#!") or f.mode == _EXECUTABLE}
+        self._globs: dict = {}
         self.children: dict[str, set] = {}
         for path in files:
             self.lower.setdefault(path.lower(), []).append(path)
@@ -726,7 +727,7 @@ class _Walk:
                 raise _Unfit(f"{s} {items[k + 1]}: sources a file of the tree, as data")
             if self.runnable(s, folder):
                 raise _Unfit(f"{s}: names a script of the tree, as data")
-            if any(self.runnable(path, "") for path in self.globbed(s, folder)):
+            if any(path in self.runnable_files for path in self.globbed(s, folder)):
                 raise _Unfit(f"{s}: a glob that matches a script of the tree, as data")
 
     def runnable(self, word: str, folder: str) -> bool:
@@ -734,11 +735,8 @@ class _Walk:
         a step could run: a script extension, a `#!` first line or an executable mode."""
         for name in (word, *(word + e for e in _LOOKUP_EXT)):
             found = self.lookup(name, folder)
-            if found:
-                f = self.files[found[1]]
-                if (found[1].lower().endswith(_SCRIPT_EXT + (".exe", ".com")) or f.data.startswith(b"#!")
-                        or f.mode == _EXECUTABLE):
-                    return True
+            if found and found[1] in self.runnable_files:
+                return True
         return False
 
     def lookup(self, word: str, folder: str):
@@ -763,8 +761,20 @@ class _Walk:
             return []
         path = posixpath.normpath(posixpath.join(folder, w))
         fold = str.lower if self._dialect in ("cmd", "pwsh") else str
-        names = fold(path).split("/")
-        return [f for f in self.files if _each_name_matches(names, fold(f).split("/"))]
+        key = (path, fold)
+        if key not in self._globs:
+            self._globs[key] = self.walk(path.split("/"), fold)
+        return self._globs[key]
+
+    def walk(self, patterns: list, fold) -> list:
+        """The files whose names match the patterns one by one, read folder by folder from the top, so
+        only the folders the patterns reach are read."""
+        places = [""]
+        for k, pattern in enumerate(fold(p) for p in patterns):
+            held = self.files if k == len(patterns) - 1 else self.dirs
+            places = [found for place in places for child in self.children.get(place, ())
+                      if _wildcard(pattern, fold(child)) and (found := f"{place}/{child}" if place else child) in held]
+        return places
 
     def matches(self, word: str, folder: str, extensions: tuple) -> list:
         """Each file a script word names: as written, and with the extensions a shell adds."""
