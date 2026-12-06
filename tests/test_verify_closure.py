@@ -1489,5 +1489,23 @@ class ReachTests(Text):
         self.fits("tool %DIR%\\run.sh", shell="cmd", more={"%DIR%/run.sh": "echo ok\n"}, allow=self.TOOLS)
 
 
+class ReachSizeTests(Text):
+    def test_a_long_word_is_read_in_a_moment(self):
+        import time
+        word = "/".join(["seg"] * 20000) + "/run.sh"
+        began = time.monotonic()
+        self.unfit(f"sudo {word}", more={"t/run.sh": "echo ok\n", "seg/run.sh": "echo ok\n"},
+                   allow=Allow(tools=frozenset({"sudo"})))
+        self.assertLess(time.monotonic() - began, 0.5)
+
+    def test_an_end_as_deep_as_the_deepest_tree_path(self):
+        more = {"p/q/r/run.sh": "echo ok\n", "x.txt": "x"}
+        self.unfit("sudo /w/v/p/q/r/run.sh", more=more, allow=Allow(tools=frozenset({"sudo"})))
+        self.unfit("echo x > /w/v/p/q/r/run.sh", more=more, allow=Allow(tools=frozenset({"echo"})))
+
+    def test_two_leading_parent_names(self):
+        self.unfit("echo x > ../../t/run.sh", more={"t/run.sh": "echo ok\n"}, allow=Allow(tools=frozenset({"echo"})))
+
+
 if __name__ == "__main__":
     unittest.main()
