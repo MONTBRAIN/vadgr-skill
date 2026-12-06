@@ -194,6 +194,11 @@ class JoinTests(unittest.TestCase):
             with self.subTest(flag=flag):
                 self.refuses(self.doc(f"pwsh {flag} 'mkdir out\\\npytest'", shell="bash"))
 
+    def test_the_flag_decides_the_shell_of_its_text(self):
+        self.refuses(self.doc("pwsh-preview -Command 'mkdir out\\\npytest'", shell="bash"))
+        self.refuses(self.doc("bash -Command 'mkdir out\\\npytest'", shell="bash"))
+        self.refuses(self.doc('bash /c "mkdir out\\\npytest"', shell="bash"))
+
     def test_a_shell_that_is_not_a_word_is_refused(self):
         _, refused = flow(self.doc("echo ok", shell="[pwsh]"))
         self.assertIn("shell", refused.get(WF, ""))
