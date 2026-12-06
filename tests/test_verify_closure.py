@@ -73,10 +73,10 @@ class ShapeTests(unittest.TestCase):
     def test_a_workflow_of_an_unexpected_shape(self):
         for doc in ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  - a\n",
                     "on: workflow_dispatch\npermissions:\n  contents: write\ndefaults:\n  run: x\njobs:\n  a:\n"
-                    "    runs-on: x\n    steps:\n      - run: echo ok\n",
-                    "on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: x\n"
+                    "    runs-on: ubuntu-24.04\n    steps:\n      - run: echo ok\n",
+                    "on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: ubuntu-24.04\n"
                     "    defaults: x\n    steps:\n      - run: echo ok\n",
-                    "on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: x\n"
+                    "on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: ubuntu-24.04\n"
                     "    steps: x\n",
                     "on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a: x\n"):
             with self.subTest(doc=doc):
@@ -94,13 +94,66 @@ class ShapeTests(unittest.TestCase):
         self.assertEqual(len(refused), 2)
 
 
+class JoinTests(unittest.TestCase):
+    """A line joins the next only as the shell that reads it continues lines."""
+
+    def doc(self, run_text, runs_on="ubuntu-24.04", shell=None, prefix=""):
+        body = "".join(f"          {line}\n" for line in run_text.splitlines())
+        shell_line = f"        shell: {shell}\n" if shell else ""
+        return ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n"
+                f"    runs-on: {runs_on}\n    steps:\n" + prefix + "      - run: |\n" + body + shell_line)
+
+    def test_powershell_does_not_continue_a_backslash(self):
+        _, refused = flow(self.doc("mkdir out\\\npytest", shell="pwsh"))
+        self.assertIn("runs repository files", refused.get(WF, ""))
+
+    def test_bash_does_not_continue_a_backtick(self):
+        _, refused = flow(self.doc("echo a`\npytest", shell="bash"))
+        self.assertIn("runs repository files", refused.get(WF, ""))
+
+    def test_bash_continues_a_backslash(self):
+        self.assertEqual(flow(self.doc("echo a \\\npytest", shell="bash"))[1], {})
+
+    def test_cmd_continues_a_caret(self):
+        self.assertEqual(flow(self.doc("echo ^\npytest", shell="cmd"))[1], {})
+        found, refused = flow(step("cmd /c t\\a.cmd"), {"t/a.cmd": "echo ^\npytest\n"})
+        self.assertNotIn("t/a.cmd", refused)
+
+    def test_powershell_continues_a_backtick(self):
+        self.assertEqual(flow(self.doc("echo a `\npytest", shell="pwsh"))[1], {})
+        found, refused = flow(step("pwsh -File t/a.ps1"), {"t/a.ps1": "mkdir out\\\npytest\n"})
+        self.assertIn("runs repository files", refused.get("t/a.ps1", ""))
+
+    def test_the_runner_default_shell(self):
+        _, refused = flow(self.doc("mkdir out\\\npytest", runs_on="windows-2025"))
+        self.assertIn("runs repository files", refused.get(WF, ""))
+        for runs_on in ("ubuntu-24.04", "macos-15"):
+            with self.subTest(runs_on=runs_on):
+                self.assertEqual(flow(self.doc("echo a \\\npytest", runs_on=runs_on))[1], {})
+
+    def test_a_run_step_whose_shell_is_not_known(self):
+        for runs_on in ("${{ matrix.os }}", "[self-hosted, linux]", "\n      group: x", "self-hosted"):
+            with self.subTest(runs_on=runs_on):
+                _, refused = flow(self.doc("echo ok", runs_on=runs_on))
+                self.assertIn("shell", refused.get(WF, ""))
+        uses_only = ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n"
+                     "    runs-on: ${{ matrix.os }}\n    steps:\n      - uses: actions/checkout@x\n")
+        self.assertEqual(flow(uses_only)[1], {})
+        self.assertEqual(flow(self.doc("echo ok", runs_on="${{ matrix.os }}", shell="bash"))[1], {})
+
+    def test_an_unknown_shell_joins_no_line(self):
+        found, refused = flow(self.doc("echo a \\\npytest", shell="t/wrap.sh {0}"), {"t/wrap.sh": ""})
+        self.assertIn("t/wrap.sh", found.files)
+        self.assertIn("runs repository files", refused.get(WF, ""))
+
+
 class RootTests(unittest.TestCase):
     CONSTANTS = {"expression_allow": [], "action_allow": {}, "set_two_environments": [],
                  "set_one_workflows": {"r": []}}
 
     def test_the_set_one_workflows_and_the_code(self):
-        ci = "on: push\npermissions:\n  contents: read\njobs:\n  b:\n    runs-on: x\n    steps:\n      - run: echo ok\n"
-        rel = "on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  b:\n    runs-on: x\n    steps:\n      - run: echo ok\n"
+        ci = "on: push\npermissions:\n  contents: read\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo ok\n"
+        rel = "on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo ok\n"
         files = mk({".github/workflows/ci.yml": ci, WF: rel, "verify/a.py": "", "verify/sub/b.py": "", "lone.py": "",
                     "other.py": ""})
         heads = {p: f.data.decode() for p, f in files.items() if p.startswith(".github/")}
@@ -127,7 +180,7 @@ class WorkflowTests(unittest.TestCase):
     def test_every_executable_text_is_read(self):
         more = {"t/a.sh": "", "t/b.sh": "", "t/c.sh": "", "t/d.sh": "", "t/e.js": ""}
         doc = ("on: workflow_dispatch\npermissions:\n  contents: write\ndefaults:\n  run:\n    shell: bash t/a.sh {0}\n"
-               "jobs:\n  a:\n    runs-on: x\n    defaults:\n      run:\n        shell: bash t/b.sh {0}\n    steps:\n"
+               "jobs:\n  a:\n    runs-on: ubuntu-24.04\n    defaults:\n      run:\n        shell: bash t/b.sh {0}\n    steps:\n"
                "      - run: sh t/c.sh\n        shell: bash t/d.sh {0}\n"
                "      - uses: actions/github-script@x\n        with:\n          script: node t/e.js\n")
         found, _ = flow(doc, more)
@@ -144,8 +197,8 @@ class WorkflowTests(unittest.TestCase):
     def test_working_folders(self):
         more = {"s/x.sh": "", "j/x.sh": "", "w/x.sh": "", "x.sh": ""}
         doc = ("on: workflow_dispatch\npermissions:\n  contents: write\ndefaults:\n  run:\n    working-directory: w\n"
-               "jobs:\n  a:\n    runs-on: x\n    steps:\n      - run: sh x.sh\n"
-               "  b:\n    runs-on: x\n    defaults:\n      run:\n        working-directory: j\n    steps:\n      - run: sh x.sh\n"
+               "jobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: sh x.sh\n"
+               "  b:\n    runs-on: ubuntu-24.04\n    defaults:\n      run:\n        working-directory: j\n    steps:\n      - run: sh x.sh\n"
                "      - run: sh x.sh\n        working-directory: s\n")
         found, _ = flow(doc, more)
         self.assertTrue({"w/x.sh", "j/x.sh", "s/x.sh"} <= set(found.files))
@@ -160,12 +213,12 @@ class WorkflowTests(unittest.TestCase):
                     env = f"env:\n  {key}: x\n"
                     if level == "top":
                         doc = ("on: workflow_dispatch\npermissions:\n  contents: write\n" + env +
-                               "jobs:\n  a:\n    runs-on: x\n    steps:\n      - run: echo ok\n")
+                               "jobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo ok\n")
                     elif level == "job":
-                        doc = ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: x\n"
+                        doc = ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: ubuntu-24.04\n"
                                "    env:\n      " + f"{key}: x\n" + "    steps:\n      - run: echo ok\n")
                     else:
-                        doc = ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: x\n"
+                        doc = ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: ubuntu-24.04\n"
                                "    steps:\n      - run: echo ok\n        env:\n          " + f"{key}: x\n")
                     _, refused = flow(doc)
                     self.assertIn("dynamic", refused.get(WF, ""))
@@ -179,8 +232,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(flow(step("sh t/a.sh"), more)[1], {})
 
     def test_a_shell_file_read_once_still_counts_for_each_job(self):
-        doc = ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: x\n    steps:\n" + SETUP +
-               "      - run: sh t/a.sh\n  b:\n    runs-on: x\n    steps:\n      - run: sh t/a.sh\n")
+        doc = ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n" + SETUP +
+               "      - run: sh t/a.sh\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: sh t/a.sh\n")
         _, refused = flow(doc, {"t/a.sh": "python t/x.py\n", "t/x.py": ""})
         self.assertIn("job b: runs Python", refused[WF])
         self.assertNotIn("job a: runs Python", refused[WF])
@@ -389,7 +442,7 @@ class ScriptTests(unittest.TestCase):
         more = {"t/a.sh": "sh b.sh\n", "t/b.sh": "", "b.sh": ""}
         found, _ = flow(step("sh a.sh", working_directory="t"), more)
         self.assertIn("t/b.sh", found.files)
-        doc = ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: x\n    steps:\n"
+        doc = ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n"
                "      - run: sh t/a.sh\n      - run: sh a.sh\n        working-directory: t\n")
         _, refused = flow(doc, more)
         self.assertIn("t/a.sh", refused)
@@ -646,7 +699,7 @@ class CliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             (root / "store").mkdir()
-            rel = ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: x\n    steps:\n"
+            rel = ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n"
                    "      - run: echo ok\n").encode()
             files = {WF: ("100644", rel), **files}
             if owners_text is not None:
