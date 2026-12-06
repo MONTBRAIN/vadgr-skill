@@ -39,13 +39,17 @@ _RUNNERS2 = frozenset({("cargo", "r"), ("cargo", "run"), ("cargo", "t"), ("cargo
                        ("dotnet", "test"),
                        ("flutter", "test"),
                        ("go", "generate"), ("go", "run"), ("go", "test"),
-                       ("npm", "cit"), ("npm", "exec"), ("npm", "install-ci-test"), ("npm", "install-test"),
+                       ("npm", "cit"), ("npm", "clean-install-test"), ("npm", "exec"), ("npm", "install-ci-test"),
+                       ("npm", "install-test"),
                        ("npm", "it"), ("npm", "pack"), ("npm", "publish"), ("npm", "restart"), ("npm", "rum"),
                        ("npm", "run"), ("npm", "run-script"), ("npm", "start"), ("npm", "stop"), ("npm", "t"),
-                       ("npm", "test"), ("npm", "tst"), ("npm", "urn"), ("npm", "x"),
+                       ("npm", "sit"), ("npm", "test"), ("npm", "tst"), ("npm", "urn"), ("npm", "x"),
                        ("poetry", "run"),
                        ("uv", "run")})
 _RUNNER_ORDER = sorted(_RUNNERS2)
+# npm runs any start of a command name; a start that is itself a command or alias npm runs is not a runner.
+_NPM_COMMANDS = tuple(s for h, s in _RUNNER_ORDER if h == "npm")
+_NPM_OTHERS = frozenset({"ci", "clean-install", "i", "in", "ins", "inst", "insta", "instal", "install", "star"})
 _RUNNER_MODULES = frozenset({"pytest", "unittest"})
 _RUNNER_HEADS = frozenset(h for h, _ in _RUNNERS2)
 _SH_KEYWORDS = frozenset({"if", "then", "else", "elif", "fi", "do", "done", "while", "until"})
@@ -53,8 +57,9 @@ _PYTHON_FLAGS = frozenset({"-B", "-E", "-I", "-O", "-OO", "-s", "-S", "-u"})
 _SH_FLAGS = frozenset({"-e", "-u", "-x", "--noprofile", "--norc"})
 _PS_FLAGS = frozenset({"-noprofile", "-noninteractive", "-nologo"})
 _LOOKUP_EXT = (".ps1", ".cmd", ".bat", ".exe", ".com")
-# cmd also tries each extension of the runner images' default PATHEXT, with the two a Python install adds.
-_CMD_EXT = _LOOKUP_EXT + (".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".msc", ".cpl", ".py", ".pyw")
+# The runner images' default PATHEXT, with the two a Python install adds; cmd tries each of them.
+_PATHEXT = (".com", ".exe", ".bat", ".cmd", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".msc", ".cpl", ".py", ".pyw")
+_CMD_EXT = (".ps1",) + _PATHEXT
 # A `#!` line names one interpreter in a system folder, or `/usr/bin/env` and a name, with no argument.
 _HASH_BANG = re.compile(rb"#! ?(?:/bin/|/usr/bin/|/usr/local/bin/|/usr/bin/env )([A-Za-z0-9_.+-]+)\Z")
 _ENVIRON = frozenset({"os.environ", "os.environb"})
@@ -152,15 +157,20 @@ def _runner_name(word: str) -> str:
 def _runner(words: list) -> str | None:
     """A runner anywhere in a command; a two-word runner's second word may be any later word of it,
     matched as the whole word, where the first word is matched by its last path segment."""
-    names = [_runner_name(w) for w in words if w]
+    texts = [w for w in words if w]
+    names = [_runner_name(w) for w in texts]
     # Each word's last place, so a head word looks ahead once.
-    last = {word: j for j, word in enumerate(w for w in words if w)}
+    last = {word: j for j, word in enumerate(texts)}
+    starts = [k for k, w in enumerate(texts) if len(w) > 1 and w not in _NPM_OTHERS
+              and any(c.startswith(w) for c in _NPM_COMMANDS)] if "npm" in names else []
     for j, name in enumerate(names):
         if name in _RUNNERS:
             return name
         later = next((s for h, s in _RUNNER_ORDER if h == name and last.get(s, -1) > j), None)
         if later:
             return f"{name} {later}"
+        if name == "npm" and starts and starts[-1] > j:
+            return f"npm {texts[starts[-1]]}"
     return None
 
 
@@ -347,6 +357,7 @@ class _Walk:
         self._refused: set = set()
         self.lower: dict[str, list] = {}
         self.dirs: set = {""}
+        self.base_names = {path.rsplit("/", 1)[-1].lower() for path in files}
         self.children: dict[str, set] = {}
         for path in files:
             self.lower.setdefault(path.lower(), []).append(path)
@@ -684,6 +695,8 @@ class _Walk:
         if first.built or first.data_only or not word:
             raise _Unfit(f"{first.text}: a command word built at run time")
         lookups = () if dialect == "sh" else _CMD_EXT if dialect == "cmd" else _LOOKUP_EXT
+        if dialect is None and _bare(word) and {word.lower() + e for e in ("", *_PATHEXT)} & self.base_names:
+            raise _Unfit(f"{word}: a file a folder of the tree holds, which Windows runs from the process's folder")
         if not _bare(word) or self.matches(word, folder, lookups):
             return self.script_command(label, word, args, folder, process, dialect, lookups)
         name = _name(word)
@@ -730,8 +743,8 @@ class _Walk:
 
     def lookup(self, word: str, folder: str):
         w = word.replace("\\", "/")
-        if self._dialect in ("cmd", "pwsh"):           # Windows drops every trailing dot of a name
-            w = "/".join(s if s in (".", "..") else s.rstrip(".") for s in w.split("/"))
+        # Windows drops every trailing dot and space of a name, for a program an sh step runs there too.
+        w = "/".join(s if s in (".", "..") else s.rstrip(". ") for s in w.split("/"))
         while w.startswith("./"):
             w = w[2:]
         if not w or re.match(r"[A-Za-z]:", w) or "$" in w:
@@ -787,7 +800,9 @@ class _Walk:
                        extensions: tuple) -> bool:
         def fits(path: str, kind: str) -> bool:
             if dialect == "sh":
-                return kind == "python" or _file_dialect(path) == "sh"
+                # The shell reads a file with no #! line as its own text.
+                return (kind == "python" and self.files[path].data.startswith(b"#!")) or (
+                    kind == "shell" and _file_dialect(path) == "sh")
             if dialect == "cmd":
                 return path.endswith((".bat", ".cmd"))
             return dialect == "pwsh" and path.endswith((".ps1", ".bat", ".cmd"))
@@ -1086,6 +1101,15 @@ class _Walk:
             self.refuse(label, f"{qual}(): more than one positional argument, unresolved")
             return
         keywords = {k.arg: k.value for k in node.keywords}
+        if qual == "os.startfile":
+            if len(node.args) > 3:
+                self.refuse(label, f"{qual}(): a working folder by position, unresolved")
+                return
+            target = node.args[0] if node.args else None
+            if (isinstance(target, ast.Constant) and isinstance(target.value, str)
+                    and self.lookup(target.value, "")):
+                self.refuse(label, f"{qual}(): opens a file of the tree with the program its type names, unresolved")
+                return
         for key in ("cwd", "executable"):
             if key in keywords:
                 self.refuse(label, f"{qual}({key}=...): unresolved")

@@ -1137,7 +1137,7 @@ class TrailingDotTests(Text):
         self.assertIn("t/run.cmd", found.files)
         self.unfit("tool t\\run.bat.", shell="pwsh", more={"t/run.bat": "echo ok\n"})
         self.unfit("tool x.cmd..", shell="cmd", more={"x.cmd": "echo ok\n"})
-        self.fits("tool t/run.bat.", more={"t/run.bat": "echo ok\n"})
+        self.unfit("tool t/run.bat.", more={"t/run.bat": "echo ok\n"})
 
 
 class JobEnvironmentTests(Text):
