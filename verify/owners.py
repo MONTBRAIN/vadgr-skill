@@ -46,8 +46,12 @@ def matches(pattern: str, path: str) -> bool:
     anchored = "/" in pattern
     regex = _regex(pattern.lstrip("/"))
     names = path.split("/")
+    itself = any(c in pattern.rpartition("/")[2] for c in "*?")
+    if itself and folder_only:
+        return False
+    first = len(names) if itself else 1
     last = len(names) if not folder_only else len(names) - 1
-    for k in range(1, last + 1):
+    for k in range(first, last + 1):
         candidate = "/".join(names[:k]) if anchored else names[k - 1]
         if regex.fullmatch(candidate):
             return True
@@ -75,6 +79,8 @@ class Owners:
         data = files[path]
         if len(data) > LIMIT:
             return cls(None, [], [(0, f"{path} is over 3 MB, which GitHub does not load")])
+        if data.startswith(b"\xef\xbb\xbf"):
+            return cls(None, [], [(0, f"{path} starts with a byte order mark")])
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
@@ -88,6 +94,9 @@ class Owners:
             pattern, owners = words[0], frozenset(w.lower() for w in words[1:cut])
             if any(c in pattern for c in _UNREAD):
                 found.refused.append((number, f"{pattern}: a pattern GitHub does not read as git does"))
+                continue
+            if any("**" in s and s != "**" for s in pattern.split("/")):
+                found.refused.append((number, f"{pattern}: a ** that is not a whole segment"))
                 continue
             found.lines.append(_Line(number, pattern, owners))
         return found
