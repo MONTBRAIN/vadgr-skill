@@ -214,8 +214,22 @@ class WorkflowTests(unittest.TestCase):
         doc = ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n" + SETUP +
                "      - run: sh t/a.sh\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: sh t/a.sh\n")
         _, refused = flow(doc, {"t/a.sh": "python t/x.py\n", "t/x.py": ""})
-        self.assertIn("job b: runs Python", refused[WF])
-        self.assertNotIn("job a: runs Python", refused[WF])
+        self.assertIn("job b: step 1: runs Python", refused[WF])
+        self.assertNotIn("job a: step 2: runs Python", refused[WF])
+
+    def test_a_refusal_names_the_job_the_step_and_the_line(self):
+        doc = ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  build:\n    runs-on: ubuntu-24.04\n"
+               "    steps:\n      - uses: actions/checkout@x\n      - run: |\n          echo fine\n          echo $(date)\n"
+               "      - run: echo ok\n        shell: dash\n"
+               "  ship:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/github-script@x\n        with:\n"
+               "          script: x()\n      - run: pytest\n")
+        refused = flow(doc, allow=TOOLS)[1].get(WF, "")
+        for said in ("job build: step 2: line 2: ", "job build: step 3: shell", "job ship: step 1: with.script",
+                     "job ship: step 2: line 1: pytest"):
+            with self.subTest(said=said):
+                self.assertIn(said, refused)
+        _, refused = flow(step("sh t/a.sh"), {"t/a.sh": "echo one\necho $(date)\n"}, allow=TOOLS)
+        self.assertTrue(refused.get("t/a.sh", "").startswith("line 2: "), refused)
 
     def test_a_job_that_runs_python_sets_up_the_pinned_one_first(self):
         more = {"t.py": ""}
