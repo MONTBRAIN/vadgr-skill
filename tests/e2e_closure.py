@@ -65,7 +65,7 @@ DATA: dict[str, dict[str, str]] = {
 
 # The driver's code owners fixture: forms where git and GitHub agree, so git's engine is a reference.
 PATTERNS = ("/verify/", "oracle/", "/.github/", "/CODEOWNERS", "/docs/CODEOWNERS", "scripts/candidate/", "**/tests",
-            "/packaging/**", "/lib/**/screens", "extension", "/scripts/signing", "README.md", "/.github/*/secret-scan.yml")
+            "/packaging/**", "/lib/**/widgets", "extension", "/scripts/signing", "README.md", "/.github/*/secret-scan.yml")
 OWNERS_FIXTURE = "".join(f"{p} @{LOGIN}\n" for p in PATTERNS)
 
 
