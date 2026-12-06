@@ -568,6 +568,14 @@ class RunTests(HostCase):
         view.refresh_control()
         self.assertFalse(chore._holds())
 
+    def test_the_oracle_chore_is_the_hosts_with_one_set_of_answers(self):
+        from supervisor import oracle_reading
+        view = LedgerView(self.home / "ledger", control_branch="control")
+        with mock.patch.object(P, "HostAnswers", wraps=oracle_reading.HostAnswers) as made:
+            chore = P.oracle_chore(self.home, None, self.mine, view, view, lambda: False, dict, lambda condition, why: None)
+        self.assertIsInstance(chore, oracle_reading.Oracle)
+        self.assertEqual(made.call_count, 1)
+
     def test_the_oracle_is_the_chore_named_oracle(self):
         made = {}
 
