@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from verify import closure as C
 from verify.closure import File, closure, covered, lines, roots
 from verify.owners import Owners
 from verify.workflow_yaml import load
@@ -95,44 +96,97 @@ class ShapeTests(unittest.TestCase):
 
 
 class JoinTests(unittest.TestCase):
-    """A line joins the next only as the shell that reads it continues lines."""
+    """The text read every way the shell could: every line a command start, alone and joined."""
 
     def doc(self, run_text, runs_on="ubuntu-24.04", shell=None, top="", job=""):
         """One run step; `top` and `job` are the workflow's and the job's keys before their steps."""
-        body = "".join(f"          {line}\n" for line in run_text.splitlines())
+        body = "".join(f"          {line}\n" for line in run_text.split("\n"))
         shell_line = f"        shell: {shell}\n" if shell else ""
         return ("on: workflow_dispatch\npermissions:\n  contents: write\n" + top + "jobs:\n  a:\n"
                 f"    runs-on: {runs_on}\n" + job + "    steps:\n      - run: |\n" + body + shell_line)
 
-    def refuses(self, doc, more=None, where=WF):
-        self.assertIn("runs repository files", flow(doc, more)[1].get(where, ""))
+    def refuses(self, doc, more=None, where=WF, why="runs repository files"):
+        self.assertIn(why, flow(doc, more)[1].get(where, ""))
 
-    def test_powershell_does_not_continue_a_backslash(self):
-        _, refused = flow(self.doc("mkdir out\\\npytest", shell="pwsh"))
-        self.assertIn("runs repository files", refused.get(WF, ""))
+    def passes(self, doc, more=None):
+        self.assertEqual(flow(doc, more)[1], {})
 
-    def test_bash_does_not_continue_a_backtick(self):
-        _, refused = flow(self.doc("echo a`\npytest", shell="bash"))
-        self.assertIn("runs repository files", refused.get(WF, ""))
+    def test_every_line_is_read_alone(self):
+        for text, shell in (("echo a \\\npytest", "bash"), ("echo ^\npytest", "cmd"), ("echo a `\npytest", "pwsh"),
+                            ("echo a;#c \\\npytest", "bash"), ('echo " # " x\\\n#b; pytest', "bash"),
+                            ("echo x\\\n#b\\\n#c; pytest", "bash"), ("@rem x ^\npytest", "cmd"),
+                            ("Write-Output a ```\npytest", "pwsh"), ("powershell 't/ok.ps1 x\\\npytest'", "bash"),
+                            ("mkdir out\\\npytest", "pwsh"), ("echo a`\npytest", "bash")):
+            with self.subTest(text=text):
+                self.refuses(self.doc(text, shell=shell), {"t/ok.ps1": ""})
 
-    def test_bash_continues_a_backslash(self):
-        self.assertEqual(flow(self.doc("echo a \\\npytest", shell="bash"))[1], {})
+    def test_a_line_joins_at_any_of_the_three_characters_in_any_text(self):
+        for text in ("pyt\\\nest", "pyt^\nest", "pyt`\nest", "ma\\\\\\\nke", "go \\\ntest ./..."):
+            with self.subTest(text=text):
+                self.refuses(self.doc(text, shell="bash"))
+                self.refuses(self.doc(text, shell="bash t/wrap.sh {0}"), {"t/wrap.sh": ""})
 
-    def test_cmd_continues_a_caret(self):
-        self.assertEqual(flow(self.doc("echo ^\npytest", shell="cmd"))[1], {})
-        _, refused = flow(step("cmd /c t\\a.cmd"), {"t/a.cmd": "echo ^\npytest\n"})
-        self.assertNotIn("t/a.cmd", refused)
+    def test_an_even_run_joins_nothing(self):
+        for text in ("ma\\\\\nke", "ma^^\nke", "ma``\nke"):
+            with self.subTest(text=text):
+                self.passes(self.doc(text, shell="bash"))
 
-    def test_powershell_continues_a_backtick(self):
-        self.assertEqual(flow(self.doc("echo a `\npytest", shell="pwsh"))[1], {})
-        self.refuses(step("pwsh -File t/a.ps1"), {"t/a.ps1": "mkdir out\\\npytest\n"}, "t/a.ps1")
+    def test_a_carriage_return(self):
+        for data in ("echo a\\\r\npytest\r\n", "echo a\\\\\r\npytest\r\n", "pyt\\\r\nest\r\n"):
+            with self.subTest(data=data):
+                self.refuses(step("sh t/a.sh"), {"t/a.sh": data}, "t/a.sh")
+        self.refuses(step("pwsh -File t/x.ps1"), {"t/x.ps1": "echo a\rpytest\n"}, "t/x.ps1")
 
-    def test_the_runner_default_shell(self):
-        _, refused = flow(self.doc("mkdir out\\\npytest", runs_on="windows-2025"))
-        self.assertIn("runs repository files", refused.get(WF, ""))
-        for runs_on in ("ubuntu-24.04", "macos-15"):
-            with self.subTest(runs_on=runs_on):
-                self.assertEqual(flow(self.doc("echo a \\\npytest", runs_on=runs_on))[1], {})
+    def test_the_first_line(self):
+        found, refused = flow(step("sh t/a.sh"), {"t/a.sh": "#!x; pytest\nsh t/b.sh\n", "t/b.sh": ""})
+        self.assertIn("t/b.sh", found.files)
+        self.assertEqual(refused, {})
+        self.refuses(step("cmd /c t\\a.cmd"), {"t/a.cmd": "#!x & pytest\n"}, "t/a.cmd")
+        self.refuses(self.doc("#!x & pytest", shell="cmd"))
+        self.passes(self.doc("#!x; pytest", shell="bash"))
+        self.refuses(self.doc("bash -c '#!x; pytest'", shell="bash"))
+        self.refuses(self.doc("#!x; pytest", shell="bash t/wrap.sh {0}"), {"t/wrap.sh": ""})
+
+    def test_no_comment_is_dropped(self):
+        for text in ("# pytest later", "echo ok # pytest", "  # make it so"):
+            with self.subTest(text=text):
+                self.refuses(self.doc(text, shell="bash"))
+
+    def test_a_body_is_also_read_in_its_place(self):
+        self.refuses(self.doc("echo \"\npython -c '\n\"; pytest #\"'", shell="bash"))
+        self.refuses(self.doc("python - <<<None\npytest\nNone", shell="bash"))
+
+    def test_what_no_reading_sees_through(self):
+        self.refuses(self.doc("<# x\n#> echo ok", shell="pwsh"), why="<#")
+        self.passes(self.doc("echo '<# x'", shell="bash"))
+        for flag in ("-e", "-en", "-ec", "-enc", "-EncodedCommand", "-encodedcommand"):
+            with self.subTest(flag=flag):
+                self.refuses(self.doc(f"powershell -NoProfile {flag} AAAA", shell="bash"), why="encoded")
+
+    def test_the_text_a_flag_takes_reads_as_its_shell(self):
+        for text in ("x -co '<# a'", "x -Command '<# a'", "x -COMMAND '<# a'", "x -cwa '<# a'",
+                     "x -CommandWithArgs '<# a'", "pwsh-preview -Command '<# a'", "bash -Command '<# a'",
+                     "pwsh <<'X'\n<# a\nX"):
+            with self.subTest(text=text):
+                self.refuses(self.doc(text, shell="bash"), why="<#")
+        self.passes(self.doc("bash -c '<# a'", shell="bash"))
+        self.refuses(self.doc("pwsh -c '<# a'", shell="bash"), why="<#")
+
+    def test_the_flags(self):
+        self.assertEqual([C._flag_dialect(f) for f in ("-c", "-C", "/c", "/C", "-co", "-Command", "-cwa")],
+                         [None, None, "cmd", "cmd", "pwsh", "pwsh", "pwsh"])
+        self.assertTrue(all(C._text_flag(f) for f in ("-c", "/c", "-co", "-com", "-command", "-cwa",
+                                                       "-commandwithargs")))
+        self.assertFalse(any(C._text_flag(f) for f in ("-cx", "-e", "-coo", "/d")))
+        self.assertTrue(all(C._encoded(f) for f in ("-e", "-en", "-ec", "-encodedcommand")))
+        self.assertFalse(any(C._encoded(f) for f in ("-ex", "-ep", "-exec", "-c")))
+
+    def test_the_shell_of_a_step(self):
+        self.refuses(self.doc("<# x", runs_on="windows-2025"), why="<#")
+        self.passes(self.doc("<# x", runs_on="ubuntu-24.04"))
+        defaults = "defaults:\n  run:\n    shell: pwsh\n"
+        self.refuses(self.doc("<# x", top=defaults), why="<#")
+        self.refuses(self.doc("<# x", job="    " + defaults.replace("\n  ", "\n      ")), why="<#")
 
     def test_a_run_step_whose_shell_is_not_known(self):
         for runs_on in ("${{ matrix.os }}", "[self-hosted, linux]", "\n      group: x", "self-hosted"):
@@ -144,84 +198,51 @@ class JoinTests(unittest.TestCase):
         self.assertEqual(flow(uses_only)[1], {})
         self.assertEqual(flow(self.doc("echo ok", runs_on="${{ matrix.os }}", shell="bash"))[1], {})
 
-    def test_a_shell_text_inside_another_shell_joins_as_its_own(self):
-        self.assertEqual(flow(self.doc('bash -c "echo a \\\npytest"', shell="pwsh"))[1], {})
-
-    def test_each_shell_joins_only_its_own_character(self):
-        self.assertEqual(flow(self.doc("echo a \\\npytest", shell="zsh"))[1], {})
-        self.assertEqual(flow(self.doc("echo a `\npytest", shell="powershell"))[1], {})
-        self.refuses(self.doc("mkdir out\\\npytest", shell="cmd"))
-        self.refuses(self.doc("echo ^\npytest", shell="bash"))
-
-    def test_a_default_shell_of_the_job_or_the_workflow_reads_the_step(self):
-        defaults = "defaults:\n  run:\n    shell: pwsh\n"
-        self.refuses(self.doc("mkdir out\\\npytest", top=defaults))
-        self.refuses(self.doc("mkdir out\\\npytest", job="    " + defaults.replace("\n  ", "\n      ")))
-
     def test_a_runner_label_with_an_expression_is_not_known(self):
         _, refused = flow(self.doc("echo ok", runs_on="ubuntu-${{ matrix.v }}"))
         self.assertIn("shell", refused.get(WF, ""))
 
-    def test_a_script_of_github_script_joins_no_line(self):
+    def test_a_script_of_github_script_is_read_with_no_known_shell(self):
         doc = ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: ubuntu-24.04\n"
                "    steps:\n      - uses: actions/github-script@x\n        with:\n          script: |\n"
                "            x \\\n            pytest\n")
         self.refuses(doc)
 
     def test_a_file_reads_as_the_shell_its_extension_names(self):
-        self.refuses(step("pwsh -File t/a.psm1"), {"t/a.psm1": "mkdir out\\\npytest\n"}, "t/a.psm1")
-        _, refused = flow(step("pwsh -File t/A.PS1"), {"t/A.PS1": "echo a `\npytest\n"})
-        self.assertIn("t/A.PS1", refused)              # an extension is matched in its case, as everywhere
-        _, refused = flow(step("cmd /c t\\a.bat"), {"t/a.bat": "echo ^\npytest\n"})
-        self.assertNotIn("t/a.bat", refused)
-
-    def test_a_backslash_before_a_carriage_return_does_not_join_in_sh(self):
-        self.refuses(step("sh t/a.sh"), {"t/a.sh": "echo a \\\r\npytest\r\n"}, "t/a.sh")
-
-    def test_a_here_document_fed_to_a_shell_reads_as_that_shell(self):
-        self.assertEqual(flow(self.doc("bash <<'EOF'\necho a \\\npytest\nEOF", shell="pwsh"))[1], {})
+        for name in ("t/a.ps1", "t/a.psm1"):
+            with self.subTest(name=name):
+                self.refuses(step(f"pwsh -File {name}"), {name: "<# x\n"}, name, why="<#")
+        self.refuses(step("cmd /c t\\a.bat"), {"t/a.bat": "#!x & pytest\n"}, "t/a.bat")
+        _, refused = flow(step("pwsh -File t/A.PS1"), {"t/A.PS1": "echo ok\n"})
+        self.assertIn("not followed", refused.get("t/A.PS1", ""))     # an extension is matched in its case
 
     def test_a_here_document_fed_to_no_shell_reads_as_the_step(self):
-        self.refuses(self.doc("cat <<EOF\nmkdir out\\\npytest\nEOF", shell="pwsh"))
-        self.refuses(self.doc("bash -c 'echo x'\ncat <<EOF\nmkdir out\\\npytest\nEOF", shell="pwsh"))
-
-    def test_the_text_of_cmd_slash_c_reads_as_cmd(self):
-        self.assertEqual(flow(self.doc('cmd /c "echo a ^\npytest"', shell="pwsh"))[1], {})
-        self.refuses(self.doc('cmd /c "mkdir out\\\npytest"', shell="bash"))
-
-    def test_the_text_of_command_reads_as_powershell_in_any_case(self):
-        for flag in ("-Command", "-command", "-COMMAND"):
-            with self.subTest(flag=flag):
-                self.refuses(self.doc(f"pwsh {flag} 'mkdir out\\\npytest'", shell="bash"))
-
-    def test_the_flag_decides_the_shell_of_its_text(self):
-        self.refuses(self.doc("pwsh-preview -Command 'mkdir out\\\npytest'", shell="bash"))
-        self.refuses(self.doc("bash -Command 'mkdir out\\\npytest'", shell="bash"))
-        self.refuses(self.doc('bash /c "mkdir out\\\npytest"', shell="bash"))
+        self.refuses(self.doc("cat <<EOF\n<# a\nEOF", shell="pwsh"), why="<#")
+        self.passes(self.doc("cat <<EOF\n<# a\nEOF", shell="bash"))
 
     def test_a_shell_that_is_not_a_word_is_refused(self):
-        _, refused = flow(self.doc("echo ok", shell="[pwsh]"))
-        self.assertIn("shell", refused.get(WF, ""))
-        _, refused = flow(self.doc("echo ok", runs_on="self-hosted", shell="''"))
-        self.assertIn("shell", refused.get(WF, ""))
-
-    def test_the_documented_shell_forms_keep_their_shell(self):
-        cases = [("bash --noprofile --norc -eo pipefail {0}", "echo a \\\npytest"),
-                 ("sh -e {0}", "echo a \\\npytest"),
-                 ("pwsh -command \". '{0}'\"", "echo a `\npytest"),
-                 ("cmd /D /E:ON /V:OFF /S /C \"CALL \"{0}\"\"", "echo ^\npytest")]
-        for shell, text in cases:
+        for shell, runs_on in (("[pwsh]", "ubuntu-24.04"), ("''", "self-hosted"), ("'{0}'", "ubuntu-24.04")):
             with self.subTest(shell=shell):
-                self.assertEqual(flow(self.doc(text, shell=shell))[1], {})
+                _, refused = flow(self.doc("echo ok", runs_on=runs_on, shell=shell))
+                self.assertIn("shell", refused.get(WF, ""))
 
-    def test_a_shell_that_hands_the_text_to_a_file_joins_no_line(self):
-        self.refuses(self.doc("echo a \\\npytest", shell="bash t/wrap.sh {0}"), {"t/wrap.sh": ""})
+    def test_the_shell_a_shell_value_names(self):
+        for value, want in (("bash --noprofile --norc -eo pipefail {0}", "sh"), ("sh -e {0}", "sh"),
+                            ("pwsh -command \". '{0}'\"", "pwsh"), ("powershell -command \". '{0}'\"", "pwsh"),
+                            ('cmd /D /E:ON /V:OFF /S /C "CALL "{0}""', "cmd"),
+                            ('%ComSpec% /D /E:ON /V:OFF /S /C "CALL "{0}""', "cmd"),
+                            ("bash t/wrap.sh {0}", None), ("bash /opt/wrap.sh {0}", None),
+                            ("pwsh -NoLogo t/wrap.ps1 {0}", None), ("python {0}", None), ("dash {0}", None)):
+            with self.subTest(value=value):
+                self.assertEqual(C._dialect(value), want)
 
-    def test_an_unknown_shell_joins_no_line(self):
-        found, refused = flow(self.doc("echo a \\\npytest", shell="t/wrap.sh {0}"), {"t/wrap.sh": ""})
-        self.assertIn("t/wrap.sh", found.files)
-        self.assertIn("runs repository files", refused.get(WF, ""))
-
+    def test_a_shell_value_reads_the_file_it_hands_the_text_to(self):
+        for value, name in (("bash t/wrap.sh {0}", "t/wrap.sh"), ("pwsh -NoLogo t/wrap.ps1 {0}", "t/wrap.ps1"),
+                            ("t/wrap.sh {0}", "t/wrap.sh")):
+            with self.subTest(value=value):
+                found, refused = flow(self.doc("echo a \\\npytest", shell=value), {name: ""})
+                self.assertIn(name, found.files)
+                self.assertIn("runs repository files", refused.get(WF, ""))
 
 class RootTests(unittest.TestCase):
     CONSTANTS = {"expression_allow": [], "action_allow": {}, "set_two_environments": [],
@@ -382,13 +403,12 @@ class ScriptTests(unittest.TestCase):
             with self.subTest(text=text, want=want):
                 self.joins(text, more, want)
 
-    def test_a_shebang_and_whole_line_comments_are_not_read(self):
-        more = {"t/a.sh": "#!/bin/sh\n  # run the python tests later\nsh t/b.sh\n", "t/b.sh": ""}
+    def test_a_shebang_is_not_read_and_a_comment_is(self):
+        more = {"t/a.sh": "#!/bin/sh\n  # wait for the service\nsh t/b.sh\n", "t/b.sh": ""}
         found, refused = flow(step("sh t/a.sh"), more)
         self.assertIn("t/b.sh", found.files)
         self.assertEqual(refused, {})
-        found, refused = flow(step("# python t/missing.py\necho ok"))
-        self.assertEqual(refused, {})
+        self.assertIn("unresolved", self.refuses("# python t/missing.py\necho ok"))
 
     def test_a_comment_line_does_not_join_the_next(self):
         found, _ = flow(step("# docker run \\\nsh t/b.sh"), {"t/b.sh": ""})
@@ -513,6 +533,69 @@ class ScriptTests(unittest.TestCase):
         found, refused = flow(step("tool --pins packaging/pins.toml --out x.json"), {"packaging/pins.toml": ""})
         self.assertNotIn("packaging/pins.toml", found.files)
         self.assertEqual(refused, {})
+
+    def test_words_that_start_a_command(self):
+        more = {"tools/run.txt": "x"}
+        for text in ("return tools/run.txt", "$o = tools/run.txt", "@tools/run.txt", "call tools/run.txt",
+                     "iex tools/run.txt", "Invoke-Expression tools/run.txt", "eval tools/run.txt",
+                     "trap 'tools/run.txt' EXIT", "echo then tools/run.txt"):
+            for shell in ("bash", "pwsh", "cmd", "t/wrap.sh {0}"):
+                with self.subTest(text=text, shell=shell):
+                    found, _ = flow(step(text, shell=shell), {**more, "t/wrap.sh": ""})
+                    self.assertIn("tools/run.txt", found.files)
+        found, refused = flow(step("tool tools/run.txt"), more)
+        self.assertNotIn("tools/run.txt", found.files)
+
+    def test_a_runner_wherever_it_stands(self):
+        for text in ("py.test", "return pytest -q", "find . -exec pytest {} +", "npm t", "@pytest",
+                     "$out = pytest -q", "eval pytest -q", "echo make", "call pytest", "npm run-script x",
+                     "trap 'pytest' EXIT", "pip install pytest", "iex 'pytest -q'", "npm tst",
+                     "if exist x pytest", "bash -c pytest"):
+            with self.subTest(text=text):
+                self.assertIn("runs repository files", self.refuses(text))
+
+    def test_words_without_their_escapes(self):
+        for text, shell in (("ma\\ke test", "bash"), ('ma""ke test', "bash"), ("'py'test", "bash"),
+                            ("$'pytest' -q", "bash"), ('$"pytest" -q', "bash"), ("ma^ke test", "cmd")):
+            with self.subTest(text=text):
+                _, refused = flow(step(text, shell=shell))
+                self.assertIn("runs repository files", refused.get(WF, ""))
+        found, refused = flow(step(".\\t\\c.ps1 -Mode x"), {"t/c.ps1": ""})
+        self.assertIn("t/c.ps1", found.files)
+        self.assertEqual(refused, {})
+
+    def test_an_interpreter_path_anywhere_in_its_command(self):
+        more = {"tools/__init__.py": "", "tools/release.py": "", "t/deploy": "echo ok\n"}
+        for text in ("sudo /usr/bin/python3 -m tools.release", "timeout 60 .venv/bin/python -m tools.release",
+                     "sudo /usr/bin/python3 -mtools.release", "sudo /usr/bin/python3 -Bm tools.release",
+                     "python -mtools.release", "python -Bm tools.release"):
+            with self.subTest(text=text):
+                self.assertIn("tools/release.py", flow(step(text), more)[0].files)
+        self.assertIn("t/deploy", flow(step("sudo /bin/bash t/deploy"), more)[0].files)
+        self.assertIn("runs repository files", self.refuses("python -mpytest t/test_x.py"))
+        self.assertEqual(flow(step("tool --python /usr/bin/python3"))[1], {})
+
+    def test_a_file_of_the_tree_run_as_a_command(self):
+        more = {"t/deploy": "echo ok\n", "run": "#!/bin/sh\necho ok\n"}
+        for text in ("./t/deploy", "sudo ./t/deploy", "chmod +x t/deploy && ./t/deploy", "sudo t/deploy",
+                     "env t/deploy", "bash -c t/deploy", "t/deploy"):
+            with self.subTest(text=text):
+                found, refused = flow(step(text), more)
+                self.assertIn("t/deploy", found.files)
+                self.assertIn("not followed", refused.get("t/deploy", ""))
+        self.assertIn("run", flow(step("tool run"), more)[0].files)
+        self.assertNotIn("t/deploy", flow(step("tool deploy"), more)[0].files)
+
+    def test_a_command_named_without_its_windows_extension(self):
+        more = {"t/tool.cmd": "echo ok\n", "t/build.ps1": "echo ok\n"}
+        for text, shell, want in (("t\\tool", "cmd", "t/tool.cmd"), ("call t\\tool", "cmd", "t/tool.cmd"),
+                                  (".\\t\\build", "pwsh", "t/build.ps1")):
+            with self.subTest(text=text):
+                self.assertIn(want, flow(step(text, shell=shell), more)[0].files)
+        found, _ = flow(step("t\\tool", shell="cmd"), {**more, "t/tool": "#!/bin/sh\necho ok\n"})
+        self.assertIn("t/tool.cmd", found.files)
+        self.assertIn("t/tool", found.files)
+        self.assertIn("unresolved", self.refuses("npx.cmd foo"))
 
     def test_a_shell_file_of_the_closure_is_read_from_its_folder(self):
         more = {"t/a.sh": "sh b.sh\n", "t/b.sh": "", "b.sh": ""}
