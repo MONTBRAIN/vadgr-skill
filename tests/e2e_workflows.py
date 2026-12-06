@@ -164,8 +164,8 @@ def main(evidence: Path) -> int:
                                          "github": github, "enumerator": names, "matches": _matches(names, github)}
         compared = [v for v in ran.values() if "matches" in v]
         cell("E2E-WF3 the jobs GitHub ran",
-             "for each workflow with a run on its default branch, every job of its newest run, as GitHub names it, is a job the "
-             "enumerator lists for the file at that run's commit, and every listed job ran",
+             "in the newest default-branch run of every workflow, each job GitHub reports by its own name appears in the "
+             "enumerator's list for that commit's file, and no listed job is missing from the run",
              {"workflows": ran},
              len(compared) >= 10 and all(v["matches"] for v in compared))
 
@@ -184,8 +184,8 @@ def main(evidence: Path) -> int:
             printed = r.stdout.decode("utf-8").splitlines()
             commands[repo] = {"exit": r.returncode, "exit_expected": exit_expected, "lines": len(printed), "same": printed == expected}
         cell("E2E-WF4 the command on a real tree",
-             "the command over each repository's real workflow folder prints exactly the library's lines and exits 1 where anything "
-             "is refused, 0 where nothing is",
+             "run as a command on each repository's real workflows folder, the enumerator prints the same lines as the library, "
+             "and exits 1 when it refuses something and 0 otherwise",
              commands,
              all(c["same"] and c["exit"] == c["exit_expected"] for c in commands.values()))
     finally:
