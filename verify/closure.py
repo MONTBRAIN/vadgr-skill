@@ -303,6 +303,7 @@ class _Walk:
         self._shell_folder: dict[str, str] = {}
         self._shell_named: dict[str, bool] = {}
         self._queue: list = []
+        self._at, self._at_label = "", None      # the line being read, and the text it is a line of
         self.lower: dict[str, list] = {}
         self.dirs: set = {""}
         self.children: dict[str, set] = {}
@@ -322,6 +323,8 @@ class _Walk:
     # -- bookkeeping ------------------------------------------------------------------------------
 
     def refuse(self, path: str, why: str) -> None:
+        if path == self._at_label:
+            why = self._at + why                 # where in the text being read: its step and its line
         if (path, why) not in self.out.refused:
             self.out.refused.append((path, why))
 
@@ -496,25 +499,26 @@ class _Walk:
                             else "pwsh" if runs_on.startswith("windows-")
                             else "sh" if runs_on.startswith(("ubuntu-", "macos-")) else None)
             ready = False
-            for s in steps:
+            for number, s in enumerate(steps, start=1):
+                at = f"job {jid}: step {number}: "
                 if not isinstance(s, dict):
-                    self.refuse(path, f"job {jid}: a step of an unexpected shape")
+                    self.refuse(path, f"{at}a step of an unexpected shape")
                     continue
                 self.env(path, s.get("env"))
                 uses = s.get("uses")
                 given = s.get("with") if isinstance(s.get("with"), dict) else {}
                 if isinstance(uses, str):
                     if uses.startswith("./"):
-                        self.refuse(path, f"job {jid}: a local action, refused until a set one file needs one")
+                        self.refuse(path, f"{at}a local action, refused until a set one file needs one")
                     elif uses.split("@")[0] == "actions/setup-python":
                         ready = given.get("python-version") == self.pin      # the last one decides
                     elif uses.split("@")[0] == "actions/github-script" and "script" in given:
-                        self.refuse(path, f"job {jid}: with.script: JavaScript that no rule parses")
+                        self.refuse(path, f"{at}with.script: JavaScript that no rule parses")
                 folder = self.folder(path, s.get("working-directory", job_folder))
                 if folder is None:
                     continue
                 if "shell" in s:
-                    dialect = self.shell(path, s["shell"], f"job {jid}: ")
+                    dialect = self.shell(path, s["shell"], at)
                 elif job_shell is not None:
                     dialect = _SHELL_VALUES.get(job_shell) if isinstance(job_shell, str) else None
                 else:
@@ -523,23 +527,29 @@ class _Walk:
                     continue
                 if dialect is None:
                     if "shell" not in s and job_shell is None:
-                        self.refuse(path, f"job {jid}: a run step with no shell on a runner whose shell is not known")
+                        self.refuse(path, f"{at}a run step with no shell on a runner whose shell is not known")
                     continue
-                if self.text(path, s["run"], folder, dialect=dialect) and not ready:
-                    self.refuse(path, f"job {jid}: runs Python without actions/setup-python at {self.pin} before it")
+                if self.text(path, s["run"], folder, dialect=dialect, where=at) and not ready:
+                    self.refuse(path, f"{at}runs Python without actions/setup-python at {self.pin} before it")
 
     # -- the script rule --------------------------------------------------------------------------
 
-    def text(self, label: str, text: str, folder: str, process: bool = False, dialect: str | None = "sh") -> bool:
+    def text(self, label: str, text: str, folder: str, process: bool = False, dialect: str | None = "sh",
+             where: str = "") -> bool:
         """Read executable text by the grammar of the script rule, `dialect` its shell or None when it
-        is not known; each line that does not fit is refused. True when it names a Python
+        is not known; each line that does not fit is refused. `where`: the job and the step whose
+        text it is, which each refusal of it names before its line. True when it names a Python
         interpreter or reaches a file that runs Python."""
-        named = False
-        for number, line in enumerate(text.replace("\r\n", "\n").split("\n"), start=1):
-            try:
-                named |= self.line(label, line, folder, process, dialect)
-            except _Unfit as exc:
-                self.refuse(label, f"line {number}: {exc}: unresolved")
+        named, outer = False, (self._at, self._at_label)
+        try:
+            for number, line in enumerate(text.replace("\r\n", "\n").split("\n"), start=1):
+                self._at, self._at_label = f"{where}line {number}: ", label
+                try:
+                    named |= self.line(label, line, folder, process, dialect)
+                except _Unfit as exc:
+                    self.refuse(label, f"{exc}: unresolved")
+        finally:
+            self._at, self._at_label = outer
         return named
 
     def line(self, label: str, line: str, folder: str, process: bool, dialect: str | None) -> bool:
@@ -1081,10 +1091,9 @@ def roots(files: dict, workflows: list, code: list) -> tuple[dict, list]:
     return found, refused
 
 
-def closure(files: dict, roots_: dict, workflows: dict, python: str, allow: Allow | None = None) -> Closure:
-    """`allow`: the owner's script constants; with none, the script rule allows no tool, module,
-    expression or name."""
-    return _Walk(files, workflows, python, allow or Allow()).run(roots_)
+def closure(files: dict, roots_: dict, workflows: dict, python: str, allow: Allow) -> Closure:
+    """`allow`: the owner's script constants; `Allow()` allows no tool, module, expression or name."""
+    return _Walk(files, workflows, python, allow).run(roots_)
 
 
 def covered(paths, owners: Owners, errors, login: str, side: str) -> list:
