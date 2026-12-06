@@ -1520,5 +1520,25 @@ class NpmEverywhereTests(Text):
                 self.fits(text, allow=tools)
 
 
+class GlobBoundSurvivorTests(Text):
+    WIDE = {f"d/n{k}.txt": "x" for k in range(997)}
+
+    def test_a_word_the_bound_stopped_is_read_again_in_another_text(self):
+        body = "".join(f"tool d/q{k}*\n" for k in range(1000)) + "tool d/z*\n"
+        steps = step("sh t/a.sh") + step("tool d/z*")
+        refused = flow(steps, {"t/a.sh": body, **self.WIDE}, allow=TOOLS)[1]
+        self.assertIn("line 1001:", refused.get("t/a.sh", ""))
+        self.assertNotIn(WF, refused)
+
+    def test_a_double_star_at_the_end_is_one_name(self):
+        self.unfit("tool d/**", more={"d/x.sh": "echo ok\n"})
+        self.fits("tool d/**", more={"d/sub/x.sh": "echo ok\n", "d/n.txt": "x"})
+
+    def test_each_process_list_counts_on_its_own(self):
+        calls = "".join(f"subprocess.run(['tool', 'd/q{k}*'])\n" for k in range(1100))
+        refused = py({"m.py": "import subprocess\n" + calls, **self.WIDE}, allow=TOOLS)[1]
+        self.assertEqual(refused, {})
+
+
 if __name__ == "__main__":
     unittest.main()
