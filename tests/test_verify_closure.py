@@ -126,7 +126,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue({"w/x.sh", "j/x.sh", "s/x.sh"} <= set(found.files))
         self.assertNotIn("x.sh", found.files)
         _, refused = flow(step("sh x.sh", working_directory="${{ runner.temp }}"), more)
-        self.assertIn(WF, refused)
+        self.assertIn("working folder", refused[WF])
 
     def test_environment_keys_that_change_what_runs(self):
         for key in ("PYTHONPATH", "PYTHONSTARTUP", "BASH_ENV", "ENV", "NODE_OPTIONS", "NODE_PATH"):
@@ -204,12 +204,12 @@ class ScriptTests(unittest.TestCase):
                 self.assertIn("t/a.py", flow(step(f"{interp} -B t/a.py"), more)[0].files)
 
     def test_words_in_awkward_places(self):
-        more = {"t/a.py": "", "t/b.sh": "", "t/c.ps1": ""}
+        more = {"t/a.py": "", "t/b.sh": "", "t/c.ps1": "", "t/env": "#!/bin/sh\n"}
         for text, want in (('echo "x=$(python t/a.py --go)" >> out', "t/a.py"), ("python t/a.py>out.json", "t/a.py"),
                            ("python t/a.py;sh t/b.sh", "t/b.sh"), ("python t/a.py;sh t/b.sh", "t/a.py"),
                            ("X=t/a.py", "t/a.py"), ("python 't/a.py'", "t/a.py"), (".\\t\\c.ps1 -Mode x", "t/c.ps1"),
                            ("python t/a.py \\\n  --go", "t/a.py"), ("pwsh -File t/c.ps1", "t/c.ps1"),
-                           (". t/b.sh", "t/b.sh"), ("source t/b.sh", "t/b.sh"), ("Import-Module t/c.ps1", "t/c.ps1")):
+                           (". t/b.sh", "t/b.sh"), ("source t/b.sh", "t/b.sh"), (". t/env", "t/env"), ("source t/env", "t/env"), ("Import-Module t/c.ps1", "t/c.ps1")):
             with self.subTest(text=text, want=want):
                 self.joins(text, more, want)
 
@@ -252,6 +252,7 @@ class ScriptTests(unittest.TestCase):
         self.assertIn("pkg/__init__.py", found.files)
         self.joins("python -m app", more, "app/__main__.py")
         self.assertIn("namespace", self.refuses("python -m ns.tool", more))
+        self.assertIn("__main__", self.refuses("python -m pkg", more))
         found, refused = flow(step("python -m pip install x"))
         self.assertEqual(refused, {})
 
@@ -428,6 +429,15 @@ class ProcessTests(unittest.TestCase):
                           ("import os\nos.system('sh tools/x.sh')\n", "runs a repository file")):
             with self.subTest(text=text):
                 self.assertIn(why, self.refused(text, more))
+
+    def test_a_working_folder_for_a_process(self):
+        self.assertIn("cwd", self.refused("import subprocess\nsubprocess.run(['git', 'log'], cwd='x')\n"))
+
+    def test_a_non_literal_after_any_wrapper(self):
+        for wrapper in ("env", "sudo", "xargs", "cmd", "bash", "python"):
+            with self.subTest(wrapper=wrapper):
+                text = f"import subprocess\nx = 'a'\nsubprocess.run(['{wrapper}', x])\n"
+                self.assertIn("unresolved", self.refused(text))
 
     def test_changes_of_folder(self):
         for text in ("import os\nos.chdir('x')\n", "import os\nos.fchdir(3)\n",
