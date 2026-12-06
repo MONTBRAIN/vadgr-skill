@@ -35,10 +35,16 @@ class LessonCase(PlanCase):
     def lesson(self, text="the phone driver left an ADB server running") -> str:
         code, got = self.run_it("add", "--observation", text)
         self.assertEqual((code, got["result"]), (0, "done"), got)
+        # A commit of the test is dated after this record, not by the machine's clock, whose step
+        # back would date it before the lesson.
+        self.noted = max(r.at for r in self.mine.records(self.mine.host_id) if r.kind == "lesson")
         return got["lesson"]
 
     def merged(self, seed, remote, files: dict, message="test: x", when=None) -> str:
-        """A change on the default branch of a repository, as its merge leaves it."""
+        """A change on the default branch of a repository, as its merge leaves it, dated a second
+        after the last lesson unless `when` is given."""
+        if when is None and getattr(self, "noted", None):
+            when = (datetime.fromisoformat(self.noted.replace("Z", "+00:00")) + timedelta(seconds=1)).isoformat()
         for name, text in files.items():
             path = seed / name
             if text is None:
