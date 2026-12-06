@@ -24,6 +24,7 @@ decide every step, and the agent does the work between them.
 | `verify/` | the workflow enumerator |
 | `owner/` | the commands the owner runs on a device of their own |
 | `revival/` | the boot and revival units, and the fixed launcher |
+| `scripts/` | the style check that the style gate runs, and the credential and attribution scans |
 | `tests/` | the unit tests, and the live drivers (`e2e_*.py`) |
 
 ## Tests
