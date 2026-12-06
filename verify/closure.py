@@ -26,13 +26,12 @@ _SCRIPT_EXT = (".py", ".sh", ".bash", ".zsh", ".ps1", ".psm1", ".psd1", ".js", "
 _SHELL_EXT = (".sh", ".bash", ".zsh", ".ps1", ".psm1", ".bat", ".cmd")
 _LOADABLE = (".py", ".pyc", ".pyd", ".so")
 _PYTHONS = frozenset({"python", "python3", "py"})
-_SHELLS = frozenset({"sh", "bash", "zsh", "pwsh", "powershell"})
-_INTERPRETERS = _PYTHONS | _SHELLS | {"node"}
-_WRAPPERS = _INTERPRETERS | {"env", "cmd", "xargs", "sudo"}
-_STARTS = frozenset({"if", "then", "do", "else", "elif", "while", "until", "!", "time"})
-# Words after which a command starts in every text, matched in any case as PowerShell and cmd match them.
-_START_WORDS = _STARTS | {"return", "call", "iex", "invoke-expression", "eval", "trap"}
-_FOLDER = frozenset({"cd", "chdir", "pushd", "popd", "set-location", "push-location", "pop-location", "sl"})
+_SH_SHELLS = frozenset({"sh", "bash", "zsh"})
+_PS_SHELLS = frozenset({"pwsh", "powershell"})
+# Words that run what follows them, which a data word may not be: a tool could hand them its arguments.
+_INTERPRETER_WORDS = _PYTHONS | _SH_SHELLS | _PS_SHELLS | {"node", "cmd"}
+_RUNS_TEXT = frozenset({"call", "eval", "iex", "invoke-expression"})
+_FOLDER = frozenset({"cd", "chdir", "pushd", "popd", "set-location", "push-location", "pop-location", "sl", "export"})
 _JOB_ENV = frozenset({"GITHUB_ENV", "GITHUB_PATH"})
 _RUNNERS = frozenset({"pytest", "py.test", "npx", "yarn", "pnpm", "make", "tox", "nox", "deno", "bun"})
 _RUNNERS2 = frozenset({("go", "test"), ("go", "run"), ("cargo", "test"), ("cargo", "run"), ("flutter", "test"),
@@ -40,15 +39,22 @@ _RUNNERS2 = frozenset({("go", "test"), ("go", "run"), ("cargo", "test"), ("cargo
                        ("npm", "tst"), ("npm", "run-script"), ("uv", "run"), ("poetry", "run"), ("dotnet", "test")})
 _RUNNER_MODULES = frozenset({"pytest", "unittest"})
 _RUNNER_HEADS = frozenset(h for h, _ in _RUNNERS2)
-# The characters a shell continues a line at: sh at `\`, PowerShell at a backtick, cmd at `^`.
-_CONTINUE = "\\`^"
-# Past this many characters of joined lines, the text is not read every way.
-_JOINED_LIMIT = 2_000_000
-_WINDOWS_EXT = (".ps1", ".cmd", ".bat")
-_DIALECTS = {"sh": "sh", "bash": "sh", "zsh": "sh", "pwsh": "pwsh", "powershell": "pwsh", "cmd": "cmd",
-             "%comspec%": "cmd"}
-_ASSIGNMENTS = re.compile(r"\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*")
-_ENV_KEYS = frozenset({"PYTHONPATH", "PYTHONSTARTUP", "BASH_ENV", "ENV", "NODE_OPTIONS", "NODE_PATH"})
+_SH_KEYWORDS = frozenset({"if", "then", "else", "elif", "fi", "do", "done", "while", "until"})
+_PYTHON_FLAGS = frozenset({"-B", "-E", "-I", "-O", "-OO", "-s", "-S", "-u"})
+_SH_FLAGS = frozenset({"-e", "-u", "-x", "--noprofile", "--norc"})
+_PS_FLAGS = frozenset({"-noprofile", "-noninteractive", "-nologo"})
+_LOOKUP_EXT = (".ps1", ".cmd", ".bat", ".exe", ".com")
+# The step `shell` values the script rule reads, and the shell each is: the names and GitHub's own forms.
+_SHELL_VALUES = {"bash": "sh", "sh": "sh", "pwsh": "pwsh", "powershell": "pwsh", "cmd": "cmd",
+                 "bash --noprofile --norc -eo pipefail {0}": "sh", "sh -e {0}": "sh",
+                 "pwsh -command \". '{0}'\"": "pwsh", "powershell -command \". '{0}'\"": "pwsh",
+                 '%ComSpec% /D /E:ON /V:OFF /S /C "CALL "{0}""': "cmd"}
+_WORD_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./:@+-~")
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+_ASSIGNMENT = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=")
+_SH_VAR = re.compile(r"\$(?:\{[A-Za-z0-9_]+\}|[A-Za-z0-9_]+)")
+_PS_VAR = re.compile(r"\$(?i:env):[A-Za-z0-9_]+")
+_CMD_VAR = re.compile(r"%[A-Za-z0-9_]+%")
 _SHADOWS = frozenset(sys.stdlib_module_names) | {"sitecustomize", "usercustomize", "java", "vms_lib", "_winreg",
                                                   "win32evtlog", "win32evtlogutil", "test", "tzdata", "pip", "pgen2"}
 _DYNAMIC_MODULES = frozenset({"importlib", "runpy"})
@@ -61,165 +67,8 @@ _ARGS_CALLS = frozenset({"subprocess.run", "subprocess.Popen", "subprocess.call"
 _EXEC = frozenset(f"os.exec{s}" for s in ("l", "le", "lp", "lpe", "v", "ve", "vp", "vpe"))
 _SPAWN = frozenset(f"os.spawn{s}" for s in ("l", "le", "lp", "lpe", "v", "ve", "vp", "vpe"))
 _PROCESS = _SHELL_CALLS | _ARGS_CALLS | _EXEC | _SPAWN | {"asyncio.create_subprocess_exec"}
-
-_SPLIT = re.compile(r"[\s;|&<>(){}=,\"'`]+")
-_BOUNDARY = re.compile(r";|\||&|\(|\)|`")
-_HEREDOC_AT = re.compile(r"<<(-?)")     # in `<<<`, a here-string, the `<` ends an empty word, so no body
-_WORD_ENDS = " \t;|&)<>\n"
-_AFTER_DASH = re.compile(r"-[ \t]*\Z")      # a `-`, then only white space, up to a `<<`
-_BODY = "\x01"           # in the reading with bodies in place, the word before a body the cut-out reading matched
-_INLINE_C = re.compile(r"(?<!\S)((?i:-c|/c|-co(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?|-cwa|-commandwithargs))[ \t]+"
-                       r"(\"(?:[^\"\\]|\\.)*\"|'[^']*')", re.S)
-_MARK = re.compile(r"\x00(\d+)\x00")
-
-
-def _text_flag(low: str) -> bool:
-    """A flag after which a shell takes a text: `-c`, `/c`, `-cwa`, or a prefix of `-Command` or
-    `-CommandWithArgs` from `-co`, lower case."""
-    return low in ("-c", "/c", "-cwa") or (len(low) >= 3 and ("-command".startswith(low)
-                                                               or "-commandwithargs".startswith(low)))
-
-
-def _flag_dialect(flag: str) -> str | None:
-    """The shell a flag names: `/c` names cmd and the PowerShell flags PowerShell; `-c` names none,
-    so the word before it decides."""
-    low = flag.lower()
-    return None if low == "-c" else "cmd" if low == "/c" else "pwsh"
-
-
-def _encoded(low: str) -> bool:
-    """`-ec`, or a prefix of `-EncodedCommand`, lower case: PowerShell runs an encoded text."""
-    return low == "-ec" or (len(low) >= 2 and "-encodedcommand".startswith(low))
-
-
-def _module_flag(word: str) -> bool:
-    """`-m` in a form Python takes: alone, touching its module, or ending a word of short flags."""
-    return word == "-m" or (word.startswith("-") and not word.startswith("--") and len(word) > 2
-                            and (word.startswith("-m") or word.endswith("m")))
-
-
-def _continues(line: str) -> bool:
-    """Whether a line ends in an odd run of `\\`, backticks or `^`, which a shell may continue."""
-    if not line or line[-1] not in _CONTINUE:
-        return False
-    return (len(line) - len(line.rstrip(line[-1]))) % 2 == 1
-
-
-def _segments(text: str):
-    """Every line alone, and joined to each number of the lines after it that it can continue
-    onto; a join leaves nothing in place of the character and the line end."""
-    lines = text.split("\n")
-    can = [_continues(line) for line in lines]
-    total = 0
-    for i, line in enumerate(lines):
-        yield line
-        j, joined = i, line
-        while j + 1 < len(lines) and can[j]:
-            joined = joined[:-1] + lines[j + 1]
-            total += len(joined)
-            if total > _JOINED_LIMIT:
-                raise OverflowError
-            yield joined
-            j += 1
-
-
-def _plain(line: str) -> str:
-    """A line with every quote, `\\`, backtick and `^` removed from its words, and a `$` before a
-    quote with them."""
-    return re.sub(r"[\"'`\\^]", "", re.sub(r"\$(?=[\"'])", "", line))
-
-
-def _heredoc_word(text: str, i: int) -> tuple[str, int] | None:
-    """The word after a `<<` that ends at `i`, as the shell reads it, and where it ends; None when
-    it does not fit: a quote that does not close on its line, or `\\`, `$` or a backtick in it."""
-    while i < len(text) and text[i] in " \t":
-        i += 1
-    raw, word = [], []
-    while i < len(text) and text[i] not in _WORD_ENDS:
-        if text[i] in "'\"":
-            close = text.find(text[i], i + 1)
-            line_end = text.find("\n", i + 1)
-            if close < 0 or 0 <= line_end < close:
-                return None
-            raw.append(text[i:close + 1])
-            word.append(text[i + 1:close])
-            i = close + 1
-        else:
-            raw.append(text[i])
-            word.append(text[i])
-            i += 1
-    written = "".join(raw)
-    if not written or any(c in written for c in "\\$`"):
-        return None
-    return "".join(word), i
-
-
-def _heredocs(text: str) -> list:
-    """Each `<<` body as the shell matches it: (start, word end, body start, after the end line, body).
-    The body starts on the line after the `<<`, after the bodies of any earlier `<<` on that line,
-    and ends at the first line that is the word alone, tabs before it allowed after `<<-`; with no
-    such line it runs to the end of the text."""
-    found: list = []
-    taken: list = []                          # the lines each body holds
-    after_line: dict = {}                     # a line's end -> where its next body starts
-    for m in _HEREDOC_AT.finditer(text):
-        if any(a <= m.start() < b for a, b in taken):
-            continue
-        got = _heredoc_word(text, m.end())
-        if got is None:
-            continue
-        word, word_end = got
-        line_end = text.find("\n", word_end)
-        if line_end < 0:
-            continue
-        body_start = after_line.get(line_end, line_end + 1)
-        k, end_start, after = body_start, len(text), len(text)
-        while k < len(text):
-            nl = text.find("\n", k)
-            line = text[k:nl if nl >= 0 else len(text)]
-            if (line.lstrip("\t") if m.group(1) else line) == word:
-                end_start, after = k, (nl + 1 if nl >= 0 else len(text))
-                break
-            if nl < 0:
-                break
-            k = nl + 1
-        body = text[body_start:max(body_start, end_start - 1)] if end_start < len(text) else text[body_start:]
-        found.append((m.start(), word_end, body_start, after, body))
-        taken.append((body_start, after))
-        after_line[line_end] = after
-    return found
-
-
-def _edit(text: str, edits: list) -> str:
-    """The text with each (start, end, new) span replaced; the spans do not overlap."""
-    for start, end, new in sorted(edits, key=lambda e: (e[0], e[1]), reverse=True):
-        text = text[:start] + new + text[end:]
-    return text
-
-
-def _written_at(edits: list, at: int) -> int:
-    """Where an offset of the edited text, outside every replacement, stands in the text as written."""
-    shift = 0                                  # written offset minus edited offset
-    for start, end, new in sorted(edits, key=lambda e: (e[0], e[1])):
-        if at < start - shift:
-            break
-        shift += (end - start) - len(new)
-    return at + shift
-
-
-def _after_starts(words: list) -> list:
-    """The words split at each start word: the first group, then each command that starts after one."""
-    groups: list = [[]]
-    for w in words:
-        if w.lower() in _START_WORDS:
-            groups.append([])
-        else:
-            groups[-1].append(w)
-    return [groups[0]] + [g for g in groups[1:] if g]
-
-
-def _has_extension(path: str) -> bool:
-    return posixpath.splitext(posixpath.basename(path))[1] != ""
+# A program of a process list whose later items a non-literal could make run something else.
+_RUNS_OTHERS = _INTERPRETER_WORDS | {"env", "xargs", "sudo"}
 
 
 @dataclass(frozen=True)
@@ -235,6 +84,41 @@ class Closure:
     refused: list = field(default_factory=list)     # [(path, reason)]
 
 
+@dataclass(frozen=True)
+class Allow:
+    """What the owner allows in executable text: the tools a command word may name, the modules `-m`
+    may name that no place of the tree holds, the GitHub expressions, and the names a `NAME=value`
+    word or a workflow `env` key may set."""
+    tools: frozenset = frozenset()
+    modules: frozenset = frozenset()
+    expressions: frozenset = frozenset()
+    env: frozenset = frozenset()
+
+    @classmethod
+    def of(cls, constants: dict) -> "Allow":
+        found = {}
+        for key, name in (("script_tools", "tools"), ("script_modules", "modules"),
+                          ("script_expressions", "expressions"), ("script_env", "env")):
+            value = constants.get(key, [])
+            if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+                raise ValueError(f"{key} is not a list of strings")
+            found[name] = frozenset(value)
+        return cls(**found)
+
+
+class _Unfit(Exception):
+    """Text that does not fit the grammar: what does not fit."""
+
+
+@dataclass
+class _Word:
+    text: str                 # the word with its quotes removed
+    built: bool = False       # holds a variable or a GitHub expression, so it is built at run time
+    data_only: bool = False   # holds a glob or a `%`
+    pieces: list = field(default_factory=list)     # each quoted part, split at white space
+    name: str | None = None   # the name of a `NAME=value` word
+
+
 def _name(word: str) -> str:
     """A command word by its last path segment, lower case, with `.exe` and a version dropped."""
     last = word.replace("\\", "/").rsplit("/", 1)[-1].lower()
@@ -242,19 +126,17 @@ def _name(word: str) -> str:
     return re.sub(r"(?<=[a-z])[0-9.]+$", "", last) if last not in ("python3",) else last
 
 
-def _interpreter(word: str, first: bool) -> str | None:
-    if word is None or ("/" in word.replace("\\", "/") and not first):
-        return None
-    name = _name(word)
-    if name == "python" and word.lower().replace("\\", "/").rsplit("/", 1)[-1].startswith("python3"):
-        name = "python3"
-    return name if name in _INTERPRETERS else None
+def _runner_name(word: str) -> str:
+    """A runner word by its last path segment, lower case, with `.exe`, `.cmd`, `.bat` or `.ps1` dropped."""
+    last = word.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    for ext in (".exe", ".cmd", ".bat", ".ps1"):
+        last = last.removesuffix(ext)
+    return last
 
 
 def _runner(words: list) -> str | None:
-    """A runner anywhere in a command, after a leading `@` is dropped; a two-word runner's second
-    word may be any later word of the command."""
-    names = [_name(w.lstrip("@")) for w in words if w]
+    """A runner anywhere in a command; a two-word runner's second word may be any later word of it."""
+    names = [_runner_name(w) for w in words if w]
     for j, name in enumerate(names):
         if name in _RUNNERS:
             return name
@@ -265,51 +147,162 @@ def _runner(words: list) -> str | None:
     return None
 
 
-def _dialect(shell: str) -> str | None:
-    """The dialect of a step's `shell` value, by its first word, when the step's text goes to that
-    shell itself: past its options, the only other words may be `.` or `call`, which run the text
-    in the same shell. A shell that hands the text to a file has no dialect."""
-    words = [w for w in _SPLIT.split(shell.replace("{0}", " ")) if w]
-    if not words:
-        return None
-    dialect = _DIALECTS.get(_name(words[0]))
-    rest, skip = [], False
-    for w in words[1:]:
-        if skip:
-            skip = False
-        elif w.startswith("-") or (w.startswith("/") and dialect == "cmd"):
-            skip = dialect == "sh" and w.endswith("o")         # -o and -eo take the next word in sh
-        elif w.lower() not in (".", "call"):
-            rest.append(w)
-    return None if rest else dialect
-
-
 def _file_dialect(path: str) -> str:
     """By its extension, in its case, as every extension of the closure is matched."""
     return "pwsh" if path.endswith((".ps1", ".psm1")) else "cmd" if path.endswith((".bat", ".cmd")) else "sh"
 
 
-def _unquote(text: str) -> str:
-    if text.startswith("'"):
-        return text[1:-1]
-    return re.sub(r"\\(.)", r"\1", text[1:-1])
+def _bare(word: str) -> bool:
+    return "/" not in word and "\\" not in word
+
+
+def _env_name(word: str) -> str:
+    """A word as a name: a leading `$`, `${...}`, cmd's `%...%` and `env:` dropped."""
+    bare = word.lstrip("$").removeprefix("{").removesuffix("}")
+    if len(bare) > 2 and bare.startswith("%") and bare.endswith("%"):
+        bare = bare[1:-1]
+    return bare[4:] if bare.lower().startswith("env:") else bare
+
+
+def _element(s: str, j: int, dialect: str | None, allow: Allow, quoted: bool) -> tuple[str, bool, bool, int]:
+    """One part of a word at `s[j]`: its text, whether it is built at run time, whether it may only
+    be data, and where the next part starts. Anything the grammar does not allow raises."""
+    c = s[j]
+    if s.startswith("${{", j):
+        end = s.find("}}", j + 3)
+        if end < 0:
+            raise _Unfit("${{ with no }} on its line")
+        expression = s[j + 3:end].strip(" \t")
+        if expression not in allow.expressions:
+            raise _Unfit(f"${{{{ {expression} }}}}: an expression script_expressions does not name")
+        return s[j:end + 2], True, False, end + 2
+    if c == "$":
+        pattern = _SH_VAR if dialect in ("sh", None) else _PS_VAR if dialect == "pwsh" else None
+        found = pattern.match(s, j) if pattern else None
+        if found is None:
+            raise _Unfit(f"{s[j:j + 12]}: a $ that is no variable of this text's shell")
+        return found.group(0), True, False, found.end()
+    if c == "%":
+        if dialect == "cmd":
+            found = _CMD_VAR.match(s, j)
+            if found is None:
+                raise _Unfit("%: no variable of cmd")
+            return found.group(0), True, False, found.end()
+        if dialect in ("sh", "pwsh"):
+            return c, False, True, j + 1
+        raise _Unfit("%")
+    if c in "*?":
+        return c, False, True, j + 1
+    if c == "\\":
+        if dialect in ("cmd", "pwsh"):
+            return c, False, False, j + 1
+        raise _Unfit("\\")
+    if c in ",=":
+        if dialect != "cmd" or quoted:
+            return c, False, False, j + 1
+        raise _Unfit(f"{c}, which cmd reads as a separator")
+    if c in _WORD_CHARS or (quoted and c in " \t"):
+        return c, False, False, j + 1
+    raise _Unfit(c)
+
+
+def _word(line: str, i: int, dialect: str | None, allow: Allow) -> tuple[_Word, int]:
+    """The word that starts at `line[i]`, and where it ends."""
+    if line[i] == "=":
+        raise _Unfit("a word that starts with =")
+    start, parts, built, data_only, pieces = i, [], False, False, []
+    while i < len(line) and line[i] not in " \t;|&<>":
+        if line[i] in "'\"":
+            quote = line[i]
+            close = line.find(quote, i + 1)
+            if close < 0:
+                raise _Unfit(f"{quote}: a quote that does not close on its line")
+            inner = line[i + 1:close]
+            if ("'" if quote == '"' else '"') in inner:
+                raise _Unfit("a quote inside a quote")
+            j, text = 0, []
+            while j < len(inner):
+                part, b, d, j = _element(inner, j, dialect, allow, True)
+                text.append(part)
+                built, data_only = built or b, data_only or d
+            parts.append("".join(text))
+            pieces += "".join(text).split()
+            i = close + 1
+        else:
+            part, b, d, i = _element(line, i, dialect, allow, False)
+            parts.append(part)
+            built, data_only = built or b, data_only or d
+    assignment = _ASSIGNMENT.match(line, start)
+    name = assignment.group(1) if assignment and assignment.end() <= i else None
+    return _Word("".join(parts), built, data_only, pieces, name), i
+
+
+def _tokens(line: str, dialect: str | None, allow: Allow) -> list:
+    """The words, separators and redirections of a line of commands."""
+    out, i = [], 0
+    while i < len(line):
+        c = line[i]
+        if c in " \t":
+            i += 1
+        elif line.startswith(("&&", "||"), i):
+            out.append(("sep", line[i:i + 2]))
+            i += 2
+        elif c in "|;":
+            out.append(("sep", c))
+            i += 1
+        elif c in "&<":
+            raise _Unfit(c)
+        else:
+            fixed = next((r for r in ("2>&1", "1>&2", ">&2") if line.startswith(r, i)), None)
+            op = fixed or next((r for r in ("2>", ">>", ">") if line.startswith(r, i)), None)
+            if fixed:
+                i += len(fixed)
+                if i < len(line) and line[i] not in " \t;|":
+                    raise _Unfit(f"{fixed}{line[i]}: a redirection that does not fit")
+                out.append(("redirect", fixed, None))
+            elif op:
+                i += len(op)
+                while i < len(line) and line[i] in " \t":
+                    i += 1
+                if i >= len(line) or line[i] in ";|&<>":
+                    raise _Unfit(f"{op} with no word after it")
+                target, i = _word(line, i, dialect, allow)
+                out.append(("redirect", op, target))
+            else:
+                word, i = _word(line, i, dialect, allow)
+                if i < len(line) and line[i] == ">" and word.text.isdigit() and not word.built:
+                    raise _Unfit(f"{word.text}>: a redirection that does not fit")
+                out.append(("word", word))
+    return out
+
+
+def _commands(tokens: list) -> list:
+    """The commands of a line, each its words and redirections; only a last `;` may end a line."""
+    commands, current, seps = [], [], []
+    for token in tokens:
+        if token[0] == "sep":
+            commands.append(current)
+            seps.append(token[1])
+            current = []
+        else:
+            current.append(token)
+    commands.append(current)
+    for k, command in enumerate(commands):
+        if not command and not (k == len(commands) - 1 and seps and seps[-1] == ";" and k > 0 and commands[k - 1]):
+            raise _Unfit("a separator with no command beside it")
+    return [c for c in commands if c]
 
 
 class _Walk:
-    def __init__(self, files: dict, workflows: dict, python: str):
-        self.files, self.workflows, self.pin = files, workflows, python
+    def __init__(self, files: dict, workflows: dict, python: str, allow: Allow):
+        self.files, self.workflows, self.pin, self.allow = files, workflows, python, allow
         self.out = Closure()
         self._edges: dict[str, set] = {}
         self._seen: set = set()
         self._shadowed: set = set()
         self._shell_folder: dict[str, str] = {}
         self._shell_named: dict[str, bool] = {}
-        self._py = False
-        self._dialect: str | None = "sh"
         self._queue: list = []
-        self._marks: list = []
-        self._inlined: set = set()         # (mark, dialect) of each body already read
-        self._kept: frozenset | set = frozenset()
         self.lower: dict[str, list] = {}
         self.dirs: set = {""}
         self.children: dict[str, set] = {}
@@ -398,23 +391,23 @@ class _Walk:
         self.out.edges = {k: sorted(v) for k, v in self._edges.items()}
         return self.out
 
-    def reach(self, path: str, via: str, folder: str) -> None:
-        """A file the script rule names as a script: read it by its kind."""
+    def reach(self, path: str, via: str, folder: str) -> bool:
+        """A file a script word names: read it by its kind; True when it runs Python."""
         if not self.join(path, via):
-            return
+            return False
         kind = self.kind(path)
         if kind == "python":
-            self._py = True
             entry = posixpath.dirname(path)
             self._queue.append(("python", path, (entry, "") if entry else ("",)))
-        elif kind == "shell":
+            return True
+        if kind == "shell":
             held = self._shell_folder.setdefault(path, folder)
             if held != folder:
                 self.refuse(path, "reached from two working folders")
-            else:
-                self._py |= self.reach_shell(path, folder)
-        else:
-            self.refuse(path, "not followed: its imports are not read")
+                return False
+            return self.reach_shell(path, folder)
+        self.refuse(path, "not followed: its imports are not read")
+        return False
 
     def reach_shell(self, path: str, folder: str) -> bool:
         """Read a shell file once, now; True when it runs Python, so the step that reached it does."""
@@ -431,8 +424,8 @@ class _Walk:
     def env(self, path: str, env) -> None:
         if isinstance(env, dict):
             for key in env:
-                if str(key) in _ENV_KEYS:
-                    self.refuse(path, f"env {key}: dynamic, it changes what runs")
+                if str(key) not in self.allow.env:
+                    self.refuse(path, f"env {key}: a name script_env does not name, dynamic")
 
     def folder(self, path: str, value) -> str | None:
         if value is None:
@@ -459,6 +452,13 @@ class _Walk:
         defaults = self.mapping(path, holder.get("defaults"), f"{what}defaults")
         return None if defaults is None else self.mapping(path, defaults.get("run"), f"{what}defaults.run")
 
+    def shell(self, path: str, value, what: str) -> str | None:
+        """The shell a `shell` value names, or None, refused, when it is no value the rule reads."""
+        if isinstance(value, str) and value in _SHELL_VALUES:
+            return _SHELL_VALUES[value]
+        self.refuse(path, f"{what}shell {value!r}: not a shell value the script rule reads")
+        return None
+
     def workflow(self, path: str, doc) -> None:
         if not isinstance(doc, dict):
             return
@@ -470,11 +470,8 @@ class _Walk:
         if not isinstance(jobs, dict):
             self.refuse(path, "jobs: an unexpected shape")
             return
-        if isinstance(top.get("shell"), str):
-            # Read even where every job sets its own: listing too much costs a review, never a miss.
-            top_folder = self.folder(path, top.get("working-directory"))
-            if top_folder is not None:
-                self.shell_value(path, top["shell"], top_folder)
+        if "shell" in top:
+            self.shell(path, top["shell"], "defaults.run.")
         for jid, job in jobs.items():
             if not isinstance(job, dict):
                 self.refuse(path, f"job {jid}: an unexpected shape")
@@ -490,12 +487,14 @@ class _Walk:
                 if isinstance(mine, dict):
                     self.refuse(path, f"job {jid}: steps: an unexpected shape")
                 continue
+            if "shell" in mine:
+                self.shell(path, mine["shell"], f"job {jid}: defaults.run.")
             job_folder = mine.get("working-directory", top.get("working-directory"))
             job_shell = mine.get("shell", top.get("shell"))
             runs_on = job.get("runs-on")
             runner_shell = (None if not isinstance(runs_on, str) or "${{" in runs_on
                             else "pwsh" if runs_on.startswith("windows-")
-                            else "bash" if runs_on.startswith(("ubuntu-", "macos-")) else None)
+                            else "sh" if runs_on.startswith(("ubuntu-", "macos-")) else None)
             ready = False
             for s in steps:
                 if not isinstance(s, dict):
@@ -503,141 +502,165 @@ class _Walk:
                     continue
                 self.env(path, s.get("env"))
                 uses = s.get("uses")
+                given = s.get("with") if isinstance(s.get("with"), dict) else {}
                 if isinstance(uses, str):
                     if uses.startswith("./"):
                         self.refuse(path, f"job {jid}: a local action, refused until a set one file needs one")
                     elif uses.split("@")[0] == "actions/setup-python":
-                        given = s.get("with") if isinstance(s.get("with"), dict) else {}
                         ready = given.get("python-version") == self.pin      # the last one decides
+                    elif uses.split("@")[0] == "actions/github-script" and "script" in given:
+                        self.refuse(path, f"job {jid}: with.script: JavaScript that no rule parses")
                 folder = self.folder(path, s.get("working-directory", job_folder))
                 if folder is None:
                     continue
-                named = False
-                shell = s.get("shell", job_shell)
-                if isinstance(s.get("run"), str):
-                    given = shell if isinstance(shell, str) and shell.replace("{0}", " ").strip() else None
-                    if shell is not None and given is None:
-                        self.refuse(path, f"job {jid}: a shell that is not a command")
-                    elif given is None and runner_shell is None:
-                        self.refuse(path, f"job {jid}: a run step with no shell on a runner whose shell is not known")
-                    named |= self.text(path, s["run"], folder, dialect=_dialect(given or runner_shell or ""))
-                if isinstance(shell, str):
-                    named |= self.shell_value(path, shell, folder)
-                script = (s.get("with") or {}).get("script") if isinstance(s.get("with"), dict) else None
-                if isinstance(script, str):
-                    self.text(path, script, folder, dialect=None)    # JavaScript: no shell continues it
-                if named and not ready:
-                    self.refuse(path, f"job {jid}: runs Python without actions/setup-python at {self.pin} before it")
-
-    def shell_value(self, path: str, value: str, folder: str) -> bool:
-        words = [w for w in _SPLIT.split(value.replace("{0}", " ")) if w]
-        if not words:
-            return False
-        name = _interpreter(words[0], True)
-        if name in _PYTHONS:
-            self.refuse(path, f"shell {value}: names Python, whose text no rule parses")
-            return False
-        if name is not None:
-            rest, skip = [], False
-            for w in words[1:]:
-                if skip:
-                    skip = False
-                elif w.startswith("-"):
-                    skip = _DIALECTS.get(name) == "sh" and w.endswith("o")    # -o pipefail, in sh only
+                if "shell" in s:
+                    dialect = self.shell(path, s["shell"], f"job {jid}: ")
+                elif job_shell is not None:
+                    dialect = _SHELL_VALUES.get(job_shell) if isinstance(job_shell, str) else None
                 else:
-                    rest.append(w)
-            if not rest:
-                return False
-        return self.text(path, value.replace("{0}", " "), folder)
+                    dialect = runner_shell
+                if not isinstance(s.get("run"), str):
+                    continue
+                if dialect is None:
+                    if "shell" not in s and job_shell is None:
+                        self.refuse(path, f"job {jid}: a run step with no shell on a runner whose shell is not known")
+                    continue
+                if self.text(path, s["run"], folder, dialect=dialect) and not ready:
+                    self.refuse(path, f"job {jid}: runs Python without actions/setup-python at {self.pin} before it")
 
     # -- the script rule --------------------------------------------------------------------------
 
-    def text(self, label: str, text: str, folder: str, process: bool = False, dialect: str | None = "sh",
-             body: bool = False) -> bool:
-        """Read executable text by the script rule, every way the shell could read it, with `dialect`
-        the shell that reads it, or None when that is not known, and `body` for a text cut out of
-        another; True when it names a Python interpreter or reaches a file that runs Python."""
-        outer, self._py = self._py, False
-        outer_dialect, self._dialect = self._dialect, dialect
-        text = text.replace("\r\n", "\n").replace("\r", "\n")       # a lone carriage return ends a line too
-        if not body and dialect not in (None, "cmd") and text.startswith("#!"):
-            text = text.partition("\n")[2]
-        if dialect == "pwsh" and "<#" in text:
-            self.refuse(label, "<#: a block comment can end on a later line with a command after it, unresolved")
-
-        def mark(kind: str, inner: str, flag: str | None) -> str:
-            self._marks.append((kind, inner, _flag_dialect(flag) if flag else None))
-            return f" \x00{len(self._marks) - 1}\x00 "
-
-        bodies = _heredocs(text)
-        edits = [e for b in bodies for e in ((b[0], b[1], mark("body", b[4], None)), (b[2], b[3], ""))]
-        cut = _edit(text, edits)
-        # The -c, /c and -Command texts the cut-out reading matches, where they start in the text as
-        # written; one inside a << body is no longer in the cut text, so it is not among them.
-        inline_starts = [_written_at(edits, m.start(2)) for m in _INLINE_C.finditer(cut)]
-        cut = _INLINE_C.sub(lambda m: m.group(1) + mark(
-            "expanded" if m.group(2).startswith('"') and re.search(r"[$`]", m.group(2)) else "quoted",
-            _unquote(m.group(2)), m.group(1)), cut)
-        # In place, a body the cut-out reading matched starts after a word of its own, so a Python
-        # interpreter before it knows its text follows: a << body only right after a `-` word, with
-        # nothing but white space between, and a -c text, whose pattern holds it right after its flag.
-        starts = [b[0] for b in bodies if _AFTER_DASH.search(text, text.rfind("\n", 0, b[0]) + 1, b[0])]
-        starts += inline_starts
-        in_place_text = _edit(text, [(s, s, f" {_BODY} ") for s in starts])
+    def text(self, label: str, text: str, folder: str, process: bool = False, dialect: str | None = "sh") -> bool:
+        """Read executable text by the grammar of the script rule, `dialect` its shell or None when it
+        is not known; each line that does not fit is refused. True when it names a Python
+        interpreter or reaches a file that runs Python."""
         named = False
-        try:
-            # The bodies cut out and read as their own language, and the whole text with each body
-            # in its place, since the rule cannot tell where the shell ends a body.
-            for whole, in_place in [(cut, False)] + ([(in_place_text, True)] if cut != text else []):
-                for line in _segments(whole):
-                    named |= self.line(label, line, folder, process, in_place)
-                    plain = _plain(line)
-                    if plain != line:
-                        # A word whose escapes hid a path keeps the file its written form names.
-                        kept = {_plain(w) for w in _SPLIT.split(line) if w and _plain(w) != w
-                                and (self.lookup(w, folder) or ("",))[0] == "file"}
-                        named |= self.line(label, plain, folder, process, in_place, kept)
-        except OverflowError:
-            self.refuse(label, "too many continued lines to read every way, unresolved")
-        named = named or self._py
-        self._py = outer or named
-        self._dialect = outer_dialect
+        for number, line in enumerate(text.replace("\r\n", "\n").split("\n"), start=1):
+            try:
+                named |= self.line(label, line, folder, process, dialect)
+            except _Unfit as exc:
+                self.refuse(label, f"line {number}: {exc}: unresolved")
         return named
 
-    def line(self, label: str, line: str, folder: str, process: bool, in_place: bool,
-             kept: frozenset | set = frozenset()) -> bool:
-        """One logical line: its commands, and a runner anywhere in each. `kept`: words of the reading
-        without escapes that name no file only because their escapes are gone, which are not refused."""
-        outer_kept, self._kept = self._kept, kept
-        try:
-            return self._line(label, line, folder, process, in_place)
-        finally:
-            self._kept = outer_kept
-
-    def _line(self, label: str, line: str, folder: str, process: bool, in_place: bool) -> bool:
+    def line(self, label: str, line: str, folder: str, process: bool, dialect: str | None) -> bool:
+        if "\r" in line:
+            raise _Unfit("a carriage return with no line feed after it")
+        odd = next((c for c in line if c.isspace() and c not in " \t"), None)
+        if odd is not None:
+            raise _Unfit(f"{odd!r}: white space other than a space or a tab")
+        body = line.strip(" \t")
+        if not body:
+            return False
+        if dialect in ("sh", "pwsh") and body.startswith("#"):
+            return False
+        if dialect == "cmd" and (body.startswith("::") or body.split()[0].lower() == "rem"):
+            return False
+        if body[-1] in "\\`^":
+            raise _Unfit(f"{body[-1]}: a line that would continue onto the next")
         named = False
-        for part in _BOUNDARY.split(line.replace("$(", "(")):
-            words = [w for w in _SPLIT.split(part) if w]
-            runner = _runner(words)
-            if runner:
-                self.refuse(label, f"{runner}: runs repository files")
-            prefix = _ASSIGNMENTS.match(part).group(0)
-            start = len([w for w in _SPLIT.split(prefix) if w])
-            # The command as written, then each command that starts after a start word or after `=`.
-            commands = [(words, start)] + [(c, 0) for c in _after_starts(words[start:])[1:]]
-            for piece in part.split("=")[1:]:
-                commands += [(c, 0) for c in _after_starts([w for w in _SPLIT.split(piece) if w])]
-            for found, at in commands:
-                if at < len(found) and found[at].startswith("@"):
-                    found = found[:at] + [found[at][1:]] + found[at + 1:]
-                named |= self.command(label, found, folder, process, start=at, in_place=in_place)
+        for command in _commands(_tokens(line, dialect, self.allow)):
+            named |= self.command(label, command, folder, process, dialect)
         return named
+
+    def command(self, label: str, tokens: list, folder: str, process: bool, dialect: str | None) -> bool:
+        """One command: its `NAME=value` words, its command word and its words, then its redirections."""
+        words, redirects = [], []
+        for token in tokens:
+            if token[0] == "word":
+                if redirects:
+                    raise _Unfit(f"{token[1].text}: a word after a redirection")
+                words.append(token[1])
+            else:
+                redirects.append(token)
+        for _, op, target in redirects:
+            if target is not None and not target.built and self.lookup(target.text, folder):
+                raise _Unfit(f"{op} {target.text}: a redirection into a file of the tree")
+        items = [s for w in words for s in (w.text, *w.pieces)]
+        runner = _runner(items)
+        if runner:
+            self.refuse(label, f"{runner}: runs repository files")
+            return False
+        targets = [t.text for _, _, t in redirects if t is not None]
+        changed = next((s for s in items + targets if s.lower() in _FOLDER or _env_name(s) in _JOB_ENV
+                        or _env_name(s) == "PATH"), None)
+        if changed is not None:
+            self.refuse(label, f"{changed}: changes the folder or the job's environment")
+            return False
+        k = 0
+        while k < len(words) and words[k].name is not None:
+            name = words[k].name
+            if name == "PATH":
+                self.refuse(label, "PATH: changes the folder or the job's environment")
+                return False
+            if name not in self.allow.env:
+                raise _Unfit(f"{name}=: a name script_env does not name")
+            value = words[k]
+            self.data(label, [_Word(value.text[len(name) + 1:], value.built, value.data_only, value.pieces)], folder)
+            k += 1
+        rest = words[k:]
+        if dialect == "sh":
+            while rest and rest[0].text in _SH_KEYWORDS and not rest[0].built:
+                rest = rest[1:]
+            if rest and rest[0].text == "for":
+                if len(rest) < 3 or not _NAME.match(rest[1].text) or rest[2].text != "in":
+                    raise _Unfit("for: not for NAME in")
+                if rest[1].text not in self.allow.env:
+                    raise _Unfit(f"for {rest[1].text}: a name script_env does not name")
+                self.data(label, rest[3:], folder)
+                return False
+        if not rest:
+            return False
+        first, args = rest[0], rest[1:]
+        word = first.text.lstrip("@") if dialect == "cmd" else first.text
+        if first.built or first.data_only or not word:
+            raise _Unfit(f"{first.text}: a command word built at run time")
+        lookups = dialect != "sh"
+        if not _bare(word) or self.matches(word, folder, lookups):
+            return self.script_command(label, word, args, folder, process, dialect, lookups)
+        name = _name(word)
+        if name in _PYTHONS:
+            return self.python_command(label, word, args, folder, process, dialect)
+        if name in _SH_SHELLS | _PS_SHELLS:
+            return self.shell_command(label, word, args, folder, process, dialect)
+        if (dialect == "cmd" and word.lower() == "call") or (dialect == "sh" and word in ("source", ".")):
+            return self.sourced(label, word, args, folder, process, dialect)
+        tools = self.allow.tools if dialect in ("sh", None) else {t.lower() for t in self.allow.tools}
+        if name in _INTERPRETER_WORDS or (word if dialect in ("sh", None) else word.lower()) not in tools:
+            raise _Unfit(f"{word}: not a tool script_tools names")
+        self.data(label, args, folder)
+        return False
+
+    def data(self, label: str, words: list, folder: str) -> None:
+        """What a tool could run is not data: each data word, and each piece of a quoted part."""
+        items = [s for w in words for s in (w.text, *w.pieces)]
+        for k, s in enumerate(items):
+            if not s:
+                continue
+            if _name(s) in _INTERPRETER_WORDS:
+                raise _Unfit(f"{s}: an interpreter as data, which a tool could run")
+            if s.lower() in _RUNS_TEXT:
+                raise _Unfit(f"{s}: runs text, as data")
+            if s in ("source", ".") and k + 1 < len(items) and self.lookup(items[k + 1], folder):
+                raise _Unfit(f"{s} {items[k + 1]}: sources a file of the tree, as data")
+            if self.runnable(s, folder):
+                raise _Unfit(f"{s}: names a script of the tree, as data")
+
+    def runnable(self, word: str, folder: str) -> bool:
+        """Whether a word names a file of the tree, as written or with an extension a shell adds, that
+        a step could run: a script extension, a `#!` first line or an executable mode."""
+        for name in (word, *(word + e for e in _LOOKUP_EXT)):
+            found = self.lookup(name, folder)
+            if found:
+                f = self.files[found[1]]
+                if found[1].lower().endswith(_SCRIPT_EXT) or f.data.startswith(b"#!") or f.mode == _EXECUTABLE:
+                    return True
+        return False
 
     def lookup(self, word: str, folder: str):
         w = word.replace("\\", "/")
         while w.startswith("./"):
             w = w[2:]
-        if not w or w.startswith("/") or re.match(r"[A-Za-z]:", w) or "\x00" in w or _BODY in w:
+        if not w or w.startswith("/") or re.match(r"[A-Za-z]:", w) or "$" in w or "%" in w:
             return None
         path = posixpath.normpath(posixpath.join(folder, w)) if folder else posixpath.normpath(w)
         if path == ".." or path.startswith("../"):
@@ -647,64 +670,129 @@ class _Walk:
         same = self.lower.get(path.lower())
         return ("case", same[0]) if same else None
 
-    def script(self, label: str, word: str, folder: str, process: bool, strict: bool) -> None:
-        """A word in a script's place. `strict`: it must name a file of the tree."""
-        found = self.lookup(word, folder)
-        if found and found[0] == "case":
-            self.refuse(label, f"{word}: differs in case from {found[1]}")
-        elif found:
-            if process:
-                self.refuse(label, f"{found[1]}: runs a repository file")
+    def matches(self, word: str, folder: str, extensions: bool) -> list:
+        """Each file a script word names: as written, and with the extensions a shell adds."""
+        found = [self.lookup(word, folder)]
+        if extensions:
+            found += [self.lookup(word + e, folder) for e in _LOOKUP_EXT]
+        out = []
+        for f in found:
+            if f and f not in out:
+                out.append(f)
+        return out
+
+    def scripts(self, label: str, word: str, folder: str, process: bool, extensions: bool, fits) -> bool:
+        """Each file a script word names, joined and read; `fits(path, kind)` says whether a script of
+        that kind may stand here. True when one runs Python."""
+        found = self.matches(word, folder, extensions)
+        if not found:
+            raise _Unfit(f"{word}: names no file of the tree")
+        named, misfit = False, None
+        for kind, path in found:
+            if kind == "case":
+                self.refuse(label, f"{word}: differs in case from {path}")
+            elif process:
+                self.refuse(label, f"{path}: runs a repository file")
             else:
-                self.reach(found[1], label, folder)
-        elif strict and word not in self._kept:
-            self.refuse(label, f"{word}: unresolved")
+                file_kind = self.kind(path)
+                if file_kind != "other" and not fits(path, file_kind):
+                    misfit = path
+                named |= self.reach(path, label, folder)
+        if misfit is not None:
+            raise _Unfit(f"{misfit}: a script of another kind than this place allows")
+        return named
 
-    def inline(self, label: str, n: int, folder: str, python: bool, process: bool, shell: str | None = None) -> None:
-        """The text reads as the shell its flag names, `/c` or a PowerShell flag; else as `shell`, the
-        dialect of the shell it feeds; else as the enclosing text's own. Each body is read once for
-        each way it is read."""
-        kind, inner, flagged = self._marks[n]
-        dialect = "python" if python else flagged or shell or self._dialect
-        if (n, dialect) in self._inlined:
-            return
-        self._inlined.add((n, dialect))
-        if kind == "expanded":
-            self.refuse(label, "inline text a shell expands, not a literal: unresolved")
-            return
-        if python and not process:
-            places = (folder, "") if folder else ("",)
-            self.python(label, inner, places, None)
-        elif python:
-            self.refuse(label, "inline Python in a process: unresolved")
+    def script_command(self, label: str, word: str, args: list, folder: str, process: bool, dialect: str | None,
+                       extensions: bool) -> bool:
+        def fits(path: str, kind: str) -> bool:
+            if dialect == "sh":
+                return kind == "python" or _file_dialect(path) == "sh"
+            if dialect == "cmd":
+                return path.endswith((".bat", ".cmd"))
+            if dialect == "pwsh":
+                return path.endswith((".ps1", ".bat", ".cmd"))
+            return False                         # no known shell runs a script as the command word
+        named = self.scripts(label, word, folder, process, extensions, fits)
+        self.data(label, args, folder)
+        return named
+
+    def python_command(self, label: str, word: str, args: list, folder: str, process: bool,
+                       dialect: str | None) -> bool:
+        m = 0
+        while m < len(args) and not args[m].built and args[m].text in _PYTHON_FLAGS:
+            m += 1
+        if m == len(args):
+            raise _Unfit(f"{word}: reads standard input")
+        arg = args[m]
+        if arg.text == "-m" and not arg.built:
+            if m + 1 == len(args):
+                raise _Unfit("-m with no module")
+            module = args[m + 1]
+            if module.built or module.data_only:
+                raise _Unfit(f"{module.text}: a module built at run time")
+            self.module(label, module.text, folder, process)
+            self.data(label, args[m + 2:], folder)
+            return True
+        if arg.text.startswith("-"):
+            raise _Unfit(f"{arg.text}: a flag of Python the rule does not read")
+        if arg.built or arg.data_only:
+            raise _Unfit(f"{arg.text}: a script built at run time")
+        self.scripts(label, arg.text, folder, process, dialect != "sh", lambda path, kind: kind == "python")
+        self.data(label, args[m + 1:], folder)
+        return True
+
+    def shell_command(self, label: str, word: str, args: list, folder: str, process: bool,
+                      dialect: str | None) -> bool:
+        powershell = _name(word) in _PS_SHELLS
+        m = 0
+        while m < len(args):
+            text = args[m].text
+            low = text.lower()
+            if args[m].built:
+                break
+            if powershell and low in _PS_FLAGS:
+                m += 1
+            elif (powershell and low == "-executionpolicy") or (not powershell and text == "-o"):
+                if m + 1 == len(args):
+                    raise _Unfit(f"{text} with no value")
+                m += 2
+            elif powershell and low == "-file":
+                m += 1
+                break
+            elif not powershell and text in _SH_FLAGS:
+                m += 1
+            elif text.startswith("-"):
+                raise _Unfit(f"{text}: a flag of {word} the rule does not read")
+            else:
+                break
+        if m == len(args):
+            raise _Unfit(f"{word}: reads standard input")
+        script = args[m]
+        if script.built or script.data_only:
+            raise _Unfit(f"{script.text}: a script built at run time")
+        if powershell:
+            named = self.scripts(label, script.text, folder, process, True, lambda path, kind: path.endswith(".ps1"))
         else:
-            self.text(label, inner, folder, process, dialect=dialect, body=True)
+            named = self.scripts(label, script.text, folder, process, dialect != "sh",
+                                 lambda path, kind: kind == "shell" and _file_dialect(path) == "sh")
+        self.data(label, args[m + 1:], folder)
+        return named
 
-    def interpreter_at(self, words: list, k: int, first: bool, folder: str) -> str | None:
-        """The interpreter a word names: a word with a path as the first word of its command, or
-        anywhere when a later word of the command is `-`, a form of `-m` or `-c`, or a file of the
-        tree."""
-        w = words[k]
-        name = _interpreter(w, first)
-        if name is not None or w is None or "/" not in w.replace("\\", "/"):
-            return name
-        name = _interpreter(w, True)
-        if name is None:
-            return None
-        for later in words[k + 1:]:
-            if later is not None and (later in ("-", "-c") or _module_flag(later) or
-                                      (self.lookup(later, folder) or ("",))[0] == "file"):
-                return name
-        return None
-
-    def is_script(self, word: str, path: str, first: bool) -> bool:
-        """Whether a word that names a file of the tree is a script: by its extension or mode; as the
-        first word of a command or written with `./` or `.\\`, whatever they are; a file whose first
-        line is `#!`; or a word with a path that names a file with no extension."""
-        f = self.files[path]
-        return (path.lower().endswith(_SCRIPT_EXT) or f.mode == _EXECUTABLE or first
-                or word.startswith(("./", ".\\")) or f.data.startswith(b"#!")
-                or (("/" in word or "\\" in word) and not _has_extension(path)))
+    def sourced(self, label: str, word: str, args: list, folder: str, process: bool, dialect: str | None) -> bool:
+        """`call` in cmd text and `source` or `.` in sh text, each followed by a script of that shell."""
+        if not args:
+            raise _Unfit(f"{word} with no script")
+        script = args[0]
+        if script.built or script.data_only:
+            raise _Unfit(f"{script.text}: a script built at run time")
+        if dialect == "cmd":
+            named = self.scripts(label, script.text, folder, process, True,
+                                 lambda path, kind: path.endswith((".bat", ".cmd")))
+        else:
+            named = self.scripts(label, script.text, folder, process, False,
+                                 lambda path, kind: kind == "shell" and _file_dialect(path) == "sh")
+        self.data(label, args[1:], folder)
+        return named
 
     def module(self, label: str, name: str, folder: str, process: bool) -> None:
         if name.split(".")[0] in _RUNNER_MODULES:
@@ -712,7 +800,9 @@ class _Walk:
             return
         places = (folder, "") if folder else ("",)
         if not any(self.candidates(p, name.split(".")[0]) for p in places):
-            return                                  # a tool
+            if name not in self.allow.modules:
+                raise _Unfit(f"-m {name}: a module no place of the tree holds and script_modules does not name")
+            return                                  # a tool the owner allows
         if process:
             self.refuse(label, f"-m {name}: runs a repository file")
             return
@@ -724,119 +814,6 @@ class _Walk:
                     self._queue.append(("python", main, places))
             else:
                 self.refuse(label, f"-m {name}: a package with no __main__.py")
-
-    def command(self, label: str, words: list, folder: str, process: bool, start: int = 0,
-                in_place: bool = False) -> bool:
-        """`start`: the words of the command's `NAME=value` prefix, which are read but are not its
-        first word. `in_place`: the text is read with its bodies in place, so a body is words."""
-        named = False
-        i = start
-        while i < len(words) and words[i] is not None and words[i].lower() in _START_WORDS:
-            i += 1
-        if i < len(words) and words[i] is not None and _name(words[i]) in ("pwsh", "powershell"):
-            flag = next((w for w in words[i + 1:] if w is not None and _encoded(w.lower())), None)
-            if flag:
-                self.refuse(label, f"{words[i]} {flag}: an encoded command, unresolved")
-        k = 0
-        while k < len(words):
-            w = words[k]
-            if w is None or w == _BODY:
-                k += 1
-                continue
-            bare = w.lstrip("$")
-            if bare.lower().startswith("env:"):
-                bare = bare[4:]
-            if w.lower() in _FOLDER or bare in _JOB_ENV or bare in _ENV_KEYS:
-                self.refuse(label, f"{w}: changes the folder or the job's environment")
-            mark = _MARK.fullmatch(w)
-            if mark:
-                self.inline(label, int(mark.group(1)), folder, False, process)
-                k += 1
-                continue
-            first = k == i
-            name = self.interpreter_at(words, k, first, folder)
-            if name is not None:
-                named |= name in _PYTHONS
-                k = self.arguments(label, words, k, name, folder, process, in_place)
-                continue
-            nxt = words[k + 1] if k + 1 < len(words) else None
-            if nxt is not None and w in ("source", ".") and (first or self.lookup(nxt, folder)):
-                self.script(label, nxt, folder, process, True)
-                k += 2
-                continue
-            if w.lower() in ("-file", "import-module") and k + 1 < len(words) and words[k + 1] is not None:
-                self.script(label, words[k + 1], folder, process, True)
-                k += 2
-                continue
-            found = self.lookup(w, folder)
-            if found and found[0] == "file":
-                if self.is_script(w, found[1], first):
-                    self.script(label, w, folder, process, True)
-            elif found:
-                if w.lower().endswith(_SCRIPT_EXT) or self.is_script(w, found[1], first):
-                    self.refuse(label, f"{w}: differs in case from {found[1]}")
-            elif w.lower().endswith(_SCRIPT_EXT) and w not in self._kept:
-                self.refuse(label, f"{w}: unresolved")
-            if first or w.startswith(("./", ".\\")):
-                # cmd and PowerShell look a command up with these extensions first.
-                for ext in _WINDOWS_EXT:
-                    also = self.lookup(w + ext, folder)
-                    if also and also[0] == "file":
-                        self.script(label, w + ext, folder, process, True)
-            k += 1
-        return named
-
-    def arguments(self, label: str, words: list, k: int, name: str, folder: str, process: bool,
-                  in_place: bool = False) -> int:
-        """The words after an interpreter at `k`; returns the index after them."""
-        m = k + 1
-        while m < len(words):
-            w = words[m]
-            if w is None:
-                self.refuse(label, f"{words[k]}: an argument that is not a literal, unresolved")
-                return m + 1
-            low = w.lower()
-            if name in _PYTHONS and _module_flag(w):
-                if w.startswith("-m") and w != "-m":
-                    self.module(label, w[2:], folder, process)          # -mNAME
-                    return m + 1
-                if m + 1 < len(words) and words[m + 1] is not None:
-                    self.module(label, words[m + 1], folder, process)
-                    return m + 2
-            if name in _PYTHONS and w in ("-c", "-"):
-                nxt = words[m + 1] if m + 1 < len(words) else None
-                mark = _MARK.fullmatch(nxt) if nxt else None
-                if mark:
-                    self.inline(label, int(mark.group(1)), folder, True, process)
-                elif in_place and nxt == _BODY:
-                    return m + 2                   # its body follows, in its place, read as words
-                else:
-                    self.refuse(label, f"{words[k]} {w}: inline Python that is not a literal, unresolved")
-                return m + 2
-            if name in _SHELLS and _text_flag(low):
-                nxt = words[m + 1] if m + 1 < len(words) else None
-                mark = _MARK.fullmatch(nxt) if nxt else None
-                if mark:
-                    self.inline(label, int(mark.group(1)), folder, False, process, shell=_DIALECTS.get(name))
-                    return m + 2
-                if process and nxt is not None:
-                    self.text(label, nxt, folder, process, dialect=_flag_dialect(w) or _DIALECTS.get(name), body=True)
-                    return m + 2
-                return m + 1                       # the rest of the command is read by the rule
-            if low == "-file" and m + 1 < len(words) and words[m + 1] is not None:
-                self.script(label, words[m + 1], folder, process, True)
-                return m + 2
-            if w.startswith("-"):
-                m += 1
-                continue
-            mark = _MARK.fullmatch(w)
-            if mark:
-                self.inline(label, int(mark.group(1)), folder, name in _PYTHONS, process, shell=_DIALECTS.get(name))
-            else:
-                self.script(label, w, folder, process, True)
-            return m + 1
-        self.refuse(label, f"{words[k]}: reads standard input, unresolved")
-        return m
 
     # -- the Python rule --------------------------------------------------------------------------
 
@@ -1031,33 +1008,49 @@ class _Walk:
             return self.items(label, args, qual)
         first = args[0] if args else keywords.get("args", keywords.get("cmd"))
         if isinstance(first, ast.Constant) and isinstance(first.value, str):
-            self.text(label, first.value, "", True)
+            self.text(label, first.value, "", True, dialect=None)
         elif isinstance(first, (ast.List, ast.Tuple)) and not shelled:
             self.items(label, list(first.elts), qual)
         else:
             self.refuse(label, f"{qual}(): a program that is not a literal, unresolved")
 
     def items(self, label: str, items: list, qual: str) -> None:
+        """A process list: its literal items are the words of one command of no known shell, the item
+        after a shell's `-c`, `/c` or `-Command` a shell string."""
         if not items or not (isinstance(items[0], ast.Constant) and isinstance(items[0].value, str)):
             self.refuse(label, f"{qual}(): a program that is not a literal, unresolved")
             return
         words = [e.value if isinstance(e, ast.Constant) and isinstance(e.value, str) else None for e in items]
-        if _name(words[0]) in _WRAPPERS and any(w is None for w in words[1:]):
+        if _name(words[0]) in _RUNS_OTHERS and any(w is None for w in words[1:]):
             self.refuse(label, f"{qual}(): an argument that is not a literal after {words[0]}, unresolved")
             return
-        k = 0
-        while k < len(words) and words[k] is not None and _name(words[k]) in ("env", "sudo", "xargs"):
-            k += 1
-            while k < len(words) and words[k] is not None and (words[k].startswith("-") or "=" in words[k]):
-                k += 1
-        if k < len(words) and words[k] is not None and _name(words[k]) == "cmd":
-            if k + 2 < len(words) and words[k + 1] is not None and words[k + 1].lower() == "/c":
-                if words[k + 2] is None:
-                    self.refuse(label, f"{qual}(): an argument that is not a literal, unresolved")
-                else:
-                    self.text(label, " ".join(w for w in words[k + 2:] if w), "", True)
-                return
-        self.command(label, words[k:], "", True)
+        if _name(words[0]) in _SH_SHELLS | _PS_SHELLS | {"cmd"}:
+            for k, w in enumerate(words[1:], start=1):
+                if w is not None and w.lower() in ("-c", "/c", "-command"):
+                    if k + 1 < len(words) and words[k + 1] is not None:
+                        self.text(label, words[k + 1], "", True, dialect=None)
+                    else:
+                        self.refuse(label, f"{qual}(): {w} with no literal text, unresolved")
+                    return
+        try:
+            parsed = [_Word("", built=True) if w is None else self.item(w) for w in words]
+            self.command(label, [("word", p) for p in parsed], "", True, None)
+        except _Unfit as exc:
+            self.refuse(label, f"{qual}(): {exc}: unresolved")
+
+    def item(self, text: str) -> _Word:
+        """One literal item of a process list as one word; an item with white space as a quoted part."""
+        if any(c in text for c in " \t"):
+            quote = '"' if '"' not in text else "'" if "'" not in text else None
+            if quote is None:
+                raise _Unfit(f"{text}: an item with both quotes")
+            text = f"{quote}{text}{quote}"
+        if not text:
+            return _Word("")
+        word, end = _word(text, 0, None, self.allow)
+        if end != len(text):
+            raise _Unfit(f"{text}: an item that is not one word")
+        return word
 
 
 def _qualify(node, aliases: dict) -> str | None:
@@ -1088,8 +1081,10 @@ def roots(files: dict, workflows: list, code: list) -> tuple[dict, list]:
     return found, refused
 
 
-def closure(files: dict, roots_: dict, workflows: dict, python: str) -> Closure:
-    return _Walk(files, workflows, python).run(roots_)
+def closure(files: dict, roots_: dict, workflows: dict, python: str, allow: Allow | None = None) -> Closure:
+    """`allow`: the owner's script constants; with none, the script rule allows no tool, module,
+    expression or name."""
+    return _Walk(files, workflows, python, allow or Allow()).run(roots_)
 
 
 def covered(paths, owners: Owners, errors, login: str, side: str) -> list:
@@ -1154,6 +1149,7 @@ def main(argv: list | None = None) -> int:
             print(f"the interpreter is {sys.version_info[0]}.{sys.version_info[1]}, not the pinned {pin}", file=sys.stderr)
             return 2
         rules = Rules.of(constants)
+        allow = Allow.of(constants)
         code = constants.get("set_one_code") or {}
         if not isinstance(code, dict) or not isinstance(code.get(args.repo, []), list):
             raise ValueError("set_one_code is neither a mapping of repositories nor of lists")
@@ -1180,7 +1176,7 @@ def main(argv: list | None = None) -> int:
                 pass
     code = code.get(args.repo, [])
     found_roots, refused = roots(head, workflows, code)
-    found = closure(head, found_roots, docs, pin)
+    found = closure(head, found_roots, docs, pin, allow)
     paths = [*found.files, *(w.path for w in workflows if w.set == 1)]
     refusals = refused
     for side, files, side_errors in (("base", base, errors), ("head", head, None)):
