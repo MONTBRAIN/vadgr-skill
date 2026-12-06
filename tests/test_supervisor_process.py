@@ -515,8 +515,11 @@ class RunTests(HostCase):
     def test_a_marker_of_the_launcher_is_recorded_and_removed(self):
         from revival import launcher
         launcher.mark(self.home, "restored", "from a to b")
-        self.assertEqual(self.run_it(lambda: launcher.read_marker(self.home) is None and self.phase() == "running",
+        marker = launcher.RevivalState(self.home).path(launcher.MARKER)
+        # Absence by the path, since a read that meets the chore's rewrite of the marker gives nothing.
+        self.assertEqual(self.run_it(lambda: not marker.exists() and self.phase() == "running",
                                      detail=lambda: f"the marker {launcher.read_marker(self.home)}"), 0)
+        self.assertFalse(marker.exists())          # the process has stopped, and nothing writes it now
         self.assertEqual([r.body["text"] for r in self.mine.records(HOST) if r.kind == "launcher"], ["from a to b"])
 
     def test_a_pending_record_is_pushed_by_the_cycle(self):
