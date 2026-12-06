@@ -183,25 +183,38 @@ class RunTests(HostCase):
 
         out = io.StringIO()
         code: list[int] = []
+        raised: list[str] = []
 
         def go():
-            code.append(P.run(self.home, stop=stop, run=run, model=lambda: Probe("pass", ""),
-                              agent=lambda: Probe("pass", ""), handover=self.handover))
+            try:
+                code.append(P.run(self.home, stop=stop, run=run, model=lambda: Probe("pass", ""),
+                                  agent=lambda: Probe("pass", ""), handover=self.handover))
+            except BaseException as exc:        # said in the failure, then raised as before
+                raised.append(repr(exc))
+                raise
 
         with contextlib.redirect_stdout(out), mock.patch.object(M, "git_running", lambda platform: False), \
                 mock.patch("supervisor.sessions.holders", lambda text, platform: fake.holders(text)):
             thread = threading.Thread(target=go)
+            started = time.monotonic()
             thread.start()
-            deadline = time.monotonic() + 60
+            deadline = started + 60
+            phases: list[tuple[float, str | None]] = []
             try:
                 while not until() and time.monotonic() < deadline and thread.is_alive():
+                    phase = self.phase()
+                    if not phases or phases[-1][1] != phase:
+                        phases.append((round(time.monotonic() - started, 1), phase))
                     time.sleep(0.1)
                 seen = until()
+                ended = not thread.is_alive()
             finally:
                 stop.set()
                 thread.join(60)
-        self.assertFalse(thread.is_alive())
-        self.assertTrue(seen)
+        why = (f"after {time.monotonic() - started:.1f} s, the process had ended: {ended}, its code {code}, "
+               f"raised {raised}, phases {phases}; its output ends:\n{out.getvalue()[-2000:]}")
+        self.assertFalse(thread.is_alive(), why)
+        self.assertTrue(seen, why)
         self.out = out.getvalue()
         return code[0]
 
