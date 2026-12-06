@@ -617,6 +617,9 @@ class ScriptTests(unittest.TestCase):
         self.assertIn("inline Python", self.refuses("python - < t/feed.txt", {"t/feed.txt": "x"}))
         self.assertIn("inline Python", self.refuses("python3 - <<A\\ B\nimport helper\nA B", {"helper.py": ""}))
         self.assertIn("inline Python", self.refuses("python3 - <<EOT\npython3 - 1\nEOT"))
+        # Inside a body fed to cat, the cut-out reading matched the body, not the -c text in it.
+        self.assertIn("inline Python", self.refuses("cat <<EOT\npython -c 'import helper'\nEOT", {"helper.py": ""}))
+        self.assertEqual(flow(step("python -c 'import helper'"), {"helper.py": ""})[1], {})
         self.assertEqual(flow(step("python3 - <<EOT\nx = 1\nEOT"))[1], {})
 
     def test_a_word_without_its_escapes_names_a_file_or_is_refused(self):
