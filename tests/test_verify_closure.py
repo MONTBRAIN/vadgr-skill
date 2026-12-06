@@ -141,6 +141,9 @@ class JoinTests(unittest.TestCase):
         self.assertEqual(flow(uses_only)[1], {})
         self.assertEqual(flow(self.doc("echo ok", runs_on="${{ matrix.os }}", shell="bash"))[1], {})
 
+    def test_a_shell_text_inside_another_shell_joins_as_its_own(self):
+        self.assertEqual(flow(self.doc('bash -c "echo a \\\npytest"', shell="pwsh"))[1], {})
+
     def test_an_unknown_shell_joins_no_line(self):
         found, refused = flow(self.doc("echo a \\\npytest", shell="t/wrap.sh {0}"), {"t/wrap.sh": ""})
         self.assertIn("t/wrap.sh", found.files)
