@@ -228,13 +228,15 @@ _PULLS_OF_A_COMMIT = re.compile(r"\Arepos/(?P<full>[^/]+/[^/]+)/commits/[0-9a-f]
 
 def kept(repo: Repo, path: str, answer: Any) -> bool:
     """Whether an answer of that repository never changes once given: a page of the commits or the
-    files of a pull request, which the rules ask only of merged ones, and the pull requests of a
-    commit once one of them is merged into the default branch."""
+    files of a pull request whose body is a list of objects, which the rules ask only of merged ones,
+    and the pull requests of a commit once one of them is merged into the default branch. A body that
+    cannot be read is asked again."""
     if answer.status != 200:
         return False
     pages, pulls = _PAGES_OF_A_PULL.match(path), _PULLS_OF_A_COMMIT.match(path)
     if pages is not None:
-        return pages["full"] == repo.full
+        return (pages["full"] == repo.full and isinstance(answer.body, list)
+                and all(isinstance(r, dict) for r in answer.body))
     return (pulls is not None and pulls["full"] == repo.full and isinstance(answer.body, list)
             and any(_merged_into(p, repo.base) for p in answer.body))
 
