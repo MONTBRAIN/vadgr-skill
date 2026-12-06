@@ -4,11 +4,14 @@ moment the power goes."""
 from __future__ import annotations
 
 import json
+import os
 import re
+import time
 from pathlib import Path
 
 from ledger.control import write_durably
 
+_WINDOWS = os.name == "nt"        # where a reader can hold a file against its removal
 _NAME = re.compile(r"^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$")
 
 
@@ -42,5 +45,14 @@ class State:
             return None
         return obj if isinstance(obj, dict) else None
 
-    def remove(self, name: str) -> None:
-        self.path(name).unlink(missing_ok=True)
+    def remove(self, name: str, patience_s: float = 2.0) -> None:
+        path, deadline = self.path(name), time.monotonic() + patience_s
+        while True:
+            try:
+                return path.unlink(missing_ok=True)
+            except PermissionError:
+                # On Windows whoever has the file open stops the removal for a moment; anywhere
+                # else the error is a refusal that waiting does not change.
+                if not _WINDOWS or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.02)

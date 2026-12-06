@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 from tests.support import git
@@ -21,6 +22,7 @@ SETTINGS = {"schema": 1, "owner": "TheOwner", "docs": DOCS, "store": "ORG/store"
 
 
 class LessonCase(PlanCase):
+    noted = None                # the date of the last lesson's record
     def setUp(self):
         super().setUp()
         self.owner_writes("authority/settings.json", json.dumps(SETTINGS), "settings")
@@ -34,10 +36,17 @@ class LessonCase(PlanCase):
     def lesson(self, text="the phone driver left an ADB server running") -> str:
         code, got = self.run_it("add", "--observation", text)
         self.assertEqual((code, got["result"]), (0, "done"), got)
+        # A commit of the test is dated after this record, not by the machine's clock, whose step
+        # back would date it before the lesson.
+        self.noted = min(r.at for r in self.mine.records(self.mine.host_id)
+                         if r.kind == "lesson" and r.body.get("lesson") == got["lesson"])
         return got["lesson"]
 
     def merged(self, seed, remote, files: dict, message="test: x", when=None) -> str:
-        """A change on the default branch of a repository, as its merge leaves it."""
+        """A change on the default branch of a repository, as its merge leaves it, dated a second
+        after the last lesson unless `when` is given."""
+        if when is None and self.noted:
+            when = (datetime.fromisoformat(self.noted.replace("Z", "+00:00")) + timedelta(seconds=1)).isoformat()
         for name, text in files.items():
             path = seed / name
             if text is None:
@@ -75,6 +84,16 @@ class LessonTests(LessonCase):
         encoded = [r.body for r in self.mine.records(self.mine.host_id) if r.kind == "encoding"]
         self.assertEqual(encoded, [{"lesson": name, "kind": "test", "repo": DOCS, "commit": commit,
                                     "path": "scripts/tests/test_x.py"}])
+
+    def test_the_helper_dates_a_commit_after_the_lesson_whatever_the_machines_clock(self):
+        # The product compares the commit's date with the lesson's exactly; this proves that the
+        # tests' commits are dated after the lesson by its record, not by the machine's clock.
+        ahead = (datetime.now(timezone.utc) + timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with mock.patch("ledger.records._utc_now", return_value=ahead):
+            name = self.lesson()
+        commit = self.merged(self.docs_seed, self.docs, {"scripts/tests/test_y.py": "def test_y(): pass\n"})
+        code, got = self.encode(name, commit, "scripts/tests/test_y.py")
+        self.assertEqual((code, got["result"]), (0, "done"), got)
 
     def test_a_check_on_the_default_branch_of_a_product_closes_it(self):
         name = self.lesson()
