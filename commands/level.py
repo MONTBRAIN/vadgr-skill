@@ -16,7 +16,8 @@ from gates.desk import Unjudged  # noqa: E402
 from gates.mode import FIVE, current  # noqa: E402
 from ledger.control import CEILING, LEVELS, MODE, MODES, Ceiling, Mode, ceiling_of, mode_of  # noqa: E402
 from ledger.store import LedgerUnreachable  # noqa: E402
-from oracle.brake import newest, shown  # noqa: E402
+from ledger.lease import newest  # noqa: E402
+from oracle.brake import shown  # noqa: E402
 from supervisor.config import read_config  # noqa: E402
 
 # Each request and the value it takes, if any. The values are fixed words, so the

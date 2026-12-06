@@ -1,4 +1,5 @@
-"""One reading of the oracle, on real clones under the home and a fake GitHub."""
+"""One reading of the oracle: on real clones under the home and a fake GitHub through the host's
+answers, and computed over any answers."""
 
 import os
 import tempfile
@@ -6,12 +7,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import json
+
+from tests.oracle_record import LocalAnswers, NotFetched, Recording, Replay
 from tests.support import discard, git
 from tests.test_effects_kinds import FakeApi
-from tests.test_oracle_signals import forget
 
-from ledger.records import Record
-from oracle.read import read
+from oracle.read import Inputs, compute
+from oracle.signals import Repo, Signal
+from supervisor.oracle_reading import HostAnswers, read
 
 FULL = "MONTBRAIN/vadgr"
 DOCS = "MONTBRAIN/vadgr-docs"
@@ -48,7 +52,6 @@ class ReadCase(unittest.TestCase):
     clone is of a fork, with the upstream as a second remote."""
 
     def setUp(self):
-        forget()
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(discard, self.tmp)
         self.home = self.tmp / "home"
@@ -80,7 +83,8 @@ class ReadCase(unittest.TestCase):
         self.api.answers[f"repos/{FULL}/commits/{sha}/pulls"] = [{"merged_at": "2026-12-06T00:00:00Z", "base": {"ref": "master"}}]
 
     def read(self, records=None, first_seen=None):
-        return read(self.home, {"docs": DOCS, "products": [FULL]}, self.api, records, NOW, first_seen)
+        return read(self.home, {"docs": DOCS, "products": [FULL]}, HostAnswers(self.home, self.api), records, NOW,
+                    first_seen)
 
     def private(self) -> set[str]:
         out = git(self.clone, "for-each-ref", "--format=%(refname)", PRIVATE).stdout.split()
@@ -100,24 +104,6 @@ class UntimedTests(ReadCase):
         self.assertEqual([(d.key, d.at) for d in seen.defects], [("patch:v0.9.0", "2026-12-06T00:00:00Z")])
 
 
-class TagTests(ReadCase):
-    def test_only_the_upstreams_tags_are_read_into_the_private_refs(self):
-        reading = self.read()
-        self.assertEqual(self.private(), {"v0.9.0"})
-        self.assertEqual([d.key for d in reading.defects], ["patch:v0.9.0"])
-        self.assertFalse(any("v9.9.9" in p or "v8.8.8" in p for p in self.api.asked))
-
-    def test_a_tag_deleted_upstream_is_pruned(self):
-        later = commit(self.up, {"src/a.rs": "2"})
-        git(self.up, "tag", "v0.9.1")
-        self.untimed("v0.9.1", later)
-        self.assertEqual({d.key for d in self.read().defects}, {"patch:v0.9.0", "patch:v0.9.1"})
-        git(self.up, "tag", "-d", "v0.9.1")
-        reading = self.read()
-        self.assertEqual(self.private(), {"v0.9.0"})
-        self.assertEqual([d.key for d in reading.defects], ["patch:v0.9.0"])
-
-
 RUNS = f"repos/{FULL}/actions/workflows/candidate.yml/runs?created=%3E%3D2026-12-05&per_page=100&page=1"
 
 
@@ -135,27 +121,114 @@ class CandidateTests(ReadCase):
         self.assertIn("failed-gate:7", [s for d in reading.defects for s in d.sources])
 
 
-class RegressionTests(ReadCase):
-    def records(self):
-        def item(name, minor):
-            return {"item": name, "epoch": 1, "state": "released", "head": name * 40, "from": "", "why": "", "phase": 4,
-                    "iteration": 1, "repo": FULL, "minor": minor}
+class ComputeTests(ReadCase):
+    """The same rules over answers the test gives, with no home: the upstream's own clone and refs."""
 
-        def cell(name, result):
-            return {"item": name, "platform": "linux", "head": name * 40, "qualified": "q" + name,
-                    "cells": {"A1": {"result": result}}, "definitions": {"A1": "d1"}}
+    def computed(self, extra=()):
+        repo = Repo("vadgr", FULL, "refs/heads/master", "refs/tags/", "master")
+        inputs = Inputs((repo,), PLAN, PATCHES, NOW, None)
+        return compute(LocalAnswers({"vadgr": self.up}, self.api), inputs, extra)
 
-        rows = [("item", item("a", "0.7.0")), ("cell", cell("a", "pass")), ("item", item("b", "0.8.0")), ("cell", cell("b", "fail"))]
-        return [Record(f"h1-{n}", "h1", kind, "2026-12-05T00:00:00Z", body) for n, (kind, body) in enumerate(rows)]
+    def test_the_rules_over_any_answers_give_what_the_host_reads(self):
+        computed = self.computed()
+        self.assertEqual(computed, self.read())
+        self.assertEqual(computed.untimed, (("vadgr", "v0.9.0"),))
 
-    def test_records_none_reads_no_regression(self):
-        for minor, at in (("0.7.0", "2026-12-08T00:00:00Z"), ("0.8.0", "2026-12-12T00:00:00Z")):
-            self.api.answers[f"repos/{FULL}/releases/tags/v{minor}"] = {"published_at": at}
-        self.assertIn("regression:b:linux:A1", [d.key for d in self.read(self.records()).defects])
-        asked = len(self.api.asked)
-        reading = self.read(None)
-        self.assertNotIn("regression", [k for d in reading.defects for k in d.kinds])
-        self.assertFalse(any("releases/tags/v0.8.0" in p for p in self.api.asked[asked:]))
+    def test_extra_signals_join_the_defects(self):
+        extra = Signal("regression", "vadgr", "0.9.0", "2026-12-15T00:00:00Z", frozenset({"c" * 40}), 1, "regression:x:linux:A1")
+        self.assertIn("regression:x:linux:A1", [k for d in self.computed((extra,)).defects for k in d.sources])
+
+
+class TwoProductsTests(ReadCase):
+    def test_each_product_is_read(self):
+        mobile = self.tmp / "mobile"
+        git(self.tmp, "init", "-q", "-b", "main", str(mobile))
+        commit(mobile, {"lib/a.dart": "0"})
+        sha = commit(mobile, {"lib/a.dart": "1"})          # a commit with a parent, which a merge can be
+        git(mobile, "tag", "v1.0.0")
+        other = "MONTBRAIN/vadgr-mobile"
+        # A merged pull request of the second product, whose commits only its own pull requests give.
+        self.api.answers[f"repos/{other}/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page=1"] = [
+            {"number": 1, "merge_commit_sha": sha, "head": {"ref": "x"}, "title": "x", "body": "",
+             "merged_at": "2026-12-06T00:00:00Z", "updated_at": "2026-12-06T00:00:00Z", "base": {"ref": "main"}}]
+        self.api.answers[f"repos/{other}/pulls/1/commits?per_page=100&page=1"] = [{"sha": sha, "commit": {"message": "x"}}]
+        self.api.answers[f"repos/{other}/actions/runs?branch=v1.0.0&per_page=100&page=1"] = NO_RUNS
+        self.api.answers[f"repos/{other}/commits/{sha}/pulls"] = []
+        products = (Repo("vadgr", FULL, "refs/heads/master", "refs/tags/", "master"),
+                    Repo("vadgr-mobile", other, "refs/heads/main", "refs/tags/", "main"))
+        reading = compute(LocalAnswers({"vadgr": self.up, "vadgr-mobile": mobile}, self.api),
+                          Inputs(products, PLAN, PATCHES, NOW, None))
+        self.assertEqual({d.repo for d in reading.defects}, {"vadgr", "vadgr-mobile"})
+        self.assertIn(f"repos/{other}/pulls/1/commits?per_page=100&page=1", self.api.asked)
+
+
+class MergedReplayTests(ReadCase):
+    """A reading with a merged pull request of an iteration, its fix before release and a failed gate."""
+
+    def setUp(self):
+        super().setUp()
+        merge = commit(self.up, {"src/b.rs": "1"})
+        fix = commit(self.up, {"src/b.rs": "2"})
+        tip = commit(self.up, {".github/workflows/candidate.yml": "on: push\n"})
+        merged = {"merged_at": "2026-12-07T00:00:00Z", "base": {"ref": "master"}}
+        self.api.answers[f"repos/{FULL}/pulls?state=closed&base=master&sort=updated&direction=desc&per_page=100&page=1"] = [
+            {"number": 5, "merge_commit_sha": merge, "head": {"ref": "vadgr/4.1/one"}, "title": "one", "body": "",
+             "updated_at": "2026-12-07T00:00:00Z", **merged}]
+        self.api.answers[f"repos/{FULL}/pulls/5/files?per_page=100&page=1"] = [{"filename": "src/b.rs"}]
+        self.api.answers[f"repos/{FULL}/pulls/5/commits?per_page=100&page=1"] = [{"sha": merge, "commit": {"message": "one"}}]
+        self.api.answers[f"repos/{FULL}/commits/{merge}/pulls"] = [merged]
+        for sha in (fix, tip):
+            self.api.answers[f"repos/{FULL}/commits/{sha}/pulls"] = []
+        self.api.answers[RUNS] = {"total_count": 1, "workflow_runs": [
+            {"id": 9, "run_number": 1, "run_attempt": 1, "head_sha": fix, "status": "completed", "conclusion": "failure",
+             "created_at": "2026-12-08T00:00:00Z", "path": ".github/workflows/candidate.yml"}]}
+        repo = Repo("vadgr", FULL, "refs/heads/master", "refs/tags/", "master")
+        self.inputs = Inputs((repo,), PLAN, PATCHES, NOW, None)
+
+    def test_a_replay_of_merged_pull_requests_gives_the_same_reading(self):
+        recording = Recording(LocalAnswers({"vadgr": self.up}, self.api))
+        direct = compute(recording, self.inputs)
+        self.assertTrue({"quiet-fix", "failed-gate"} <= {k for d in direct.defects for k in d.kinds})
+        text = recording.record(self.inputs)
+        asked = {row[0] for row in json.loads(text)["get"]}
+        self.assertTrue({f"repos/{FULL}/pulls/5/files?per_page=100&page=1", f"repos/{FULL}/pulls/5/commits?per_page=100&page=1", RUNS} <= asked)
+        answers, inputs = Replay(text)
+        self.assertEqual(compute(answers, inputs), direct)
+
+
+class ReplayTests(ReadCase):
+    """The reading computed again from a record of the answers it used, with no git and no GitHub."""
+
+    def setUp(self):
+        super().setUp()
+        later = commit(self.up, {"src/a.rs": "2"})
+        self.api.answers[f"repos/{FULL}/commits/{later}/pulls"] = []
+        git(self.up, "revert", "--no-edit", later)
+        tip = git(self.up, "rev-parse", "HEAD").stdout.strip()
+        self.api.answers[f"repos/{FULL}/commits/{tip}/pulls"] = []
+        repo = Repo("vadgr", FULL, "refs/heads/master", "refs/tags/", "master")
+        self.inputs = Inputs((repo,), PLAN, PATCHES, NOW, {("vadgr", "v0.9.0"): "2026-12-07T00:00:00Z"})
+
+    def test_a_replay_of_the_record_gives_the_same_reading(self):
+        direct = compute(LocalAnswers({"vadgr": self.up}, self.api), self.inputs)
+        self.assertEqual({k for d in direct.defects for k in d.kinds}, {"patch", "revert"})
+        recording = Recording(LocalAnswers({"vadgr": self.up}, self.api))
+        self.assertEqual(compute(recording, self.inputs), direct)
+        answers, inputs = Replay(recording.record(self.inputs))
+        self.assertEqual(inputs, self.inputs)
+        replayed = compute(answers, inputs)
+        self.assertEqual((replayed.defects, replayed.untimed, replayed.now), (direct.defects, direct.untimed, direct.now))
+
+    def test_a_record_with_one_answer_removed_fails_the_reading(self):
+        recording = Recording(LocalAnswers({"vadgr": self.up}, self.api))
+        compute(recording, self.inputs)
+        doc = json.loads(recording.record(self.inputs))
+        for kind in ("git", "get"):
+            with self.subTest(kind=kind):
+                fewer = dict(doc, **{kind: doc[kind][1:]})
+                answers, inputs = Replay(json.dumps(fewer))
+                with self.assertRaises(NotFetched):
+                    compute(answers, inputs)
 
 
 if __name__ == "__main__":

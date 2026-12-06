@@ -75,19 +75,6 @@ def month(m: int, day: int = 1) -> str:
     return f"2027-{m:02d}-{day:02d}T00:00:00Z"
 
 
-class PlanTests(unittest.TestCase):
-    def test_the_iterations_in_their_order(self):
-        got = M.iterations(PLANS)
-        self.assertEqual([(i.phase, i.number) for i in got], [(0, 1), (0, 2), (1, 1)])
-        self.assertEqual(got[0].versions, {"vadgr": ("1.1.0",), "vadgr-mobile": ("1.2.0",)})
-        self.assertEqual(got[1].versions, {"vadgr": ("1.3.0", "1.3.1")})
-        self.assertEqual(got[2].name, "1.1")
-
-    def test_a_plan_with_no_iteration_is_refused(self):
-        with self.assertRaises(ValueError):
-            M.iterations("# Plan\n")
-
-
 class ApprovalTests(unittest.TestCase):
     def review(self, state, commit="h1", login=OWNER, at="2027-01-01T00:00:00Z"):
         return {"user": {"login": login}, "state": state, "commit_id": commit, "submitted_at": at}

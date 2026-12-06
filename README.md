@@ -13,14 +13,14 @@ decide every step, and the agent does the work between them.
 | folder | what it holds |
 |---|---|
 | `commands/` | the commands a person types: setup, status, network, auto-implement, resume, stop, halt, retry, level, retire |
-| `supervisor/` | the supervisor that keeps the agent sessions running, and the steps of one tick |
+| `supervisor/` | the supervisor that keeps the agent sessions running, the steps of one tick, and the host's reading of the oracle |
 | `ledger/` | the ledger, its write procedure and the conductor lease |
 | `gates/` | the gates a work item passes before it moves on |
 | `obligations/` | what each platform owes for a change, and the handoff between hosts |
 | `fleet/` | the hosts' heartbeats, verdicts, takeover and retirement |
 | `effects/` | the only way a session makes an effect outside the machine, and its hook |
 | `phone/` | the arbiter of the shared test phone |
-| `oracle/` | the defect oracle and the brake |
+| `oracle/` | the defect oracle and the brake, computed only from the answers of git and GitHub that it is given |
 | `verify/` | the workflow enumerator, and the closure of the files a set one job runs with its code owners check |
 | `owner/` | the commands the owner runs on a device of their own |
 | `revival/` | the boot and revival units, and the fixed launcher |
