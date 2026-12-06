@@ -1402,5 +1402,33 @@ class RoundThreeTests(Text):
                 self.assertIn("unresolved", ProcessTests.refused(self, text, {name: "x"}, allow=Allow(tools=frozenset({"git", "Git"}))))
 
 
+class GlobCaseTests(Text):
+    def test_a_glob_matches_a_tree_name_in_any_case(self):
+        self.unfit("tool t/*.sh", more={"T/Run.SH": "echo ok\n"})
+        self.unfit("tool x > t/r?n.sh", more={"T/Run.SH": "echo ok\n"}, why="file of the tree")
+
+
+class LazyTreeTests(unittest.TestCase):
+    def test_a_file_no_rule_reaches_is_never_read(self):
+        read = set()
+
+        class Watched(dict):
+            def __getitem__(self, path):
+                read.add(path)
+                return super().__getitem__(path)
+
+            def items(self):
+                return ((path, self[path]) for path in self)
+
+            def values(self):
+                return (self[path] for path in self)
+
+        doc = ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: ubuntu-latest\n"
+               "    steps:\n" + SETUP + step("tool d/*.txt e/x.sh.bak"))
+        files = Watched(mk({WF: doc, "d/n.txt": "x", "far/away.bin": "x", "e/x.sh": "echo ok\n"}))
+        closure(files, {WF: ROOT}, {WF: load(doc)}, PIN, TOOLS)
+        self.assertNotIn("far/away.bin", read)
+
+
 if __name__ == "__main__":
     unittest.main()
