@@ -8,6 +8,7 @@ from typing import Callable
 
 from .records import CONDUCTOR_KINDS, Lease, Record
 from .store import LEASE_FILE, Ledger, LedgerConflict, PushOutcome
+from oracle.brake import Brake
 
 
 class NotHolder(Exception):
@@ -114,6 +115,15 @@ def place(record: Record) -> tuple[int, int]:
     lease = record.body.get("lease") if not record.opaque else None
     whole = isinstance(lease, list) and len(lease) == 2 and all(type(n) is int for n in lease)
     return (lease[0], lease[1]) if whole else (-1, -1)
+
+
+def newest(records: list) -> Brake | None:
+    """The brake of the newest `brake` record, by its place in the lease."""
+    rows = [r for r in records if r.kind == "brake" and not r.opaque]
+    if not rows:
+        return None
+    b = max(rows, key=place).body
+    return Brake(str(b.get("state")), b.get("tripped_at"), b.get("lifts_after"), tuple(b.get("minors") or ()))
 
 
 def conductor_record(ledger: Ledger, kind: str, body: dict) -> PushOutcome:
