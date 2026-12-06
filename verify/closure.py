@@ -196,6 +196,20 @@ def _edit(text: str, edits: list) -> str:
     return text
 
 
+def _written_at(edits: list, at: int) -> int:
+    """Where an offset of the edited text stands in the text as written; inside a replacement, the
+    replacement's start."""
+    shift = 0                                  # written offset minus edited offset
+    for start, end, new in sorted(edits, key=lambda e: (e[0], e[1])):
+        edited = start - shift
+        if at < edited:
+            break
+        if at < edited + len(new):
+            return start
+        shift += (end - start) - len(new)
+    return at + shift
+
+
 def _after_starts(words: list) -> list:
     """The words split at each start word: the first group, then each command that starts after one."""
     groups: list = [[]]
@@ -561,12 +575,15 @@ class _Walk:
         bodies = _heredocs(text)
         edits = [e for b in bodies for e in ((b[0], b[1], mark("body", b[4], None)), (b[2], b[3], ""))]
         cut = _edit(text, edits)
+        # The -c, /c and -Command texts the cut-out reading matches, where they start in the text as
+        # written; one inside a << body is no longer in the cut text, so it is not among them.
+        inline_starts = [_written_at(edits, m.start(2)) for m in _INLINE_C.finditer(cut)]
         cut = _INLINE_C.sub(lambda m: m.group(1) + mark(
             "expanded" if m.group(2).startswith('"') and re.search(r"[$`]", m.group(2)) else "quoted",
             _unquote(m.group(2)), m.group(1)), cut)
         # In place, a body the cut-out reading matched starts after a word of its own, so a Python
         # interpreter before it knows its text follows.
-        starts = [b[0] for b in bodies] + [m.start(2) for m in _INLINE_C.finditer(text)]
+        starts = [b[0] for b in bodies] + inline_starts
         in_place_text = _edit(text, [(s, s, f" {_BODY} ") for s in starts])
         named = False
         try:
