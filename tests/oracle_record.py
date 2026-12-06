@@ -5,9 +5,10 @@ from __future__ import annotations
 
 import json
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
-from commands.protections import Answer
 from oracle.answers import Run
 from oracle.read import Inputs
 from oracle.signals import Repo
@@ -26,6 +27,14 @@ class LocalAnswers:
         out = subprocess.run(["git", "-C", str(self.clones[repo]), *args], capture_output=True, text=True,
                              encoding="utf-8", errors="surrogateescape", timeout=600)
         return Run(out.returncode, out.stdout, out.stderr)
+
+
+@dataclass(frozen=True)
+class Answer:
+    """GitHub's answer as a record holds it."""
+    status: int | None
+    body: Any
+    said: str
 
 
 class NotFetched(ValueError):
@@ -86,8 +95,10 @@ class _Replayed:
 def Replay(text: bytes | str) -> tuple[_Replayed, Inputs]:
     """Answers that answer only from a record, and the inputs it was made with."""
     doc = json.loads(text)
+    if type(doc.get("schema")) is not int or doc["schema"] != 1:
+        raise ValueError(f"a record of schema {doc.get('schema')!r} is not read")
     git = {(repo, tuple(args)): Run(code, out, err) for repo, args, code, out, err in doc["git"]}
-    get = {path: Answer(status, body, {}) for path, status, body in doc["get"]}
+    get = {path: Answer(status, body, "no answer" if status is None else str(status)) for path, status, body in doc["get"]}
     given = doc["inputs"]
     first_seen = None if given["first_seen"] is None else {(r, t): w for r, t, w in given["first_seen"]}
     inputs = Inputs(tuple(Repo(*row) for row in given["products"]), given["plan"], given["patch_log"], given["now"],

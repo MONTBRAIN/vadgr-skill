@@ -26,15 +26,18 @@ class Answers(Protocol):
     def git(self, repo: str, *args: str) -> Run: ...
 
 
-def body(answers: Answers, path: str) -> Any:
+def body(answers: Answers, path: str, missing: bool = False) -> Any:
+    """The body of a 200; with `missing`, None for a 404. Any other answer is no answer."""
     answer = answers.get(path)
+    if missing and answer.status == 404:
+        return None
     if answer.status != 200:
         raise ValueError(f"{path}: {answer.said}")
     return answer.body
 
 
-def listed(answers: Answers, path: str, *, until: str | None = None) -> list[dict]:
-    """Every page of a list, down to a short page, or to one whose last row was created before
+def listed(answers: Answers, path: str, *, until: str | None = None, by: str = "created_at") -> list[dict]:
+    """Every page of a list, down to a short page, or to one whose last row's `by` time is before
     `until`."""
     rows: list[dict] = []
     for page in range(1, PAGES + 1):
@@ -42,6 +45,6 @@ def listed(answers: Answers, path: str, *, until: str | None = None) -> list[dic
         if not isinstance(some, list) or not all(isinstance(r, dict) for r in some):
             raise ValueError(f"{path} cannot be read")
         rows += some
-        if len(some) < PAGE or (until is not None and some and str(some[-1].get("created_at")) < until):
+        if len(some) < PAGE or (until is not None and some and str(some[-1].get(by)) < until):
             return rows
     raise ValueError(f"{path} has more than {PAGES} pages")

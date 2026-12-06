@@ -85,7 +85,6 @@ def main(evidence: Path) -> int:
         found, context = [], {}
         for full in PRODUCTS:
             repo = fetched(home, answers, full)
-            answers.repos[repo.name] = repo
             line = S.Line(repo, answers)
             times, pulls = S.Times(answers, repo, line), S.Pulls(answers, repo)
             minors = S.minors_of(repo, line, order, pulls)

@@ -14,9 +14,8 @@ from commands.level import ceiling_words  # noqa: E402
 from commands.view import Halt  # noqa: E402
 from gates.lessons import still_open  # noqa: E402
 from ledger.control import CEILING, ceiling_of  # noqa: E402
-from ledger.lease import place  # noqa: E402
 from ledger.records import Record  # noqa: E402
-from ledger.lease import newest  # noqa: E402
+from ledger.lease import newest, place  # noqa: E402
 from oracle.brake import shown  # noqa: E402
 from phone.said import holder_words, newest as said_newest  # noqa: E402
 from phone.use import bridge_host  # noqa: E402

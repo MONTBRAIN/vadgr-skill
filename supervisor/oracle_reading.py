@@ -17,10 +17,10 @@ from ledger import gitcmd
 from ledger.lease import NotHolder, newest
 from ledger.records import Record
 from oracle import signals as S
-from oracle.answers import Run
+from oracle.answers import Run, body
 from oracle.brake import Brake, brake
 from oracle.read import Inputs, Reading, compute
-from oracle.signals import START, Repo, Signal, number
+from oracle.signals import Repo, Signal, number
 
 _TIMEOUT_S = 600
 _DOCS_REF = "refs/vadgr-work/plans"
@@ -60,11 +60,12 @@ def _remote(clone: Path) -> str:
 
 
 def fetched(home: Path, answers: HostAnswers, full: str) -> Repo:
-    """The upstream's default branch and tags, into refs of their own, so no fork's tag is read."""
+    """The upstream's default branch and tags, into refs of their own, so no fork's tag is read; the
+    product is known to the answers from then on."""
     name = full.rpartition("/")[2]
     clone = Path(home) / "repos" / name
     head, tags = f"refs/vadgr-work/oracle/{name}/head", f"refs/vadgr-work/oracle/{name}/tags/"
-    about = S._get(answers, f"repos/{full}")
+    about = body(answers, f"repos/{full}")
     base = about.get("default_branch") if isinstance(about, dict) else None
     if not isinstance(base, str) or not base:
         raise ValueError(f"the default branch of {full} cannot be read")
@@ -73,7 +74,9 @@ def fetched(home: Path, answers: HostAnswers, full: str) -> Repo:
                    f"+refs/tags/*:{tags}*", timeout=_TIMEOUT_S)
     except (gitcmd.GitError, OSError) as exc:
         raise ValueError(f"{full} cannot be fetched: {exc}") from exc
-    return Repo(name, full, head, tags, base)
+    repo = Repo(name, full, head, tags, base)
+    answers.repos[name] = repo
+    return repo
 
 
 def _patch_log(home: Path, docs: str) -> str:
@@ -96,9 +99,7 @@ def read(home: Path, settings: dict, answers: HostAnswers, records: list[Record]
     log = _patch_log(home, settings["docs"])
     products = []
     for full in settings["products"]:
-        repo = fetched(home, answers, full)
-        answers.repos[repo.name] = repo
-        products.append(repo)
+        products.append(fetched(home, answers, full))
     extra: list[Signal] = []
     if records is not None:
         releases: dict[tuple[str, str], str] = {}
@@ -106,7 +107,7 @@ def read(home: Path, settings: dict, answers: HostAnswers, records: list[Record]
             for r in records:
                 item = current(records, r.body.get("item")) if r.kind == "item" and not r.opaque else None
                 if item is not None and item.repo == full and item.state == "released" and (full, item.minor) not in releases:
-                    release = S._get(answers, f"repos/{full}/releases/tags/v{item.minor}", missing=True)
+                    release = body(answers, f"repos/{full}/releases/tags/v{item.minor}", missing=True)
                     if isinstance(release, dict) and isinstance(release.get("published_at"), str):
                         releases[(full, item.minor)] = release["published_at"]
         extra = regressions(records, releases)
@@ -147,7 +148,7 @@ def regressions(records: list[Record], releases: dict[tuple[str, str], str]) -> 
         items.sort(key=lambda i: number(i.minor))
         for n, later in enumerate(items):
             at = releases.get((full, later.minor))
-            if at is None or at < START:
+            if at is None or at < S.START:          # read now: a driver may move it
                 continue
             for (platform, cell), (result, definition) in sorted(results.get(later.item, {}).items()):
                 if result != "fail":

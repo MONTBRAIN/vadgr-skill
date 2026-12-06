@@ -9,12 +9,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-from oracle.answers import Answers, listed
+from oracle.answers import PAGE, PAGES, Answers, body, listed
 from oracle.paths import pinned, source
 from oracle.plans import RULING, Iteration
 
 START = RULING
-_PAGE, _PAGES = 100, 20
 _EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 _VERSION = re.compile(r"\Av(\d+)\.(\d+)\.(\d+)\Z")
 _NUMBER = re.compile(r"\A(\d+)\.(\d+)\.(\d+)\Z")
@@ -67,15 +66,6 @@ def _iso(when: str) -> str:
 
 def _seconds(when: str) -> float:
     return datetime.strptime(when, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
-
-
-def _get(answers: Answers, path: str, missing: bool = False) -> Any:
-    answer = answers.get(path)
-    if missing and answer.status == 404:
-        return None
-    if answer.status != 200:
-        raise ValueError(f"{path}: {answer.said}")
-    return answer.body
 
 
 class Line:
@@ -191,7 +181,7 @@ class Times:
         """The merge times of the merged pull requests that contain it, asked once in a reading: a
         pull request merged while it reads counts at the next reading."""
         if sha not in self._merged:
-            rows = _get(self.answers, f"repos/{self.repo.full}/commits/{sha}/pulls")
+            rows = body(self.answers, f"repos/{self.repo.full}/commits/{sha}/pulls")
             if not isinstance(rows, list):
                 raise ValueError(f"the pull requests of {sha[:8]} cannot be read")
             self._merged[sha] = sorted(str(p["merged_at"]) for p in rows if _merged_into(p, self.repo.base))
@@ -205,7 +195,7 @@ class Times:
 
     def tag(self, tag: str, commit: str) -> str | None:
         found = []
-        release = _get(self.answers, f"repos/{self.repo.full}/releases/tags/{tag}", missing=True)
+        release = body(self.answers, f"repos/{self.repo.full}/releases/tags/{tag}", missing=True)
         if isinstance(release, dict) and isinstance(release.get("published_at"), str):
             found.append(release["published_at"])
         found += [str(r.get("created_at")) for r in runs(self.answers, self.repo.full, branch=tag)
@@ -244,15 +234,7 @@ def kept(repo: Repo, path: str, answer: Any) -> bool:
 def _updated(answers: Answers, path: str) -> list[dict]:
     """Pull requests by their last update, newest first, every page down to one that ends before
     the start: a pull request merged from the start on was updated from then on."""
-    rows: list[dict] = []
-    for page in range(1, _PAGES + 1):
-        some = _get(answers, f"{path}per_page={_PAGE}&page={page}")
-        if not isinstance(some, list) or not all(isinstance(r, dict) for r in some):
-            raise ValueError(f"{path} cannot be read")
-        rows += some
-        if len(some) < _PAGE or str(some[-1].get("updated_at")) < START:
-            return rows
-    raise ValueError(f"{path} has more than {_PAGES} pages")
+    return listed(answers, path, until=START, by="updated_at")
 
 
 class Pulls:
@@ -293,18 +275,18 @@ def runs(answers: Answers, full: str, *, branch: str | None = None, workflow: st
     path = (f"repos/{full}/actions/workflows/{workflow}/runs?created=%3E%3D{START[:10]}&" if workflow
             else f"repos/{full}/actions/runs?branch={branch}&")
     rows: list[dict] = []
-    for page in range(1, _PAGES + 1):
-        body = _get(answers, f"{path}per_page={_PAGE}&page={page}")
-        some = body.get("workflow_runs") if isinstance(body, dict) else None
-        total = body.get("total_count") if isinstance(body, dict) else None
+    for page in range(1, PAGES + 1):
+        given = body(answers, f"{path}per_page={PAGE}&page={page}")
+        some = given.get("workflow_runs") if isinstance(given, dict) else None
+        total = given.get("total_count") if isinstance(given, dict) else None
         if not isinstance(some, list) or type(total) is not int:
             raise ValueError(f"{path} cannot be read")
         rows += [r for r in some if isinstance(r, dict)]
-        if len(rows) >= total or len(some) < _PAGE:
+        if len(rows) >= total or len(some) < PAGE:
             if len(rows) != total:
                 raise ValueError(f"{path} lists {len(rows)} of {total}")
             return rows
-    raise ValueError(f"{path} has more than {_PAGES} pages")
+    raise ValueError(f"{path} has more than {PAGES} pages")
 
 
 # -- the signals ----------------------------------------------------------------------------------
@@ -431,7 +413,7 @@ def failed(repo: Repo, line: Line, all_runs: list[dict], answers: Answers) -> li
         if r.get("status") != "completed":
             continue
         if int(r.get("run_attempt") or 1) > 1:
-            r = _get(answers, f"repos/{repo.full}/actions/runs/{r.get('id')}/attempts/1")
+            r = body(answers, f"repos/{repo.full}/actions/runs/{r.get('id')}/attempts/1")
             if not isinstance(r, dict):
                 raise ValueError(f"the first attempt of run {sha[:8]} cannot be read")
         at = str(r.get("created_at"))
