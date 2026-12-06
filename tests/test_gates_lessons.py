@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 from tests.support import git
@@ -75,6 +76,16 @@ class LessonTests(LessonCase):
         encoded = [r.body for r in self.mine.records(self.mine.host_id) if r.kind == "encoding"]
         self.assertEqual(encoded, [{"lesson": name, "kind": "test", "repo": DOCS, "commit": commit,
                                     "path": "scripts/tests/test_x.py"}])
+
+    def test_a_commit_after_the_lesson_closes_it_when_the_clock_stepped_back(self):
+        # The lesson's record is dated by one clock and the commit by git's; a step back of the
+        # machine's clock between the two must not make the later commit look earlier.
+        ahead = (datetime.now(timezone.utc) + timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with mock.patch("ledger.records._utc_now", return_value=ahead):
+            name = self.lesson()
+        commit = self.merged(self.docs_seed, self.docs, {"scripts/tests/test_y.py": "def test_y(): pass\n"})
+        code, got = self.encode(name, commit, "scripts/tests/test_y.py")
+        self.assertEqual((code, got["result"]), (0, "done"), got)
 
     def test_a_check_on_the_default_branch_of_a_product_closes_it(self):
         name = self.lesson()
