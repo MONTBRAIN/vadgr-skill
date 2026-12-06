@@ -71,6 +71,7 @@ class Owners:
     path: str | None
     lines: list = field(default_factory=list)
     refused: list = field(default_factory=list)   # [(line, reason)], line 0 for the whole file
+    place: str | None = None                      # the file found, also when it was not read
 
     @classmethod
     def read(cls, files: dict) -> "Owners":
@@ -79,17 +80,17 @@ class Owners:
             return cls(None, [], [(0, "no code owners file")])
         data = files[path]
         if len(data) > LIMIT:
-            return cls(None, [], [(0, f"{path} is over 3 MB, which GitHub does not load")])
+            return cls(None, [], [(0, f"{path} is over 3 MB, which GitHub does not load")], path)
         if data.startswith(b"\xef\xbb\xbf"):
-            return cls(None, [], [(0, f"{path} starts with a byte order mark")])
+            return cls(None, [], [(0, f"{path} starts with a byte order mark")], path)
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
-            return cls(None, [], [(0, f"{path} is not UTF-8")])
+            return cls(None, [], [(0, f"{path} is not UTF-8")], path)
         text = text.replace("\r\n", "\n")
         odd = next((c for c in text if c not in "\n\t " and unicodedata.category(c) in ("Cc", "Zl", "Zp", "Zs")), None)
         if odd is not None:
-            return cls(None, [], [(0, f"{path} holds U+{ord(odd):04X}, which another reader would split where GitHub does not")])
+            return cls(None, [], [(0, f"{path} holds U+{ord(odd):04X}, which another reader would split where GitHub does not")], path)
         found = cls(path)
         for number, raw in enumerate(text.split("\n"), start=1):
             words = [w for w in re.split(r"[ \t]+", raw) if w]

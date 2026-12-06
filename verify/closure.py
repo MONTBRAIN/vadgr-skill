@@ -41,6 +41,7 @@ _RUNNER_MODULES = frozenset({"pytest", "unittest"})
 _RUNNER_HEADS = frozenset(h for h, _ in _RUNNERS2)
 _RUNNER_WRAPPERS = frozenset({"env", "sudo", "exec", "nice", "time", "timeout", "nohup", "command", "xargs"})
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+_ASSIGNMENTS = re.compile(r"\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*")
 _ENV_KEYS = frozenset({"PYTHONPATH", "PYTHONSTARTUP", "BASH_ENV", "ENV", "NODE_OPTIONS", "NODE_PATH"})
 _SHADOWS = frozenset(sys.stdlib_module_names) | {"sitecustomize", "usercustomize", "java", "vms_lib", "_winreg",
                                                   "win32evtlog", "win32evtlogutil", "test", "tzdata", "pip", "pgen2"}
@@ -58,7 +59,7 @@ _PROCESS = _SHELL_CALLS | _ARGS_CALLS | _EXEC | _SPAWN | {"asyncio.create_subpro
 _SPLIT = re.compile(r"[\s;|&<>(){}=,\"'`]+")
 _BOUNDARY = re.compile(r"\n|;|\||&|\(|\)|`")
 _HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n(.*?)\n[ \t]*\2[ \t]*(?=\n|$)", re.S)
-_INLINE_C = re.compile(r"(?<!\S)(-c|/c|-Command)[ \t]+(\"(?:[^\"\\]|\\.)*\"|'[^']*')")
+_INLINE_C = re.compile(r"(?<!\S)(-c|/c|-Command)[ \t]+(\"(?:[^\"\\]|\\.)*\"|'[^']*')", re.S)
 _MARK = re.compile(r"\x00(\d+)\x00")
 
 
@@ -377,7 +378,6 @@ class _Walk:
         text = text.replace("\r\n", "\n")
         if text.startswith("#!"):
             text = text.partition("\n")[2]
-        text = re.sub(r"[\\`]\r?\n", " ", text)
 
         def mark(kind: str, body: str) -> str:
             self._marks.append((kind, body))
@@ -388,14 +388,19 @@ class _Walk:
             "expanded" if m.group(2).startswith('"') and re.search(r"[$`]", m.group(2)) else "quoted",
             _unquote(m.group(2))), text)
         if comments:
-            text = "\n".join("" if line.lstrip().startswith("#") else line for line in text.split("\n"))
+            # A line with a quote in it may sit inside a quoted string, where `#` is no comment: read it.
+            text = "\n".join("" if line.lstrip().startswith("#") and not re.search("[\"'`]", line) else line
+                             for line in text.split("\n"))
+        text = re.sub(r"[\\`]\n", " ", text)       # after the comments: no shell continues a comment
         named = False
         for part in _BOUNDARY.split(text.replace("$(", "(")):
-            runner = _runner(part.split())
-            if runner:
-                self.refuse(label, f"{runner}: runs repository files")
+            for block in re.split(r"[{}]", part):
+                runner = _runner(block.split())
+                if runner:
+                    self.refuse(label, f"{runner}: runs repository files")
             words = [w for w in _SPLIT.split(part) if w]
-            named |= self.command(label, words, folder, process)
+            prefix = _ASSIGNMENTS.match(part).group(0)
+            named |= self.command(label, words, folder, process, start=len([w for w in _SPLIT.split(prefix) if w]))
         named = named or self._py
         self._py = outer or named
         return named
@@ -459,12 +464,14 @@ class _Walk:
             else:
                 self.refuse(label, f"-m {name}: a package with no __main__.py")
 
-    def command(self, label: str, words: list, folder: str, process: bool) -> bool:
+    def command(self, label: str, words: list, folder: str, process: bool, start: int = 0) -> bool:
+        """`start`: the words of the command's `NAME=value` prefix, which are read but are not its
+        first word."""
         named = False
-        i = 0
+        i = start
         while i < len(words) and words[i] in _STARTS:
             i += 1
-        k = i
+        k = 0
         while k < len(words):
             w = words[k]
             if w is None:
@@ -487,7 +494,7 @@ class _Walk:
                 k = self.arguments(label, words, k, name, folder, process)
                 continue
             nxt = words[k + 1] if k + 1 < len(words) else None
-            if nxt is not None and (w == "source" or (w == "." and self.lookup(nxt, folder))):
+            if nxt is not None and w in ("source", ".") and (first or self.lookup(nxt, folder)):
                 self.script(label, nxt, folder, process, True)
                 k += 2
                 continue
@@ -812,7 +819,8 @@ def covered(paths, owners: Owners, errors, login: str, side: str) -> list:
     every = sorted(set(paths) | set(PLACES))
     why = f"not the owner's on the {side}"
     if owners.path is None:
-        return [(p, why) for p in every]
+        unread = [(owners.place or PLACES[0], f"{reason} on the {side}") for _, reason in owners.refused]
+        return unread + [(p, why) for p in every]
     out = []
     for n, reason in owners.refused:
         out.append((owners.path, f"line {n}: {reason}" if n else reason))
@@ -868,6 +876,9 @@ def main(argv: list | None = None) -> int:
             print(f"the interpreter is {sys.version_info[0]}.{sys.version_info[1]}, not the pinned {pin}", file=sys.stderr)
             return 2
         rules = Rules.of(constants)
+        code = constants.get("set_one_code") or {}
+        if not isinstance(code, dict) or not isinstance(code.get(args.repo, []), list):
+            raise ValueError("set_one_code is neither a mapping of repositories nor of lists")
         head = _manifest(Path(args.manifest), Path(args.store))
         base = _manifest(Path(args.base_manifest), Path(args.store))
         errors = json.loads(Path(args.base_errors).read_text(encoding="utf-8"))
@@ -889,7 +900,7 @@ def main(argv: list | None = None) -> int:
                 docs[w.path] = load(texts[w.path].decode("utf-8"))
             except (Refused, UnicodeDecodeError):
                 pass
-    code = (constants.get("set_one_code") or {}).get(args.repo, [])
+    code = code.get(args.repo, [])
     found_roots, refused = roots(head, workflows, code)
     found = closure(head, found_roots, docs, pin)
     paths = [*found.files, *(w.path for w in workflows if w.set == 1)]
