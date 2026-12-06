@@ -639,6 +639,19 @@ class ScriptTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIn("inline Python", self.refuses(text, more))
 
+    def test_where_the_word_and_the_body_of_a_heredoc_end(self):
+        more = {"tools/__init__.py": "", "tools/release.py": ""}
+        for text in ("python3 - <<'K'L\nK\nimport tools.release\nKL",
+                     "cat <<A; python3 - <<B\n)\nA\nimport tools.release\nB"):
+            with self.subTest(text=text):
+                self.assertIn("tools/release.py", flow(step(text), more)[0].files)
+        _, refused = flow(step("python3 - <<EOT; echo done\nimport tools.release\nEOT\n)"), more)
+        self.assertNotIn("does not parse", refused.get(WF, ""))
+        self.assertIn("does not parse", self.refuses("python3 - <<EOT\nimport tools.release\n\tEOT\n)", more))
+        for text in ("python3 - <<<'import helper'", "python3 - <<'EOT\nimport helper\nEOT'\nx\nEOT"):
+            with self.subTest(text=text):
+                self.assertIn("inline Python", self.refuses(text, {"helper.py": ""}))
+
     def test_a_long_run_of_continued_lines_within_the_bound(self):
         self.assertEqual(flow(step(("echo " + "a" * 33 + " \\\n") * 50 + "echo ok"))[1], {})
         _, refused = flow(step(("echo " + "a" * 33 + " \\\n") * 80 + "echo ok"))
