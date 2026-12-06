@@ -212,13 +212,19 @@ class RunTests(HostCase):
             deadline = started + 60
             phases: list[tuple[float, str | None, str]] = []
             try:
-                while not until() and time.monotonic() < deadline and thread.is_alive():
+                # The condition is read once a round, and the reading that held is the one kept.
+                seen = False
+                while time.monotonic() < deadline and thread.is_alive():
+                    seen = until()
+                    if seen:
+                        break
                     alive = State(self.home).read("alive") or {}
                     phase = (alive.get("phase"), str(alive.get("reason") or "")[:200])
                     if not phases or phases[-1][1:] != phase:
                         phases.append((round(time.monotonic() - started, 1), *phase))
                     time.sleep(0.1)
-                seen = until()
+                if not seen:
+                    seen = until()                  # what the process left when it ended
                 waited, ended, code_then = time.monotonic() - started, not thread.is_alive(), list(code)
             finally:
                 stop.set()
@@ -408,12 +414,16 @@ class RunTests(HostCase):
             if self.phase() != "running":
                 return False
             if not first:
+                alive = State(self.home).read("alive")
+                if alive is None:
+                    return False                # being written now; the next round reads it
                 try:
                     self.remote.rename(self.tmp / "away.git")
                 except PermissionError:
                     return False                # git reads it now
-                first.append(State(self.home).read("alive")["mono"])
-            return State(self.home).read("alive")["mono"] > first[0] + 3
+                first.append(alive["mono"])
+            alive = State(self.home).read("alive")
+            return alive is not None and alive["mono"] > first[0] + 3
 
         defaults = {**DEFAULT_CONSTANTS, "supervisor_cycle_s": 1}
         with mock.patch("commands.view.LedgerView.constants", lambda view: defaults):
