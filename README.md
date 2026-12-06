@@ -21,7 +21,7 @@ decide every step, and the agent does the work between them.
 | `effects/` | the only way a session makes an effect outside the machine, and its hook |
 | `phone/` | the arbiter of the shared test phone |
 | `oracle/` | the defect oracle and the brake |
-| `verify/` | the workflow enumerator |
+| `verify/` | the workflow enumerator, and the closure of the files a set one job runs with its code owners check |
 | `owner/` | the commands the owner runs on a device of their own |
 | `revival/` | the boot and revival units, and the fixed launcher |
 | `scripts/` | the style check that the style gate runs, and the credential and attribution scans |
