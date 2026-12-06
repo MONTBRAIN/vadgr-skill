@@ -496,6 +496,12 @@ class RunTests(HostCase):
             self.assertEqual(self.run_it(renewed), 0)
         self.assertGreater(json.loads(git(self.remote, "show", "ledger:lease.json").stdout)["sequence"], 0)
 
+    def test_a_condition_that_held_once_ends_the_wait(self):
+        # A condition can read a file another thread is writing, and read it differently a moment
+        # later; the wait ends on the reading that held, not on a second reading.
+        readings = iter([True])
+        self.assertEqual(self.run_it(lambda: next(readings, False)), 0)
+
     def test_a_marker_of_the_launcher_is_recorded_and_removed(self):
         from revival import launcher
         launcher.mark(self.home, "restored", "from a to b")
