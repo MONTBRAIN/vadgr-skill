@@ -160,38 +160,50 @@ def main(evidence: Path, cache: Path | None = None) -> int:
             results[repo] = {"workflows": workflows, "docs": docs, "roots": found_roots, "root_refusals": root_refusals,
                              "found": found}
 
-        # CL1: every path that appears in a set one file's executable text is listed, refused or data.
+        # CL1: each appearance of a path in a set one file's executable text is listed, refused, on a
+        # location whose refusal covers it, or data.
         searched = {}
         for repo, r in results.items():
             files, found = trees[repo], r["found"]
-            refused_text = {p for p, _ in found.refused} | {why.split(":", 1)[0] for _, why in found.refused}
-            misses, scripts, script_misses, data_used = [], set(), [], []
+            refused_paths = {p for p, _ in found.refused}
+            misses, scripts, script_misses, data_used, by_location = [], set(), [], [], 0
             for path, doc in r["docs"].items():
-                texts = list(_executable(doc))
-                joined = "\n".join(texts)
-                for word in _SCRIPT.findall(joined):
-                    scripts.add(word)
-                for p in files:
-                    if not re.search(r"(?<![\w./-])(?:\./)?" + re.escape(p) + r"(?![\w./-])", joined, re.I):
-                        continue
-                    if p in found.files or p in refused_text:
-                        continue
-                    if p in DATA.get(repo, {}):
-                        data_used.append(p)
-                        continue
-                    misses.append(f"{path}: {p}")
-            for word in sorted(scripts):
-                norm = word.replace("\\", "/").removeprefix("./")
-                if norm not in found.files and word not in refused_text and norm not in refused_text:
-                    script_misses.append(word)
+                said = [why for p, why in found.refused if p == path]
+                for text, at, line in _located(doc):
+                    here = [w for w in said if w.startswith(at)]
+                    # A line refused as a whole covers every word on it; a refused shell value or script, all of it.
+                    whole = any(w.endswith("unresolved") for w in here) if line else bool(here)
+
+                    def covered(name: str) -> bool:
+                        return whole or any(name.lower() in w.lower() for w in here)
+
+                    for word in _SCRIPT.findall(text):
+                        scripts.add(word)
+                        norm = word.replace("\\", "/").removeprefix("./")
+                        if norm not in found.files and norm not in refused_paths and not covered(word):
+                            script_misses.append(f"{path}: {at}{word}")
+                    for p in files:
+                        if not re.search(r"(?<![\w./-])(?:\./)?" + re.escape(p) + r"(?![\w./-])", text, re.I):
+                            continue
+                        if p in found.files or p in refused_paths:
+                            continue
+                        if covered(p):
+                            by_location += 1
+                            continue
+                        if p in DATA.get(repo, {}):
+                            data_used.append(p)
+                            continue
+                        misses.append(f"{path}: {at}{p}")
             set_one = sorted(w.path for w in r["workflows"] if w.set == 1)
             searched[repo] = {"set_one_files": sorted(r["docs"]), "set_one_loaded": sorted(r["docs"]) == set_one,
                               "scripts": len(scripts), "closure": len(found.files),
-                              "refused": len(found.refused), "misses": misses, "script_misses": script_misses,
-                              "data": sorted(set(data_used))}
+                              "refused": len(found.refused), "covered_by_location": by_location,
+                              "misses": misses, "script_misses": script_misses, "data": sorted(set(data_used))}
         cell("E2E-CL1 the scripts of the real set one files",
-             "each tree path a real set one file's executable text mentions, compared without case, is listed, refused, or "
-             "named in the data table above; each word that looks like a script is listed or refused",
+             "each appearance of a tree path in a real set one file's executable text, compared without case, is listed, "
+             "refused, on a line the script rule refuses as a whole or a refused shell value or script, known by the job, "
+             "the step and the line its refusal names, or named in the data table above; each word that looks like a "
+             "script is covered the same way",
              {"tips": tips, "repos": searched, "data_table": DATA},
              all(not s["misses"] and not s["script_misses"] and s["set_one_loaded"] for s in searched.values())
              and sum(s["scripts"] for s in searched.values()) >= 33)
@@ -347,27 +359,32 @@ def _git_blob(data: bytes) -> str:
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
-def _executable(doc: dict):
-    """Every executable text of a workflow: run, shell, with.script and the default shells."""
+def _located(doc: dict):
+    """Every executable text of a workflow with where a refusal of it names it, and whether it is a
+    line of a step's `run` text: each line of `run`, a step's `shell` and `with.script`, and the
+    default shells."""
     if not isinstance(doc, dict):
         return
     top = ((doc.get("defaults") or {}).get("run") or {}) if isinstance(doc.get("defaults"), dict) else {}
     if isinstance(top.get("shell"), str):
-        yield top["shell"]
-    for job in (doc.get("jobs") or {}).values():
+        yield top["shell"], "defaults.run.shell", False
+    for jid, job in (doc.get("jobs") or {}).items():
         if not isinstance(job, dict):
             continue
         mine = ((job.get("defaults") or {}).get("run") or {}) if isinstance(job.get("defaults"), dict) else {}
         if isinstance(mine.get("shell"), str):
-            yield mine["shell"]
-        for s in job.get("steps") or []:
+            yield mine["shell"], f"job {jid}: defaults.run.shell", False
+        for number, s in enumerate(job.get("steps") or [], start=1):
             if not isinstance(s, dict):
                 continue
-            for key in ("run", "shell"):
-                if isinstance(s.get(key), str):
-                    yield s[key]
+            at = f"job {jid}: step {number}: "
+            if isinstance(s.get("run"), str):
+                for k, line in enumerate(s["run"].replace("\r\n", "\n").split("\n"), start=1):
+                    yield line, f"{at}line {k}: ", True
+            if isinstance(s.get("shell"), str):
+                yield s["shell"], f"{at}shell", False
             if isinstance(s.get("with"), dict) and isinstance(s["with"].get("script"), str):
-                yield s["with"]["script"]
+                yield s["with"]["script"], f"{at}with.script", False
 
 
 def _places(found, found_roots: dict, docs: dict) -> dict:
