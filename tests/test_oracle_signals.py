@@ -214,6 +214,7 @@ class KeptTests(unittest.TestCase):
         for page in (f"repos/{FULL}/pulls/7/commits?per_page=100&page=1", f"repos/{FULL}/pulls/7/files?per_page=100&page=2"):
             self.assertTrue(self.kept(page, [{"sha": "a"}]), page)
             self.assertFalse(self.kept(page, None, status=502), page)
+            self.assertFalse(self.kept(page, [{"sha": "a"}], status=500), page)    # a failure whose body reads
             self.assertFalse(self.kept(page, None, status=None), page)
             for unread in (None, {"sha": "a"}, [1], [{"sha": "a"}, "b"]):      # a 200 whose body cannot be read
                 self.assertFalse(self.kept(page, unread), (page, unread))

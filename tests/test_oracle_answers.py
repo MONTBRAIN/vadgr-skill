@@ -52,6 +52,13 @@ class AnswersTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     A.listed(self.api, PATH)
 
+    def test_a_missing_answer_is_refused_unless_it_may_be_missing(self):
+        path = "repos/o/r/releases/tags/v1"
+        self.api.answers[path] = 404
+        with self.assertRaisesRegex(ValueError, "404"):
+            A.body(self.api, path)
+        self.assertIsNone(A.body(self.api, path, missing=True))
+
     def test_a_failed_answer_is_refused(self):
         self.api.answers[self.at(1)] = 502
         with self.assertRaisesRegex(ValueError, "502"):
