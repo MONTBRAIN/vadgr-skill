@@ -65,7 +65,7 @@ DATA: dict[str, dict[str, str]] = {
 
 # The driver's code owners fixture: forms where git and GitHub agree, so git's engine is a reference.
 PATTERNS = ("/verify/", "oracle/", "/.github/", "/CODEOWNERS", "/docs/CODEOWNERS", "scripts/candidate/", "**/tests",
-            "/packaging/**", "/lib/**/screens", "extension", "/scripts/signing", "README.md")
+            "/packaging/**", "/lib/**/screens", "extension", "/scripts/signing", "README.md", "/.github/*/secret-scan.yml")
 OWNERS_FIXTURE = "".join(f"{p} @{LOGIN}\n" for p in PATTERNS)
 IGNORE_FIXTURE = "".join(f"{p}\n" for p in PATTERNS)      # git reads the whole line as the pattern
 
@@ -163,7 +163,7 @@ def main(evidence: Path, cache: Path | None = None) -> int:
         searched = {}
         for repo, r in results.items():
             files, found = trees[repo], r["found"]
-            refused_text = " ".join(f"{p} {why}" for p, why in found.refused)
+            refused_text = {p for p, _ in found.refused} | {why.split(":", 1)[0] for _, why in found.refused}
             misses, scripts, script_misses, data_used = [], set(), [], []
             for path, doc in r["docs"].items():
                 texts = list(_executable(doc))
@@ -183,14 +183,16 @@ def main(evidence: Path, cache: Path | None = None) -> int:
                 norm = word.replace("\\", "/").removeprefix("./")
                 if norm not in found.files and word not in refused_text and norm not in refused_text:
                     script_misses.append(word)
-            searched[repo] = {"set_one_files": sorted(r["docs"]), "scripts": len(scripts), "closure": len(found.files),
+            set_one = sorted(w.path for w in r["workflows"] if w.set == 1)
+            searched[repo] = {"set_one_files": sorted(r["docs"]), "set_one_loaded": sorted(r["docs"]) == set_one,
+                              "scripts": len(scripts), "closure": len(found.files),
                               "refused": len(found.refused), "misses": misses, "script_misses": script_misses,
                               "data": sorted(set(data_used))}
         cell("E2E-CL1 the scripts of the real set one files",
              "each tree path a real set one file's executable text mentions, compared without case, is listed, refused, or "
              "named in the data table above; each word that looks like a script is listed or refused",
              {"tips": tips, "repos": searched, "data_table": DATA},
-             all(not s["misses"] and not s["script_misses"] for s in searched.values())
+             all(not s["misses"] and not s["script_misses"] and s["set_one_loaded"] for s in searched.values())
              and sum(s["scripts"] for s in searched.values()) >= 33)
 
         # CL2: each closure Python file's imports, by Python's own finder over the tree on disk.
@@ -218,32 +220,39 @@ def main(evidence: Path, cache: Path | None = None) -> int:
              "per Python file listed: the imports read from its bytecode, located by Python's path finder with that file's "
              "import path, match the files the walk led to from it, unless the walk refused that name",
              {"files": compared},
-             len(compared) > 0 and all(v["same"] for v in compared.values()))
+             len(compared) > 0 and any(v.get("edges") for v in compared.values()) and all(v["same"] for v in compared.values()))
 
         # CL3: the code owners matcher against git's engine where the two agree, and the real trees with no file.
         repo_git = work / "owners"
         subprocess.run(["git", "init", "-q", str(repo_git)], check=True, env=env)
         (repo_git / ".gitignore").write_text(IGNORE_FIXTURE, encoding="utf-8")
         fixture = Owners.read({".github/CODEOWNERS": OWNERS_FIXTURE.encode("utf-8")})
-        checked, differ, real = 0, [], {}
+        checked, differ, real, used = 0, [], {}, set()
         for repo, r in results.items():
-            paths = sorted(set(r["found"].files) | {w.path for w in r["workflows"] if w.set == 1} | set(PLACES))
+            listed = sorted(set(r["found"].files) | {w.path for w in r["workflows"] if w.set == 1} | set(PLACES))
+            every = [p for p in trees[repo] if repo in WHOLE or p.startswith(".github/")]
+            paths = sorted(set(listed) | set(every))
             ours = {p: next((ln.number for ln in reversed(fixture.lines) if matches(ln.pattern, p)), None) for p in paths}
             git = _git_lines(repo_git, paths, env)
             for p in paths:
                 checked += 1
+                used.add(ours[p])
                 if ours[p] != git.get(p):
                     differ.append({"repo": repo, "path": p, "ours": ours[p], "git": git.get(p)})
+            paths = listed
             none_file = Owners.read({p: trees[repo][p].data for p in PLACES if p in trees[repo]})
             refusals = covered(paths, none_file, None, LOGIN, "base") + covered(paths, none_file, None, LOGIN, "head")
             real[repo] = {"has_file": none_file.path, "paths": len(paths),
                           "all_refused_on_both_sides": all((p, f"not the owner's on the {s}") in refusals
                                                            for p in paths for s in ("base", "head"))}
         cell("E2E-CL3 the code owners",
-             "git's check-ignore picks the same fixture line as the matcher for every listed path of the five trees; and as "
+             "git's check-ignore picks the same fixture line as the matcher for every path of the trees, each fixture line "
+             "matching some path; and as "
              "no real tree has a code owners file yet, both sides refuse each set one file",
-             {"fixture": OWNERS_FIXTURE.splitlines(), "checked": checked, "differ": differ, "real": real},
-             checked > 0 and not differ and all(v["has_file"] is None and v["all_refused_on_both_sides"] for v in real.values()))
+             {"fixture": OWNERS_FIXTURE.splitlines(), "checked": checked, "differ": differ, "real": real,
+              "lines_unused": sorted(ln.number for ln in fixture.lines if ln.number not in used)},
+             checked > 0 and not differ and all(ln.number in used for ln in fixture.lines)
+             and all(v["has_file"] is None and v["all_refused_on_both_sides"] for v in real.values()))
 
         # CL4: the skill repository's own set one code.
         r = results["vadgr-skill"]
