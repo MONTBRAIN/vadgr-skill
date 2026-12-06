@@ -47,9 +47,8 @@ _RUNNERS2 = frozenset({("cargo", "r"), ("cargo", "run"), ("cargo", "t"), ("cargo
                        ("poetry", "run"),
                        ("uv", "run")})
 _RUNNER_ORDER = sorted(_RUNNERS2)
-# npm runs any start of a command name; a start that is itself a command or alias npm runs is not a runner.
-_NPM_COMMANDS = tuple(s for h, s in _RUNNER_ORDER if h == "npm")
-_NPM_OTHERS = frozenset({"ci", "clean-install", "i", "in", "ins", "inst", "insta", "instal", "install", "star"})
+# npm runs scripts from many commands and any start of a name, so a tool npm may run only these commands.
+_NPM_INSTALLS = frozenset({"ci", "clean-install", "i", "in", "ins", "inst", "insta", "instal", "install"})
 _RUNNER_MODULES = frozenset({"pytest", "unittest"})
 _RUNNER_HEADS = frozenset(h for h, _ in _RUNNERS2)
 _SH_KEYWORDS = frozenset({"if", "then", "else", "elif", "fi", "do", "done", "while", "until"})
@@ -161,16 +160,12 @@ def _runner(words: list) -> str | None:
     names = [_runner_name(w) for w in texts]
     # Each word's last place, so a head word looks ahead once.
     last = {word: j for j, word in enumerate(texts)}
-    starts = [k for k, w in enumerate(texts) if len(w) > 1 and w not in _NPM_OTHERS
-              and any(c.startswith(w) for c in _NPM_COMMANDS)] if "npm" in names else []
     for j, name in enumerate(names):
         if name in _RUNNERS:
             return name
         later = next((s for h, s in _RUNNER_ORDER if h == name and last.get(s, -1) > j), None)
         if later:
             return f"{name} {later}"
-        if name == "npm" and starts and starts[-1] > j:
-            return f"npm {texts[starts[-1]]}"
     return None
 
 
@@ -349,7 +344,6 @@ class _Walk:
         self._shell_named: dict[str, bool] = {}
         self._queue: list = []
         self._at, self._at_label = "", None      # the line being read, and the text it is a line of
-        self._dialect: str | None = None          # the shell of the text being read
         self._refused: set = set()
         self.lower: dict[str, list] = {}
         self.dirs: set = {""}
@@ -606,8 +600,7 @@ class _Walk:
         is not known; each line that does not fit is refused. `where`: the job and the step whose
         text it is, which each refusal of it names before its line. True when it names a Python
         interpreter or reaches a file that runs Python."""
-        named, outer = False, (self._at, self._at_label, self._dialect)
-        self._dialect = dialect
+        named, outer = False, (self._at, self._at_label)
         try:
             for number, line in enumerate(text.replace("\r\n", "\n").split("\n"), start=1):
                 self._at, self._at_label = f"{where}line {number}: ", label
@@ -616,7 +609,7 @@ class _Walk:
                 except _Unfit as exc:
                     self.refuse(label, f"{exc}: unresolved")
         finally:
-            self._at, self._at_label, self._dialect = outer
+            self._at, self._at_label = outer
         return named
 
     def line(self, label: str, line: str, folder: str, process: bool, dialect: str | None) -> bool:
@@ -710,6 +703,8 @@ class _Walk:
         tools = self.allow.tools if dialect in ("sh", None) else {t.lower() for t in self.allow.tools}
         if name in _INTERPRETER_WORDS or (word if dialect in ("sh", None) else word.lower()) not in tools:
             raise _Unfit(f"{word}: not a tool script_tools names")
+        if _runner_name(word) == "npm" and not (args and not args[0].built and args[0].text in _NPM_INSTALLS):
+            raise _Unfit(f"{word}: a command of npm other than an install, which may run the package's scripts")
         self.data(label, args, folder)
         return False
 
@@ -755,25 +750,24 @@ class _Walk:
 
     def globbed(self, word: str, folder: str) -> list:
         """The files of the tree a word with `*` or `?` matches, each within one name, with case
-        ignored in `cmd` and PowerShell text."""
+        ignored, as a runner whose file system ignores case matches them."""
         w = word.replace("\\", "/")
         if not ("*" in w or "?" in w) or "$" in w or re.match(r"[A-Za-z]:", w):
             return []
         path = posixpath.normpath(posixpath.join(folder, w))
-        fold = str.lower if self._dialect in ("cmd", "pwsh") else str
-        key = (path, fold)
-        if key not in self._globs:
-            self._globs[key] = self.walk(path.split("/"), fold)
-        return self._globs[key]
+        if path not in self._globs:
+            self._globs[path] = self.walk(path.lower().split("/"))
+        return self._globs[path]
 
-    def walk(self, patterns: list, fold) -> list:
+    def walk(self, patterns: list) -> list:
         """The files whose names match the patterns one by one, read folder by folder from the top, so
         only the folders the patterns reach are read."""
         places = [""]
-        for k, pattern in enumerate(fold(p) for p in patterns):
+        for k, pattern in enumerate(patterns):
             held = self.files if k == len(patterns) - 1 else self.dirs
             places = [found for place in places for child in self.children.get(place, ())
-                      if _wildcard(pattern, fold(child)) and (found := f"{place}/{child}" if place else child) in held]
+                      if _wildcard(pattern, child.lower())
+                      and (found := f"{place}/{child}" if place else child) in held]
         return places
 
     def matches(self, word: str, folder: str, extensions: tuple) -> list:
