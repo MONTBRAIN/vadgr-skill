@@ -703,7 +703,7 @@ class _Walk:
         tools = self.allow.tools if dialect in ("sh", None) else {t.lower() for t in self.allow.tools}
         if name in _INTERPRETER_WORDS or (word if dialect in ("sh", None) else word.lower()) not in tools:
             raise _Unfit(f"{word}: not a tool script_tools names")
-        if _runner_name(word) == "npm" and not (args and not args[0].built and args[0].text in _NPM_INSTALLS):
+        if _runner_name(word) == "npm" and not (args and args[0].text in _NPM_INSTALLS):
             raise _Unfit(f"{word}: a command of npm other than an install, which may run the package's scripts")
         self.data(label, args, folder)
         return False
