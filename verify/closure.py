@@ -218,8 +218,6 @@ def _word(line: str, i: int, dialect: str | None, allow: Allow) -> tuple[_Word, 
             if close < 0:
                 raise _Unfit(f"{quote}: a quote that does not close on its line")
             inner = line[i + 1:close]
-            if ("'" if quote == '"' else '"') in inner:
-                raise _Unfit("a quote inside a quote")
             j, text = 0, []
             while j < len(inner):
                 part, b, d, j = _element(inner, j, dialect, allow, True)
