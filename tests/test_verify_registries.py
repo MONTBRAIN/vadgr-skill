@@ -1,3 +1,4 @@
+import ast
 import unittest
 from pathlib import Path
 
@@ -6,13 +7,25 @@ from verify.registries import CONCLUSIONS, REVIEW_STATES, TABLE, derive
 
 SKILL = Path(__file__).resolve().parents[1]
 ITEMS, REPO, PLAN = "gates/items.py", "gates/repo.py", "gates/plan.py"
-DELIVERY, REVIEW, MODE = "gates/delivery.py", "gates/review.py", "gates/mode.py"
+DELIVERY, REVIEW, MODE = "gates/delivery.py", "gates/review.py", "verify/mode.py"
+RECORDS = "verify/records.py"
+# Where the item machine and the mode were before they moved into set one.
+WAS_ITEMS, WAS_MODE = "gates/items.py", "gates/mode.py"
 
-ITEMS_TEXT = '''"""Items."""
+RECORDS_TEXT = '''"""Records."""
 import re
 
 STATES = ("planned", "designed", "merged", "blocked")
 TRANSITIONS = {"planned": ("designed",), "designed": ("merged",)}
+
+
+def moves(state):
+    return TRANSITIONS.get(state, ())
+'''
+
+ITEMS_TEXT = '''"""Items."""
+import re
+
 REQUIRED = {("planned", "designed"): ("iteration", "pairing"), ("designed", "merged"): ("code-review",)}
 STEPS = ("analyze", "red")
 BY_ANOTHER = {"code-review"}
@@ -61,8 +74,8 @@ MODE_TEXT = '''FIVE = 5
 _UNDECIDED = ("COMMENTED", "PENDING")
 '''
 
-FIXTURES = {ITEMS: ITEMS_TEXT, REPO: REPO_TEXT, PLAN: PLAN_TEXT, DELIVERY: DELIVERY_TEXT, REVIEW: REVIEW_TEXT,
-            MODE: MODE_TEXT}
+FIXTURES = {RECORDS: RECORDS_TEXT, ITEMS: ITEMS_TEXT, REPO: REPO_TEXT, PLAN: PLAN_TEXT, DELIVERY: DELIVERY_TEXT,
+            REVIEW: REVIEW_TEXT, MODE: MODE_TEXT}
 
 
 def g(path, *rest):
@@ -80,9 +93,9 @@ class RegistryTests(unittest.TestCase):
         return derive(path, base) - derive(path, head)
 
     def test_the_table_names_each_gate_script_and_its_registries_with_their_shapes(self):
-        self.assertEqual(set(TABLE), {ITEMS, REPO, PLAN, DELIVERY, REVIEW, MODE})
-        self.assertEqual(TABLE[ITEMS], [("STATES", "value"), ("TRANSITIONS", "value"), ("REQUIRED", "value"),
-                                        ("STEPS", "value"), ("BY_ANOTHER", "value")])
+        self.assertEqual(set(TABLE), {RECORDS, ITEMS, REPO, PLAN, DELIVERY, REVIEW, MODE})
+        self.assertEqual(TABLE[RECORDS], [("STATES", "value"), ("TRANSITIONS", "value")])
+        self.assertEqual(TABLE[ITEMS], [("REQUIRED", "value"), ("STEPS", "value"), ("BY_ANOTHER", "value")])
         self.assertEqual(TABLE[REPO], [("GATES", "keys"), ("CELL_GATES", "value"), ("NONE", "value"),
                                        ("PUBLIC", "value"), ("_SUBJECT", "pattern"), ("_PRIVATE", "pattern"),
                                        ("_NO_CODE", "pattern"), ("_TESTS", "pattern")])
@@ -91,17 +104,41 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(TABLE[REVIEW], [("QUESTIONS", "value")])
         self.assertEqual(TABLE[MODE], [("FIVE", "value"), ("_UNDECIDED", "value")])
 
+    def test_every_name_of_every_row_is_bound_at_its_path(self):
+        for path, wanted in TABLE.items():
+            module = ast.parse((SKILL / path).read_text(encoding="utf-8"))
+            bound = {t.id for stmt in module.body if isinstance(stmt, (ast.Assign, ast.AnnAssign))
+                     for t in (stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]) if isinstance(t, ast.Name)}
+            for name, _ in wanted:
+                with self.subTest(path=path, name=name):
+                    self.assertIn(name, bound)
+
+    def test_derive_over_the_real_files_raises_nothing(self):
+        for path in TABLE:
+            with self.subTest(path=path):
+                self.assertTrue(derive(path, (SKILL / path).read_text(encoding="utf-8")))
+
+    def test_the_moved_identifiers_are_at_their_new_paths_and_not_at_the_old(self):
+        ids = set().union(*(derive(path, (SKILL / path).read_text(encoding="utf-8")) for path in TABLE))
+        self.assertTrue({i for i in ids if i[1] == RECORDS and i[2] == "refused-move"})
+        self.assertEqual({i[2] for i in ids if i[1] == MODE}, {"successful-a-iterations", "decides"})
+        self.assertEqual({i for i in ids if i[1] == WAS_ITEMS and i[2] == "refused-move"}, set())
+        self.assertEqual({i for i in ids if i[1] == WAS_MODE}, set())
+
     def test_the_lists_of_what_github_gives(self):
         self.assertEqual(CONCLUSIONS, ("action_required", "cancelled", "failure", "neutral", "skipped", "stale",
                                        "startup_failure", "success", "timed_out"))
         self.assertEqual(REVIEW_STATES, ("APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED", "PENDING"))
 
-    def test_items_gives_moves_refused_moves_steps_and_judges(self):
+    def test_records_give_refused_moves(self):
+        self.assertEqual(derive(RECORDS, RECORDS_TEXT), {
+            g(RECORDS, "refused-move", "planned", "merged"), g(RECORDS, "refused-move", "designed", "planned"),
+            g(RECORDS, "refused-move", "merged", "planned"), g(RECORDS, "refused-move", "merged", "designed")})
+
+    def test_items_gives_moves_steps_and_judges(self):
         self.assertEqual(derive(ITEMS, ITEMS_TEXT), {
             g(ITEMS, "move", "planned", "designed", "iteration"), g(ITEMS, "move", "planned", "designed", "pairing"),
             g(ITEMS, "move", "designed", "merged", "code-review"),
-            g(ITEMS, "refused-move", "planned", "merged"), g(ITEMS, "refused-move", "designed", "planned"),
-            g(ITEMS, "refused-move", "merged", "planned"), g(ITEMS, "refused-move", "merged", "designed"),
             g(ITEMS, "step", "analyze"), g(ITEMS, "step", "red"), g(ITEMS, "by-another", "code-review")})
 
     def test_repo_gives_gates_cells_exemptions_public_repositories_and_patterns(self):
@@ -143,9 +180,9 @@ class RegistryTests(unittest.TestCase):
     def test_a_registry_changed_with_nothing_else_changed_loses_what_the_table_says(self):
         self.assertEqual(self.lost(ITEMS, ITEMS_TEXT, ITEMS_TEXT.replace('"iteration", "pairing"', '"iteration",')),
                          {g(ITEMS, "move", "planned", "designed", "pairing")})
-        self.assertEqual(self.lost(ITEMS, ITEMS_TEXT, ITEMS_TEXT.replace('"planned": ("designed",)',
-                                                                         '"planned": ("designed", "merged")')),
-                         {g(ITEMS, "refused-move", "planned", "merged")})
+        self.assertEqual(self.lost(RECORDS, RECORDS_TEXT, RECORDS_TEXT.replace('"planned": ("designed",)',
+                                                                               '"planned": ("designed", "merged")')),
+                         {g(RECORDS, "refused-move", "planned", "merged")})
         self.assertEqual(self.lost(REPO, REPO_TEXT, REPO_TEXT.replace(
             'NONE = {', 'NONE = {("suites", "vadgr-mobile"): "none", ')),
             {g(REPO, "not-exempt", "suites", "vadgr-mobile")})
@@ -193,8 +230,8 @@ class RegistryTests(unittest.TestCase):
         self.refused(ITEMS, ITEMS_TEXT.replace('STEPS = ("analyze", "red")', 'STEPS = ("analyze", 1)'), "STEPS")
         self.refused(ITEMS, ITEMS_TEXT.replace('REQUIRED = {("planned", "designed")', 'REQUIRED = {("planned",)'),
                      "REQUIRED")
-        self.refused(ITEMS, ITEMS_TEXT.replace('TRANSITIONS = {"planned": ("designed",)',
-                                               'TRANSITIONS = {"planned": "designed"'), "TRANSITIONS")
+        self.refused(RECORDS, RECORDS_TEXT.replace('TRANSITIONS = {"planned": ("designed",)',
+                                                   'TRANSITIONS = {"planned": "designed"'), "TRANSITIONS")
         self.refused(REVIEW, REVIEW_TEXT.replace('"What looked odd?"', "3"), "QUESTIONS")
         self.refused(REPO, REPO_TEXT.replace('NONE = {("format", "vadgr-mobile")', 'NONE = {"format"'), "NONE")
 
@@ -340,6 +377,8 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(derive("gates/desk.py", "def (\nfrom x import *\n"), set())
         self.assertEqual(derive("gates/extra.py", MODE_TEXT), set())
         self.assertEqual(derive("other/gates/mode.py", MODE_TEXT), set())
+        self.assertEqual(derive(WAS_MODE, MODE_TEXT), set())
+        self.assertEqual(derive(WAS_ITEMS, RECORDS_TEXT), set())
 
     def test_registries_of_another_script_are_not_read(self):
         self.assertEqual(derive(MODE, MODE_TEXT + "QUESTIONS = frozenset()\nQUESTIONS = 1\n"),
@@ -353,7 +392,7 @@ class RegistryTests(unittest.TestCase):
         self.refused(REPO, REPO_TEXT.replace('"private-notes", re.IGNORECASE)', '"private-notes", os.IGNORECASE)'), "_PRIVATE")
 
     def test_transitions_from_a_key_that_is_no_state_is_refused(self):
-        self.refused(ITEMS, ITEMS_TEXT.replace('TRANSITIONS = {"planned"', 'TRANSITIONS = {1: ("x",), "planned"'),
+        self.refused(RECORDS, RECORDS_TEXT.replace('TRANSITIONS = {"planned"', 'TRANSITIONS = {1: ("x",), "planned"'),
                      "TRANSITIONS")
 
     def test_a_gate_and_repository_with_no_cells_and_no_exemption_is_not_exempt(self):
@@ -407,7 +446,8 @@ class RealGatesTests(unittest.TestCase):
         return {i[2] for i in self.ids[path]}
 
     def test_each_script_derives_with_no_refusal_and_gives_each_kind_of_identifier(self):
-        self.assertEqual(self.kinds(ITEMS), {"move", "refused-move", "step", "by-another"})
+        self.assertEqual(self.kinds(RECORDS), {"refused-move"})
+        self.assertEqual(self.kinds(ITEMS), {"move", "step", "by-another"})
         self.assertEqual(self.kinds(REPO), {"gate", "cell", "not-exempt", "public", "pattern"})
         self.assertEqual(self.kinds(PLAN), {"gate", "section", "pattern"})
         self.assertEqual(self.kinds(DELIVERY), {"gate", "not-green"})
@@ -415,10 +455,14 @@ class RealGatesTests(unittest.TestCase):
         self.assertEqual(self.kinds(MODE), {"successful-a-iterations", "decides"})
 
     def test_the_identifiers_match_what_each_module_holds_when_it_runs(self):
-        from gates import delivery, items, mode, plan, repo, review
+        from gates import delivery, items, plan, repo, review
+        from verify import mode, records
         self.assertEqual({i[3:] for i in self.ids[ITEMS] if i[2] == "move"},
                          {(*move, gate) for move, gates in items.REQUIRED.items() for gate in gates})
         self.assertEqual({i[3] for i in self.ids[ITEMS] if i[2] == "by-another"}, set(items.BY_ANOTHER))
+        self.assertEqual({i[3:] for i in self.ids[RECORDS]},
+                         {(a, b) for a in records.STATES for b in records.STATES if a != b and "blocked" not in (a, b)}
+                         - {(a, b) for a, to in records.TRANSITIONS.items() for b in to})
         self.assertEqual({i[3] for i in self.ids[REPO] if i[2] == "gate"}, set(repo.GATES))
         self.assertEqual({i[3:] for i in self.ids[REPO] if i[2] == "cell"},
                          {(*key, cell) for key, cells in repo.CELL_GATES.items() for cell in cells})

@@ -2,7 +2,7 @@ import unittest
 
 from tests import support  # noqa: F401  puts the skill on the path
 
-from obligations.runbook import PLATFORMS, Unreadable, parse
+from verify.parts import PLATFORMS, Unreadable, parse
 
 BOOK = """# 0.9.9 - a probe: e2e runbook
 

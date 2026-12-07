@@ -9,7 +9,7 @@ from tests.control_support import VERSION_ONE
 from tests.support import git
 from tests.test_effects_run import HOST, REPO
 from tests.test_gates_plan import TOKEN, PlanCase
-from tests.test_obligations_runbook import BOOK
+from tests.test_verify_parts import BOOK
 
 from gates import items
 from ledger import lease as L
