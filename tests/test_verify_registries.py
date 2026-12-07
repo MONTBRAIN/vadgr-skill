@@ -214,7 +214,11 @@ class RegistryTests(unittest.TestCase):
         self.assertIn(g(REPO, "pattern", "no_code", "(^|/)tests/", "ASCII|DOTALL|VERBOSE"), derive(REPO, three))
 
     def test_a_pattern_that_is_not_one_call_of_re_compile_with_a_literal_is_refused(self):
-        for value in ('re.compile(r"x", re.I)', 're.compile(r"x", re.UNICODE)', 're.compile(r"x", 2)',
+        for flag in ("re.I", "re.UNICODE"):
+            with self.subTest(flag=flag):
+                self.refused(REPO, REPO_TEXT.replace('_TESTS = re.compile(r"(^|/)tests/")', f'_TESTS = re.compile(r"x", {flag})'),
+                             "the name re")
+        for value in ('re.compile(r"x", 2)',
                       're.compile(r"x", flags=re.IGNORECASE)', 're.compile(r"x" + "y")', 're.compile(X)',
                       're.compile(r"x", re.IGNORECASE, 1)', 're.compile()', 're.compile(b"x")',
                       're.compile(r"x", re.IGNORECASE & re.MULTILINE)', 'r"x"', 'regex.compile(r"x")',
@@ -290,7 +294,7 @@ class RegistryTests(unittest.TestCase):
                       're.__setattr__("compile", print)\n', "re.compile.__code__ = None\n", "re.purge()\n",
                       "x = re.compile.__name__\n"):
             with self.subTest(extra=extra):
-                self.refused(REPO, REPO_TEXT + extra, "re.")
+                self.refused(REPO, REPO_TEXT + extra, "the name re")
         self.assertEqual(derive(REPO, REPO_TEXT + 'x = re.search("a", "b")\ny = re.escape("c")\n'),
                          derive(REPO, REPO_TEXT))
 

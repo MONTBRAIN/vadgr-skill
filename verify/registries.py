@@ -28,10 +28,11 @@ TABLE = {
 }
 
 FLAGS = frozenset({"ASCII", "DOTALL", "IGNORECASE", "MULTILINE", "VERBOSE"})
-# The methods that change a list, a set or a mapping in place.
-MUTATORS = frozenset({"append", "extend", "insert", "add", "update", "setdefault", "pop", "popitem", "remove",
-                      "discard", "clear", "sort", "reverse"})
-_CONTAINERS = (ast.Tuple, ast.List, ast.Set, ast.Dict)
+# The only attributes of a value or keys registry the script may read: methods that do not change it.
+READS = frozenset({"get", "items", "keys", "values", "count", "index"})
+# The only attributes of re a module with a pattern registry may read.
+RE_NAMES = frozenset({"compile", "escape", "findall", "finditer", "fullmatch", "match", "search", "split", "sub",
+                      "subn", "Pattern", "Match"}) | FLAGS
 
 
 def derive(path: str, text: str) -> set[tuple[str, ...]]:
@@ -40,14 +41,18 @@ def derive(path: str, text: str) -> set[tuple[str, ...]]:
     if wanted is None:
         return set()
     try:
-        module = ast.parse(text)
-    except (SyntaxError, ValueError) as e:
-        raise Unreadable(f"the script does not parse: {e}") from None
-    if any(isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names) for n in ast.walk(module)):
-        raise Unreadable("the script holds a star import, which can bind any name")
-    bound = _bindings(module)
-    values = {name: _registry(module, bound, name, shape) for name, shape in wanted}
-    return {("gate", path, *i) for i in _DERIVE[path](values)}
+        try:
+            module = ast.parse(text)
+        except (SyntaxError, ValueError) as e:
+            raise Unreadable(f"the script does not parse: {e}") from None
+        if any(isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names) for n in ast.walk(module)):
+            raise Unreadable("the script holds a star import, which can bind any name")
+        bound = _bindings(module)
+        parents = {child: node for node in ast.walk(module) for child in ast.iter_child_nodes(node)}
+        values = {name: _registry(module, bound, parents, name, shape) for name, shape in wanted}
+        return {("gate", path, *i) for i in _DERIVE[path](values)}
+    except (RecursionError, MemoryError):
+        raise Unreadable("the script is nested too deep to read") from None
 
 
 def _bindings(module: ast.Module) -> dict[str, list[ast.AST]]:
@@ -88,7 +93,7 @@ def _binding(stmt: ast.stmt, name: str) -> ast.expr | None:
     return None
 
 
-def _registry(module: ast.Module, bound: dict[str, list[ast.AST]], name: str, shape: str):
+def _registry(module: ast.Module, bound: dict[str, list[ast.AST]], parents: dict, name: str, shape: str):
     statements = [(stmt, value) for stmt in module.body if (value := _binding(stmt, name)) is not None]
     if not statements:
         raise Unreadable(f"{name} is not bound by one top level assignment")
@@ -101,9 +106,9 @@ def _registry(module: ast.Module, bound: dict[str, list[ast.AST]], name: str, sh
     for n in ast.walk(module):
         if isinstance(n, ast.Subscript) and isinstance(n.ctx, (ast.Store, ast.Del)) and _is(n.value, name):
             raise Unreadable(f"{name} is changed through a subscript")
-        if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and _is(n.func.value, name)
-                and n.func.attr in MUTATORS):
-            raise Unreadable(f"{name} is changed by {n.func.attr}()")
+        if (shape != "pattern" and isinstance(n, ast.Attribute) and _is(n.value, name)
+                and not (n.attr in READS and isinstance(n.ctx, ast.Load))):
+            raise Unreadable(f"{name}.{n.attr}: only a read of {', '.join(sorted(READS))} may use it")
     if shape == "value":
         if not _plain(node, top=True):
             raise Unreadable(f"{name} is not a plain literal")
@@ -113,7 +118,7 @@ def _registry(module: ast.Module, bound: dict[str, list[ast.AST]], name: str, sh
                                                      for k in node.keys):
             raise Unreadable(f"{name} is not a mapping display of plain strings")
         return tuple(k.value for k in node.keys)
-    return _pattern(module, bound, name, node)
+    return _pattern(module, bound, parents, name, node)
 
 
 def _is(node: ast.AST, name: str) -> bool:
@@ -135,11 +140,15 @@ def _plain(node: ast.AST, top: bool) -> bool:
     return False
 
 
-def _pattern(module: ast.Module, bound: dict[str, list[ast.AST]], name: str, node: ast.expr) -> tuple[str, str]:
+def _pattern(module: ast.Module, bound: dict[str, list[ast.AST]], parents: dict, name: str,
+             node: ast.expr) -> tuple[str, str]:
     imports = [a for stmt in module.body if isinstance(stmt, ast.Import) for a in stmt.names
                if a.name == "re" and a.asname is None]
     if len(imports) != 1 or bound.get("re") != imports:
         raise Unreadable(f"{name} needs the name re bound only by one top level import re")
+    for use in ast.walk(module):
+        if _is(use, "re") and not _reads_re(use, parents):
+            raise Unreadable(f"the name re is used other than to read one of {', '.join(sorted(RE_NAMES))}")
     if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "compile"
             and _is(node.func.value, "re") and not node.keywords and 1 <= len(node.args) <= 2
             and isinstance(node.args[0], ast.Constant) and type(node.args[0].value) is str):
@@ -148,6 +157,19 @@ def _pattern(module: ast.Module, bound: dict[str, list[ast.AST]], name: str, nod
     if flags is None:
         raise Unreadable(f"{name} has a flag outside {', '.join(sorted(FLAGS))}")
     return node.args[0].value, "|".join(sorted(flags))
+
+
+def _reads_re(use: ast.Name, parents: dict) -> bool:
+    """Whether a use of the name re reads one allowed attribute, with no attribute of that read in turn
+    and no subscript of it changed."""
+    read = parents.get(use)
+    if not (isinstance(read, ast.Attribute) and read.value is use and isinstance(read.ctx, ast.Load)
+            and read.attr in RE_NAMES):
+        return False
+    after = parents.get(read)
+    if isinstance(after, ast.Attribute) and after.value is read:
+        return False
+    return not (isinstance(after, ast.Subscript) and after.value is read and not isinstance(after.ctx, ast.Load))
 
 
 def _flags(node: ast.expr) -> set[str] | None:
@@ -222,7 +244,11 @@ def _mode(v: dict) -> set[tuple[str, ...]]:
     if type(v["FIVE"]) is not int:
         raise Unreadable("FIVE is not a whole number")
     undecided = _texts(v["_UNDECIDED"], "_UNDECIDED")
-    return {("successful-a-iterations", str(v["FIVE"]))} | {("decides", s) for s in REVIEW_STATES if s not in undecided}
+    try:
+        five = str(v["FIVE"])
+    except ValueError:
+        raise Unreadable("FIVE is too long to write as text") from None
+    return {("successful-a-iterations", five)} | {("decides", s) for s in REVIEW_STATES if s not in undecided}
 
 
 _DERIVE = {"gates/items.py": _items, "gates/repo.py": _repo, "gates/plan.py": _plan, "gates/delivery.py": _delivery,
