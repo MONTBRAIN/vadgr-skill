@@ -58,6 +58,11 @@ class ScanTests(unittest.TestCase):
         args = ("--event-file", path, "--git-range", f"{OLD}..{RUN}")
         self.assertEqual((code, self.seen), (0, [("secret_patterns", *args), ("check_no_ai_attribution", *args)]))
 
+    def test_a_pull_request_update_still_scans_from_the_base(self):
+        event = {**self.opened(), "before": "d" * 40}
+        self.run_with("pull_request", event)
+        self.assertEqual({call[-1] for call in self.seen}, {f"{OLD}..{RUN}"})
+
     def test_a_push_scans_from_its_old_tip(self):
         code, _ = self.run_with("push", self.pushed())
         self.assertEqual(self.seen[0][-1], f"{OLD}..{RUN}")
