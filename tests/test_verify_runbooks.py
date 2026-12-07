@@ -228,6 +228,16 @@ class CellTests(unittest.TestCase):
         text = "### T1: a\n\nExpected: x.\n\n### Notes\n\nmore\n"
         self.assertEqual(cells_of(text)[("T1", 1)], {"expected": "Expected: x."})
 
+    def test_a_pipe_run_that_makes_no_table_is_one_sign(self):
+        sign = "line 14: a run of lines that start with | and make no table"
+        for tail in ("\n| A3 | cut off | it stops. |\n| A4 | and more | it stops. |\n",
+                     "\n| id | Expected | WSL |\n|---|---|\n| B1 | x | pass |\n"):
+            text = ROWS + tail
+            self.assertEqual([x for x in complete(read(text), text) if "make no table" in x], [sign], tail)
+        for tail in ("\n```\n| a |\n```\n", "\n  | a |\n  |---|\n  | b |\n"):
+            text = ROWS + tail
+            self.assertEqual(complete(read(text), text), [], tail)
+
     def test_a_block_with_no_expected_paragraph_is_refused(self):
         text = "**Cell 1 - x**\n\nExpected, in order: one.\n\n## Results\n\n| a | WSL |\n|---|---|\n| b | pass |\n"
         self.assertIn("cell 1 (1) has no expected text", complete(read(text), text))
