@@ -138,7 +138,7 @@ def compare(repo: str, base: dict, head: dict, facts, branch: str, head_sha: str
     required = facts.required(repo, branch)
     lost |= enforced(old, required, None) - enforced(new, required, facts.ran(repo, head_sha))
 
-    # The policy documents and the decision register, by lines.
+    # The policy documents and the part of a document under a heading, by lines.
     documents = [(p, None) for p in constants["policy_documents"].get(repo, [])]
     register = constants["decision_register"]
     if repo == register["repo"]:
