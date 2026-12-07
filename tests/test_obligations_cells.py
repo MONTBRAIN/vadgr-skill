@@ -14,7 +14,7 @@ from tests.test_verify_parts import BOOK
 
 from gates.items import REQUIRED
 from obligations import cells, heads, owed
-from obligations.runbook import PLATFORMS, parse
+from verify.parts import PLATFORMS, parse
 
 DEFS = {c.id: c.definition for c in parse(BOOK).cells}
 

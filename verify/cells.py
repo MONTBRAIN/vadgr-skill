@@ -1,16 +1,23 @@
-"""What the records of the cells say is proved."""
+"""What the records of the cells say is proved, and the rules of the gates that read them: every
+platform's cells, the closing passes and the evidence. Each rule reads records and what its caller
+gathered, and gives "" for a pass or the reason it refuses."""
 
 from __future__ import annotations
 
+import hashlib
 import re
 
-from ledger.records import Record
-from obligations.runbook import Runbook
+from verify.parts import PLATFORMS, Runbook
+from verify.records import Record
 
 SHA = re.compile(r"\A[0-9a-f]{64}\Z")
 _FILE = re.compile(r"\A[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
 
 _FIELDS = {"platform": str, "head": str, "qualified": str, "part": str, "result": str, "cells": dict, "definitions": dict}
+
+CLOSINGS = 3
+# The evidence and the runbooks, which a qualified head leaves out.
+OUTSIDE = ("E2E/", "e2e_evidence/")
 
 
 def _rows(records: list[Record], item: str, platform: str) -> list[dict]:
@@ -62,7 +69,7 @@ def archive(records: list[Record], item: str, qualified: str) -> Record | None:
     return found[-1][2] if found else None
 
 
-def newest(records: list[Record], item: str, platform: str, qualified: str) -> dict[str, dict]:
+def newest_results(records: list[Record], item: str, platform: str, qualified: str) -> dict[str, dict]:
     """The newest result of each part on that head. One of WSL is of the newest archive."""
     built = archive(records, item, qualified) if platform == "wsl" else None
     return {body["part"]: body for body in _rows(records, item, platform) if body["qualified"] == qualified
@@ -70,7 +77,7 @@ def newest(records: list[Record], item: str, platform: str, qualified: str) -> d
 
 
 def unproved(book: Runbook, records: list[Record], item: str, platform: str, qualified: str, parts: list[str]) -> list[str]:
-    now = newest(records, item, platform, qualified)
+    now = newest_results(records, item, platform, qualified)
     return [part for part in parts if part not in now or now[part]["result"] != "pass"
             or any(now[part]["definitions"].get(c.id) != c.definition for c in book.cells if c.part == part)]
 
@@ -88,3 +95,69 @@ def last_proved(records: list[Record], item: str, platform: str) -> tuple[str, d
         elif body["qualified"] == at:
             proved = {name: d for name, d in proved.items() if name not in body["definitions"]}
     return None if at is None else (head, proved)
+
+
+# -- the rules of the gates ---------------------------------------------------------------
+
+def every(book: Runbook, records: list[Record], item: str, qualified: str) -> str:
+    """Every platform passed every part its matrix owes on that head, every cell ran somewhere, and
+    the conductor approved each exclusion for its reason."""
+    left, ran = [], set()
+    for platform in PLATFORMS:
+        parts = book.owed(platform)
+        left += [f"{platform} {part}" for part in unproved(book, records, item, platform, qualified, parts)]
+        for body in newest_results(records, item, platform, qualified).values():
+            ran |= {name for name, row in body["cells"].items() if row.get("result") == "pass"}
+    if left:
+        return "not passed on this head: " + ", ".join(left)
+    parts = {part for platform in PLATFORMS for part in book.owed(platform)}
+    nobody = [cell.id for cell in book.cells if cell.part in parts and cell.id not in ran]
+    if nobody:
+        return "run by nobody: " + ", ".join(nobody)
+    approved = {(b.get("part"), b.get("platform"), b.get("why")) for b in (r.body for r in records if r.kind == "judgement" and not r.opaque)
+                if b.get("what") == "not-needed" and b.get("item") == item}
+    alone = [f"{platform} {part}" for (part, platform), why in book.excluded.items() if (part, platform, why) not in approved]
+    if alone:
+        return "excluded and not approved: " + ", ".join(alone)
+    return ""
+
+
+def closing(book: Runbook, records: list[Record], item: str, qualified: str, hosts: dict) -> str:
+    """Three closing passes on that head, none failed, over as many machines of the host map as can
+    run a part, up to three."""
+    machines = {h["host_id"]: h["machine_id"] for h in hosts["hosts"]}
+    able = {h["machine_id"] for h in hosts["hosts"] if book.owed(h["platform"])}
+    rows = [r for r in records if r.kind == "closing" and not r.opaque and r.body.get("item") == item
+            and r.body.get("qualified") == qualified]
+    failed = [r.host for r in rows if r.body.get("result") != "pass"]
+    if failed:
+        return f"a closing pass failed on this head: {', '.join(failed)}"
+    runs = {(r.host, r.body.get("run")) for r in rows}
+    if len(runs) < CLOSINGS:
+        return f"{len(runs)} of {CLOSINGS} closing passes"
+    over = {machines.get(r.host) for r in rows} - {None}
+    if len(over) < min(CLOSINGS, len(able)):
+        return f"the passes are of {len(over)} machines, and {len(able)} can run it"
+    return ""
+
+
+def evidence(records: list[Record], item: str, qualified: str, committed: set[str]) -> str:
+    """Every file that a result of that head names is committed, by the sha256 of its bytes."""
+    named = [(platform, name, one["sha256"]) for platform in PLATFORMS
+             for body in newest_results(records, item, platform, qualified).values()
+             for name, row in body["cells"].items() for one in row["evidence"]]
+    if not named:
+        return "no result of this head names any evidence"
+    left = sorted({f"{platform} {name}" for platform, name, sha in named if sha not in committed})
+    if left:
+        return "not committed: " + ", ".join(left)
+    return ""
+
+
+# -- the qualified head -------------------------------------------------------------------
+
+def qualified(rows: list[str]) -> str:
+    """The hash of the product tree without its evidence and its runbooks, from its rows as
+    `git ls-tree -r -z` prints them."""
+    kept = [row for row in rows if not row.partition("\t")[2].startswith(OUTSIDE)]
+    return hashlib.sha256("\0".join(kept).encode("utf-8", "surrogateescape")).hexdigest()

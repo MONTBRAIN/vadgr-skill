@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.support import full_constants
+from tests.support import SKILL_ROOT, full_constants
 from tests.test_verify_control import host_map
 
 from ledger.control import ControlCopy, write_durably

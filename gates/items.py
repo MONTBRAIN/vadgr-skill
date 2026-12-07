@@ -13,7 +13,7 @@ import argparse
 import json
 import re
 import sys
-from dataclasses import asdict, dataclass, replace
+from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -25,17 +25,12 @@ from gates.findings import still_open  # noqa: E402
 from gates.mode import digest  # noqa: E402
 from ledger.control import MODE  # noqa: E402
 from ledger import gitcmd  # noqa: E402
-from ledger.records import Record  # noqa: E402
 from ledger.store import PushOutcome  # noqa: E402
 from supervisor.config import Config, read_config  # noqa: E402
 from supervisor.tokens import main_problem  # noqa: E402
 from supervisor.worktrees import holds, refreshed  # noqa: E402
+from verify.records import STATES, TRANSITIONS, Item, current  # noqa: E402
 
-STATES = ("planned", "designed", "implementing", "gated", "proving", "ready", "merged", "released", "closed", "blocked")
-TRANSITIONS = {
-    "planned": ("designed",), "designed": ("implementing",), "implementing": ("gated",),
-    "gated": ("proving", "implementing"), "proving": ("ready", "implementing"), "ready": ("merged", "implementing"),
-    "merged": ("released",), "released": ("closed",)}
 # What the script wants to see recorded, for the item, the epoch and the head.
 REQUIRED = {
     ("planned", "designed"): ("iteration", "pairing", "design-documents", "research-date"),
@@ -63,43 +58,6 @@ class Refused(Exception):
     def __init__(self, why: str, missing: list[str] | None = None):
         super().__init__(why)
         self.missing = missing or []
-
-
-@dataclass(frozen=True)
-class Item:
-    item: str
-    epoch: int
-    state: str
-    head: str
-    from_: str
-    why: str
-    phase: int
-    iteration: int
-    repo: str
-    minor: str
-
-    def body(self) -> dict:
-        return {("from" if k == "from_" else k): v for k, v in asdict(self).items()}
-
-    @classmethod
-    def of(cls, body: dict) -> "Item":
-        texts = all(isinstance(body.get(k), str) for k in ("item", "state", "head", "from", "why", "repo", "minor"))
-        numbers = all(type(body.get(k)) is int for k in ("epoch", "phase", "iteration"))
-        if not texts or not numbers or body["state"] not in STATES:
-            raise ValueError(f"a record of {body.get('item')} cannot be read")
-        return cls(body["item"], body["epoch"], body["state"], body["head"], body["from"], body["why"], body["phase"],
-                   body["iteration"], body["repo"], body["minor"])
-
-
-def current(records: list[Record], item: str) -> Item | None:
-    newest: Item | None = None
-    for r in records:
-        if r.kind != "item" or r.opaque or r.body.get("item") != item:
-            continue
-        one = Item.of(r.body)
-        if newest is None or one.epoch >= newest.epoch:
-            newest = one
-    return newest
 
 
 class Items:

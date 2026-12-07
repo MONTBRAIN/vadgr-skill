@@ -9,9 +9,10 @@ from commands.view import LedgerView
 from effects.authority import Authority, request_claim
 from gates import review
 from gates.items import REQUIRED
-from obligations import cells, heads, runbook
+from obligations import cells, heads
 from supervisor import children, tick
 from supervisor.state import State
+from verify.parts import parse
 
 CHILD = "c" * 32
 
@@ -61,7 +62,7 @@ class PassTests(ClosingCase):
             got = self.ask()[1]
         theirs = State(self.home).read(f"reviews/{got['review']}")["cells"]
         self.assertEqual(theirs, State(self.home).read(f"reviews/{self.ask(slot='2')[1]['review']}")["cells"])
-        book = runbook.parse((self.path / f"E2E/{self.minor}/e2e.md").read_text(encoding="utf-8"))
+        book = parse((self.path / f"E2E/{self.minor}/e2e.md").read_text(encoding="utf-8"))
         self.assertEqual(theirs, [c.id for c in book.cells if c.part in book.owed("windows")])
         self.assertNotEqual(theirs, [c.id for c in book.cells if c.part in book.owed("macos")])
 

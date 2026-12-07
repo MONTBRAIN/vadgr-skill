@@ -8,8 +8,8 @@ from fleet.watch import Seen
 from gates.findings import still_open
 from gates.items import current
 from ledger.records import Record
-from obligations import state
 from obligations.named import named
+from verify import cells
 
 # A record of one of these moved work. A heartbeat, a spend or an escalation did not.
 ARTIFACTS = frozenset({"item", "step", "gate", "cell", "obligation", "request", "finding", "closure", "archive", "closing", "completion",
@@ -69,7 +69,7 @@ def _left(records: list[Record], host: str) -> list[dict]:
     """What that host was asked for and can do now."""
     found = [a.body for a in named(records, host) if a.left]
     return [b for b in found if not (b["what"] == "cells" and b["platform"] == "wsl"
-                                     and state.archive(records, b["item"], b["qualified"]) is None)]
+                                     and cells.archive(records, b["item"], b["qualified"]) is None)]
 
 
 def owes(records: list[Record], host: str) -> bool:

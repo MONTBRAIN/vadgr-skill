@@ -378,7 +378,6 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(derive("gates/extra.py", MODE_TEXT), set())
         self.assertEqual(derive("other/gates/mode.py", MODE_TEXT), set())
         self.assertEqual(derive(WAS_MODE, MODE_TEXT), set())
-        self.assertEqual(derive(WAS_ITEMS, RECORDS_TEXT), set())
 
     def test_registries_of_another_script_are_not_read(self):
         self.assertEqual(derive(MODE, MODE_TEXT + "QUESTIONS = frozenset()\nQUESTIONS = 1\n"),

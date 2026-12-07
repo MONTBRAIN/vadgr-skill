@@ -31,9 +31,10 @@ from commands.procs import Tree  # noqa: E402
 from gates.desk import Desk, Unjudged  # noqa: E402
 from gates.items import current  # noqa: E402
 from ledger import gitcmd  # noqa: E402
-from obligations import heads, state  # noqa: E402
+from obligations import heads  # noqa: E402
 from obligations.handoff import context, find  # noqa: E402
 from obligations.named import Asked  # noqa: E402
+from verify import cells  # noqa: E402
 
 NONE = "no producer for the WSL archive"
 _ACCOUNT, _COPY_S, _BUILD_S = "vadgr-artifacts", 1800, 14400
@@ -128,7 +129,7 @@ def present(peer: str, place: str) -> bool | None:
 
 
 def fetch(desk: Desk, one: Asked) -> dict:
-    found = state.archive(desk.view.all_records(), one.body["item"], one.body["qualified"])
+    found = cells.archive(desk.view.all_records(), one.body["item"], one.body["qualified"])
     if found is None:
         raise Unjudged(NONE)
     body, builder = found.body, found.host

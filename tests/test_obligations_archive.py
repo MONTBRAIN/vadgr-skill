@@ -10,7 +10,8 @@ from tests.support import git
 from tests.test_effects_run import HOST
 from tests.test_obligations_handoff import WSL, HandoffCase, Other
 
-from obligations import archive, cells, heads, state
+from obligations import archive, cells, heads
+from verify import cells as rules
 
 LINUX = "vadgr-linux-01"
 BUILD = ("import os, sys\n"
@@ -226,10 +227,10 @@ class BindTests(ArchiveCase):
         return self.wsl.call(cells, "record", "--id", row["id"], "--part", "A", "--results", str(results), *more)[1]
 
     def unproved(self):
-        from obligations.runbook import parse
+        from verify.parts import parse
         book = parse((self.path / f"E2E/{self.minor}/e2e.md").read_text(encoding="utf-8"))
         records = self.mine.records(HOST) + self.linux.ledger.records(LINUX) + self.wsl.ledger.records(WSL)
-        return state.unproved(book, records, "item-1", "wsl", heads.qualified(self.path, self.head), ["A"])
+        return rules.unproved(book, records, "item-1", "wsl", heads.qualified(self.path, self.head), ["A"])
 
     def test_a_wsl_result_names_the_archive_that_it_tested(self):
         self.build()
@@ -266,7 +267,7 @@ class BindTests(ArchiveCase):
         for stranger in (self.wsl.ledger, self.mac.ledger):
             stranger.append("archive", {**good, "sha256": "a" * 64})
             stranger.push()
-        self.assertEqual(state.archive(self.mine.records(HOST) + self.linux.ledger.records(LINUX) + self.wsl.ledger.records(WSL)
+        self.assertEqual(rules.archive(self.mine.records(HOST) + self.linux.ledger.records(LINUX) + self.wsl.ledger.records(WSL)
                                        + self.mac.ledger.records("vadgr-macos-01"), "item-1", good["qualified"]).body["sha256"], good["sha256"])
         self.assertEqual(self.run_wsl("a" * 64)["result"], "error")
 
@@ -275,7 +276,7 @@ class BindTests(ArchiveCase):
         body = {"item": "item-1", "epoch": 4, "head": "h", "qualified": "q", "part": "A", "result": "pass", "cells": {}, "definitions": {}}
         for platform, want in (("linux", ["A"]), ("wsl", [])):
             records = [Record(id="1", host=LINUX, kind="cell", at="2026-12-04T00:00:00Z", body={**body, "platform": platform})]
-            self.assertEqual(list(state.newest(records, "item-1", platform, "q")), want, platform)
+            self.assertEqual(list(rules.newest_results(records, "item-1", platform, "q")), want, platform)
 
 
 if __name__ == "__main__":
