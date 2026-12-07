@@ -1633,6 +1633,37 @@ class PieceTests(Text):
         self.unfit("tool +et/x.sh", more=self.MORE)
         self.assertNotEqual(self.read("tool +ebash", more=self.MORE)[1], {})
 
+    def test_trailing_dots_after_an_option_form(self):
+        more = {"x.sh": "echo ok\n"}
+        for text in ("tool -ex.sh" + "." * 40, "tool +ex.sh" + "." * 40, "tool --o=-ex.sh" + ". " * 2 + "x"):
+            with self.subTest(text=text[:16]):
+                self.assertNotEqual(self.read(text, more=more)[1], {}, text)
+        refused = flow(step("tool -edeploy.sh" + "." * 40, working_directory="scripts"),
+                       {"scripts/deploy.sh": "echo ok\n"}, allow=TOOLS)[1]
+        self.assertIn("line 1:", refused.get(WF, ""))
+
+    def test_a_trailing_slash_on_a_value_from_the_working_folder(self):
+        for text in ("tool deploy.sh/", "tool --exec=deploy.sh/", "tool --exec=deploy.sh/,x"):
+            with self.subTest(text=text):
+                refused = flow(step(text, working_directory="scripts"), {"scripts/deploy.sh": "echo ok\n"},
+                               allow=TOOLS)[1]
+                self.assertIn("line 1:", refused.get(WF, ""))
+
+    def test_a_tree_name_with_a_backslash_is_refused(self):
+        refused = flow(step("tool ok"), {"t\\x.sh": "x", "t/y.sh": "x"}, allow=TOOLS)[1]
+        self.assertIn("\\", refused.get("t\\x.sh", ""))
+        self.assertNotIn("t/y.sh", refused)
+
+    def test_a_tree_at_the_limits_is_read_in_a_moment(self):
+        import time
+        files = {"+".join(["a"] * 32): "x", "/".join(["a"] * 32): "x", "=".join(["a"] * 32): "x"}
+        for word in ("+".join(["a"] * 20000) + "+zz", "/".join(["a"] * 20000) + "/zz", "=".join(["a"] * 20000) + "=zz"):
+            for keys in ({}, {"working_directory": "w"}):
+                with self.subTest(word=word[:4], keys=keys):
+                    began = time.monotonic()
+                    flow(step(f"tool {word}", **keys), files, allow=TOOLS)
+                    self.assertLess(time.monotonic() - began, 3.0)
+
     def test_many_pieces_are_read_in_a_moment(self):
         import time
         # Sizes where a reading quadratic in the word would take minutes.
