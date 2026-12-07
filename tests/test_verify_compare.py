@@ -477,8 +477,9 @@ class CliTests(unittest.TestCase):
         code, printed = self.invoke({CI: CI_TEXT.replace("permissions:\n  contents: read\n", "")})
         self.assertEqual(code, 1)
         self.assertTrue(printed and all(line.startswith("refused ") for line in printed))
-        self.assertEqual(self.invoke(errors={"errors": ["one"]}), self.invoke(errors=["one"]))
-        self.assertEqual(self.invoke(errors={"errors": ["one"]})[0], 1)
+        entry = [{"line": 3, "kind": "Unknown owner"}]
+        self.assertEqual(self.invoke(errors={"errors": entry}), self.invoke(errors=entry))
+        self.assertEqual(self.invoke(errors={"errors": entry})[0], 1)
 
     def test_a_value_with_a_backslash_escape_forges_no_line(self):
         code, printed = self.invoke({"AGENTS.md": AGENTS.replace("two", "two\\nlost [\"x\"]")})
