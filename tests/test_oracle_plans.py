@@ -70,6 +70,11 @@ class PlansTests(unittest.TestCase):
         self.assertNotIn("second", [r.cells[1] for r in got])
         self.assertNotIn("third", [r.cells[1] for r in got])
 
+    def test_lines_are_split_at_line_feeds_only(self):
+        plan = PLANS.replace("Not the table\n", "Not the table \x0c```\n")
+        self.assertEqual(P.rows(plan), P.rows(PLANS))
+        self.assertEqual(P.rows(PLANS.replace("\n", "\r\n")), P.rows(PLANS))
+
     def test_the_gates_read_the_plan_with_the_same_objects(self):
         self.assertIs(M.iterations, P.iterations)
         self.assertIs(M.Iteration, P.Iteration)

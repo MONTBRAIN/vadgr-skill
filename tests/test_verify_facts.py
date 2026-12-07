@@ -121,6 +121,7 @@ class MergedTests(unittest.TestCase):
         self.assertFalse(got.merged("o/vadgr", 7))
         self.assertFalse(got.merged("o/vadgr", 8))
         self.assertFalse(got.merged("o/vadgr", 3))
+        self.assertFalse(facts(one_page(PULLS, [])).merged("o/vadgr", 1))
 
     def test_a_history_of_25_pages_stops_after_page_20(self):
         top = PAGES * PAGE + 1000
@@ -183,6 +184,7 @@ class ShapeTests(unittest.TestCase):
             ({**one_page(RELEASES, [{"tag_name": "v1.0.0", "prerelease": False}]), **one_page(TAGS, [])}, "newest"),
             ({**one_page(RELEASES, [{"tag_name": 1, "draft": False, "prerelease": False}]), **one_page(TAGS, [])}, "newest"),
             ({**one_page(RELEASES, [release("1.0.0", draft="no")]), **one_page(TAGS, [])}, "newest"),
+            ({**one_page(RELEASES, [release("1.0.0", prerelease=0)]), **one_page(TAGS, [])}, "newest"),
             ({**one_page(RELEASES, [release("1.0.0")]), **one_page(TAGS, [{"name": ["v1.0.0"]}])}, "newest"),
             (one_page(PULLS, [{"number": "123", "merged_at": None}]), "merged"),
             (one_page(PULLS, [{"number": True, "merged_at": None}]), "merged"),
@@ -193,6 +195,9 @@ class ShapeTests(unittest.TestCase):
                 {"context": "a", "integration_id": "x"}]}}])}, "required"),
             ({at(ChecksTests.RUNS, 1): ok({"check_runs": [{"name": "a", "app": "x"}]})}, "ran"),
             ({at(ChecksTests.RUNS, 1): ok({"check_runs": [{"name": "a", "app": {"id": [1]}}]})}, "ran"),
+            ({at(ChecksTests.RUNS, 1): ok({"check_runs": [{"name": "a", "app": {"id": True}}]})}, "ran"),
+            ({ChecksTests.RULES: ok([{"type": "required_status_checks", "parameters": {"required_status_checks": [
+                {"context": "a", "integration_id": False}]}}])}, "required"),
         ]
         calls = {"newest": lambda f: f.newest("vadgr"), "merged": lambda f: f.merged("o/vadgr", 5),
                  "required": lambda f: f.required("vadgr", "master"), "ran": lambda f: f.ran("vadgr", "abc")}

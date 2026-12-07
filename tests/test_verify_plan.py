@@ -240,6 +240,9 @@ class RegisterReadingTests(unittest.TestCase):
         head = changed("| Released | `0.4.9` | - | n/a |", "| Released | `0.4.10` | - | n/a |")
         self.assertEqual(compare_plan("PLANS.md", base, head, facts(), REPOS), ([["register", "Released"]], []))
 
+    def test_an_empty_row_added_to_the_register_is_lost(self):
+        self.assertEqual(plan(changed("| Phase | 1 | 1 | - |", "| Phase | 1 | 1 | - |\n|")), ([["register", ""]], []))
+
     def test_two_released_rows_in_the_head_are_compared_as_rows(self):
         head = changed("| Released | `0.4.9` | - | n/a |", "| Released | `0.4.9` | - | n/a |\n| Released | `0.4.10` | - | n/a |")
         self.assertEqual(plan(head), ([["register", "Released"]], []))
@@ -366,6 +369,42 @@ class ProgressTests(unittest.TestCase):
         head = PROGRESS + "\n| # | iteration | `vadgr` | `vadgr-mobile` | state |\n|---|---|---|---|---|\n| 2 | b | `0.5.0` | `0.1.0` | done |\n"
         self.assertEqual(progress(head), [("PROGRESS.md", "line 16: vadgr 0.5.0 is not released"),
                                           ("PROGRESS.md", "line 16: vadgr-mobile 0.1.0 is not released")])
+
+    def test_an_old_row_below_another_header_is_new(self):
+        f = facts(pulls={"vadgr": PULLED})
+        shipped = "| repo | released | what |\n|---|---|---|\n| vadgr | `0.4.9` | x |\n"
+        planned = "| repo | planned | what |\n|---|---|---|\n| vadgr | `0.5.0` | y |\n"
+        refusal = "vadgr 0.5.0 is not released"
+        cases = {
+            "a header copied from another table": (
+                PROGRESS + "\n| repo | planned | what it made true |\n|---|---|---|\n| vadgr | `0.5.0` | y |\n",
+                PROGRESS + "\n| repo | released | what it made true |\n|---|---|---|\n| vadgr | `0.5.0` | y |\n"),
+            "two headers swapped": ("# T\n\n" + shipped + "\n" + planned,
+                                    "# T\n\n" + shipped.replace("released", "planned") + "\n" + planned.replace("planned", "released")),
+            "two tables joined": ("# T\n\n" + shipped + "\n" + planned,
+                                  "# T\n\n" + shipped + "| vadgr | `0.5.0` | y |\n"),
+            "a delimiter row added": ("# T\n\n| repo | released | what |\n| vadgr | `0.5.0` | y |\n",
+                                      "# T\n\n| repo | released | what |\n|---|---|---|\n| vadgr | `0.5.0` | y |\n"),
+            "a done row joined": ("# T\n\n| # | iteration | `vadgr` | state |\n|---|---|---|---|\n| 1 | a | `0.4.9` | done |\n\n"
+                                  "| # | iteration | `vadgr` | plan |\n|---|---|---|---|\n| 2 | b | `0.5.0` | done |\n",
+                                  "# T\n\n| # | iteration | `vadgr` | state |\n|---|---|---|---|\n| 1 | a | `0.4.9` | done |\n"
+                                  "| 2 | b | `0.5.0` | done |\n"),
+        }
+        for name, (base, head) in cases.items():
+            got = compare_progress("PROGRESS.md", base, head, f, REPOS)
+            self.assertEqual([why.split(": ", 1)[1] for _, why in got], [refusal], name)
+
+    def test_an_unchanged_failing_row_below_its_unchanged_header_is_not_read(self):
+        base = PROGRESS + "\n| repo | released | what |\n|---|---|---|\n| vadgr | `0.5.0` | y |\n"
+        self.assertEqual(compare_progress("PROGRESS.md", base, base + "\nMore prose.\n", facts(pulls={"vadgr": PULLED}), REPOS), [])
+
+    def test_rows_below_a_header_that_is_no_longer_read_are_not_read(self):
+        head = PROGRESS.replace("| repo | released | what it made true |", "| repo | released version | what it made true |")
+        self.assertEqual(progress(head.replace("| vadgr | `0.4.9` | x |", "| vadgr | `0.5.0` | x |")), [])
+
+    def test_a_base_tracker_that_cannot_be_read_raises(self):
+        with self.assertRaises(Unreadable):
+            compare_progress("PROGRESS.md", PROGRESS + "```\n", PROGRESS, facts(), REPOS)
 
     def test_a_cut_release_list_refuses_what_it_cannot_decide(self):
         full = {at("repos/o/vadgr/releases?", p): ok([release(f"0.{p}.{k}") for k in range(PAGE)]) for p in range(1, PAGES + 1)}
