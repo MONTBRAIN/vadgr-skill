@@ -213,6 +213,27 @@ class SetOneTests(unittest.TestCase, Refusals):
         self.has(job([f"- uses: actions/cache@{CHECKOUT}"]), "jobs.j.steps[0].uses", "a cache is not allowed")
         self.has(job([f"- uses: actions/cache/restore@{CHECKOUT}"]), "jobs.j.steps[0].uses", "a cache is not allowed")
 
+    def test_a_jdk_file(self):
+        for given, key in (("jdkFile: jdk.tar.gz", "jdkFile"), ("jdk-file: jdk.tar.gz", "jdk-file"),
+                           ("distribution: jdkfile", "distribution"),
+                           ("JDKFILE: jdk.tar.gz", "JDKFILE"), ("distribution: JdkFile", "distribution"),
+                           ("Distribution: jdkfile", "Distribution")):
+            with self.subTest(given=given):
+                self.has(job([f"- uses: actions/checkout@{CHECKOUT}", "  with:", f"    {given}"]),
+                         f"jobs.j.steps[0].with.{key}", "installs a file of the workspace as the JDK")
+
+    def test_a_named_distribution_passes(self):
+        self.clean(job([f"- uses: actions/checkout@{CHECKOUT}", "  with:", "    distribution: temurin", "    java-version: 17.0.20+8"]))
+
+    def test_a_with_key_in_another_case(self):
+        # GitHub hands an action its inputs with case ignored: Cache and Script are cache and script.
+        self.has(job([f"- uses: actions/setup-python@{PYTHON}", "  with:", "    Cache: pip"]), "jobs.j.steps[0].with.Cache", "a cache is not allowed")
+        self.has(job(["- uses: ./act", "  with:", "    Script: ${{ github.head_ref }}"]), "jobs.j.steps[0].with.Script", "github.head_ref")
+
+    def test_a_with_key_outside_ascii(self):
+        # Python's case functions and the runner's differ outside ASCII: the long s upper-cases to S.
+        self.has(job(["- uses: ./act", "  with:", "    ſcript: x"]), "jobs.j.steps[0].with.ſcript", "outside ASCII")
+
     def test_a_default_shell_with_an_event_expression(self):
         top = "on: push\npermissions: {}\ndefaults:\n  run:\n    shell: bash -c \"${{ github.event.pull_request.title }}\" {0}\njobs:\n  j:\n    runs-on: x\n    steps:\n      - run: x\n"
         self.has(wf(top, ONE), "defaults.run.shell", "github.event.pull_request.title")
@@ -286,9 +307,18 @@ class ShapeTests(unittest.TestCase, Refusals):
             with self.subTest(key=key):
                 self.has(wf(CLEAN.replace("    runs-on", extra + "    runs-on")), key, "must be")
         for extra, key in {"        name: [a]\n": "jobs.b.steps[0].name", "        with: a\n": "jobs.b.steps[0].with",
-                           "        with:\n          script: [a]\n": "jobs.b.steps[0].with.script"}.items():
+                           "        with:\n          script: [a]\n": "jobs.b.steps[0].with.script",
+                           "        with:\n          Script: [a]\n": "jobs.b.steps[0].with.Script"}.items():
             with self.subTest(key=key):
                 self.has(wf(CLEAN.replace("      - run: make\n", "      - run: make\n" + extra)), key, "must be")
+
+    def test_two_with_keys_that_differ_only_in_case(self):
+        # Both reach the action as one input, so which value it reads is not the file's to say.
+        for path in (CI, ONE):
+            with self.subTest(path=path):
+                w = wf(CLEAN.replace("      - run: make\n", "      - uses: ./act\n        with:\n          cache: a\n          Cache: b\n"), path)
+                self.has(w, "jobs.b.steps[0].with", "differ only in case")
+                self.assertEqual(w.checks, frozenset())
 
     def test_a_subset_refusal_keeps_its_line_and_no_checks(self):
         w = wf("on: push\na: &x y\n")
