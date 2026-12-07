@@ -661,8 +661,13 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
         recent = {e["number"] for e in histories[DOCS]["results"]}
         spent_from = calls["api"]
 
-        def plan_at(sha: str) -> str:
-            body = gh(f"repos/{full}/contents/{plans_path}?ref={sha}")
+        def plan_at(sha: str) -> str | None:
+            """The plan's text at a commit, or None before the plan existed."""
+            status, body = api(f"repos/{full}/contents/{plans_path}?ref={sha}")
+            if status == 404:
+                return None
+            if status != 200:
+                raise RuntimeError(f"the plan at {sha}: {status}")
             cached = blobs / body["sha"]
             if not cached.exists() and body.get("encoding") == "base64" and body.get("content"):
                 cached.write_bytes(base64.b64decode(body["content"]))
@@ -688,6 +693,8 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
                 deeper["examined"] += 1
                 parent = c["parents"][0]["sha"]
                 was, now = plan_at(parent), plan_at(c["sha"])
+                if was is None or now is None:
+                    continue
                 rows_changed = iteration_lines(was) != iteration_lines(now)
                 released_changed = released_lines(was) != released_lines(now)
                 if not ((rows_changed and len(deeper["rows"]) < 3) or (released_changed and len(deeper["released"]) < 3)):
