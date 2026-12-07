@@ -1738,6 +1738,40 @@ class PieceTests(Text):
                 self.read(text, shell=shell, more=more)
                 self.assertLess(time.monotonic() - began, 2.0)
 
+    def test_a_word_that_needs_two_readings_at_once(self):
+        run = File("100755", b"#!/bin/sh\n")
+        src = {"src/c++/main.cc": "x", "src/run.sh": run}
+        for text, more, shell, folder in (
+                ("tool src/c++/../run.sh,v/..", src, "bash", None),
+                ("tool --files=src/c++/../run.sh,v/..", src, "bash", None),
+                ("tool src/c++/../run.sh:v/..", src, "bash", None),
+                ("tool --x=../src/c++/../run.sh", {"t/src/run.sh": run, "t/src/c++/m": "x"}, "bash", "t/u"),
+                ("tool -e../src/c++/../run.sh", {"t/src/run.sh": run, "t/src/c++/m": "x"}, "bash", "t/u"),
+                ("tool t/g++..,x", {"t/g++": run}, "pwsh", None),
+                ("tool t/g++..:12", {"t/g++": run}, "pwsh", None),
+                ("tool 'c++ /build.sh ,x'", {"c++/build.sh": run}, "pwsh", None),
+                ("tool c++./build.sh.,x", {"c++/build.sh": run}, "pwsh", None),
+                ("tool x=../c++./build.sh", {"t/c++/build.sh": run}, "pwsh", "t/u")):
+            with self.subTest(text=text):
+                keys = {"working_directory": folder} if folder else {}
+                refused = flow(step(text, shell=shell, **keys), more, allow=TOOLS)[1]
+                self.assertIn("line 1:", refused.get(WF, ""), text)
+
+    def test_a_piece_of_dots_only_does_not_fit(self):
+        for text in ("tool ../x", "tool a,..", "tool x/...", "echo x > ../out", "tool . --x=.."):
+            with self.subTest(text=text):
+                self.unfit(text, more=self.MORE, why="dots")
+
+    def test_dots_inside_a_piece_still_fit(self):
+        for text in ("tool v1..v2", "tool main...HEAD", 'echo "Wait..."', "tool ./out.txt", "tool --x=./y"):
+            with self.subTest(text=text):
+                self.fits(text, more=self.MORE)
+
+    def test_an_empty_or_dot_segment_names_nothing(self):
+        for text in ("tool t//x.sh", "tool t/./x.sh", "tool --x=t/./x.sh", "tool ./t/x.sh"):
+            with self.subTest(text=text):
+                self.unfit(text, more=self.MORE)
+
     def test_many_pieces_are_read_in_a_moment(self):
         import time
         # Sizes where a reading quadratic in the word would take minutes.
