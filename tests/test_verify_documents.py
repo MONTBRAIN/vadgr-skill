@@ -58,6 +58,7 @@ class TableTests(unittest.TestCase):
         self.assertEqual(self.read("| a |", "||", "| x |"), [])
         self.assertEqual(self.read("| a | b |", "| : | -: |", "| x | y |"), [])
         self.assertEqual(self.read("|", "|---|", "| a |"), [])
+        self.assertEqual(self.read("|", "|", "| a |"), [])
         self.assertEqual(self.read("| a |"), [])
         self.assertEqual(len(self.read("| a | b |", "|:-| --- |", "| x | y |")), 1)
 
