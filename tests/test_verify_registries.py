@@ -298,6 +298,21 @@ class RegistryTests(unittest.TestCase):
                          derive(MODE, MODE_TEXT))
 
 
+    def test_a_bitwise_not_is_no_sign(self):
+        self.refused(MODE, MODE_TEXT.replace("FIVE = 5", "FIVE = ~5"), "FIVE")
+
+    def test_a_flag_of_another_module_is_refused(self):
+        self.refused(REPO, REPO_TEXT.replace('"vadgr-docs", re.IGNORECASE)', '"vadgr-docs", os.IGNORECASE)'), "_PRIVATE")
+
+    def test_transitions_from_a_key_that_is_no_state_is_refused(self):
+        self.refused(ITEMS, ITEMS_TEXT.replace('TRANSITIONS = {"planned"', 'TRANSITIONS = {1: ("x",), "planned"'),
+                     "TRANSITIONS")
+
+    def test_a_gate_and_repository_with_no_cells_and_no_exemption_is_not_exempt(self):
+        head = REPO_TEXT.replace('NONE = {("format", "vadgr-mobile"): "this repository has no formatter check"}', "NONE = {}")
+        self.assertNotIn(g(REPO, "not-exempt", "format", "vadgr-mobile"), derive(REPO, REPO_TEXT))
+        self.assertIn(g(REPO, "not-exempt", "format", "vadgr-mobile"), derive(REPO, head))
+
 class RealGatesTests(unittest.TestCase):
     def setUp(self):
         self.ids = {path: derive(path, (SKILL / path).read_text(encoding="utf-8")) for path in TABLE}
