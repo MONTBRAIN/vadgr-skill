@@ -237,6 +237,19 @@ def iteration_lines(body: str) -> list:
     return out
 
 
+def own_register_missing(body: str) -> bool:
+    """Whether a plan lacks the version register, by the driver's own reading: no section from the line
+    `## Where each repo is now` to the next line that starts `## ` or `# `, outside a code fence, holding
+    a table whose header's first cell is `Status`."""
+    every = body.replace("\r\n", "\n").split("\n")
+    fence = _fences(every)
+    start = next((k for k, line in enumerate(every) if not fence[k] and line == "## Where each repo is now"), None)
+    if start is None:
+        return True
+    end = next((k for k in range(start + 1, len(every)) if not fence[k] and every[k].startswith(("## ", "# "))), len(every))
+    return not any(k > start and header[0] == "Status" for k, header, _ in _own_tables(every[:end], fence[:end]))
+
+
 def released_lines(body: str) -> list:
     return [line.strip() for line in body.replace("\r\n", "\n").split("\n") if line.startswith("| Released")]
 
@@ -438,23 +451,27 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
             version = path.split("/")[1]
             body = text(trees[name][path].data)
             try:
-                parsed = runbooks._parse(body)
+                book = runbooks.read(body)
             except Unreadable as e:
                 unreadable.append(f"{name} {version}: {e}")
                 continue
-            book = parsed.book
             own, own_records = own_cells(body)
-            if sorted(book.cells) != sorted((i, n) for i, n, _ in own) or parsed.record != own_records:
+            # A record cell has no text of either kind; every other row of a table of cells has one.
+            read_records = {key for key in book.cells if key in own_records and book.cells[key] == {}}
+            rows_without_kind = [(i, n) for i, n, form in own if form == "row" and (i, n) not in own_records
+                                 and not book.cells.get((i, n))]
+            if sorted(book.cells) != sorted((i, n) for i, n, _ in own) or read_records != own_records or rows_without_kind:
                 mismatched.append({"runbook": f"{name} {version}", "read": len(book.cells), "counted": len(own),
                                    "only_read": sorted(set(book.cells) - {(i, n) for i, n, _ in own})[:10],
                                    "only_counted": sorted({(i, n) for i, n, _ in own} - set(book.cells))[:10],
-                                   "records_read": len(parsed.record), "records_counted": len(own_records)})
+                                   "records_read": len(read_records), "records_counted": len(own_records),
+                                   "rows_without_kind": rows_without_kind[:5]})
             forms = {}
             for _, _, form in own:
                 forms[form] = forms.get(form, 0) + 1
             if not book.cells:
                 no_cell.add((name, version))
-            elif set(book.cells) == parsed.record:
+            elif set(book.cells) == own_records:
                 record_only.add((name, version))
             why = runbooks.complete(book, body)
             if why:
@@ -465,7 +482,7 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
                 matrix_differs.append({"runbook": f"{name} {version}", "only_read": sorted(read_matrix - mine)[:5],
                                        "only_counted": sorted(mine - read_matrix)[:5]})
             matrices[f"{name} {version}"] = {"entries": len(book.matrix), "columns": sorted({k[3] for k in book.matrix})}
-            books[(name, version)] = {"cells": len(book.cells), "forms": forms, "records": len(parsed.record)}
+            books[(name, version)] = {"cells": len(book.cells), "forms": forms, "records": len(own_records)}
         progress = text(trees[DOCS][progress_path].data)
         every = split(progress)
         found_tables = tables(every, fenced(every))
@@ -751,6 +768,8 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
                 entry["register_refused"] = [r for r in result.refused if "version register" in r[1]]
                 # A base plan the comparison cannot read is the owner's, and nothing of it is compared.
                 entry["plan_base_unreadable"] = [o[1] for o in result.owner if o[0] == plans_path and o[1].startswith("base: ")]
+                entry["own_register_missing"] = own_register_missing(was)
+                entry["verdict_matches"] = entry["own_register_missing"] == bool(entry["plan_base_unreadable"])
                 if entry["released_changed"] and not entry["plan_base_unreadable"]:
                     # The driver's own expectation: each changed cell of a repository names its newest release
                     # published by the merge, or `-` when it has none, and any other column holds `-`.
@@ -804,7 +823,7 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
         while deeper["ended"] is None:
             listing = gh(f"repos/{full}/commits?path={plans_path}&sha={tips[DOCS]['branch']}&per_page=100&page={page}")
             if not listing:
-                deeper["ended"] = "the commit that creates the plan was reached" if created else "the history ended"
+                deeper["ended"] = "the history ended before a commit that creates the plan"
                 break
             for c in listing:
                 if calls["api"] - spent_from >= 1500:
@@ -812,17 +831,17 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
                     break
                 number = re.search(r"\(#(\d+)\)\s*$", c["commit"]["message"].split("\n")[0])
                 number = int(number.group(1)) if number else None
-                if not c["parents"]:
-                    created = c["sha"]
-                    continue
                 if number in recent:
                     continue
                 deeper["examined"] += 1
-                parent = c["parents"][0]["sha"]
-                was, now = plan_at(parent), plan_at(c["sha"])
-                if was is None or now is None:
-                    created = c["sha"]
-                    continue
+                parent = c["parents"][0]["sha"] if c["parents"] else None
+                was, now = (plan_at(parent) if parent else None), plan_at(c["sha"])
+                if now is None:
+                    continue        # a commit that deletes the plan
+                if was is None:
+                    created = {"sha": c["sha"], "number": number}
+                    deeper["ended"] = "the commit that creates the plan was reached"
+                    break
                 if iteration_lines(was) == iteration_lines(now) and released_lines(was) == released_lines(now):
                     continue
                 try:
@@ -844,20 +863,25 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
                            "released": [e["number"] for e in deeper["released"]],
                            "unreadable_base": [e["number"] for e in deeper["unreadable_base"]]}
         every_entry = [e for h in histories.values() for e in h["results"]] + deeper["rows"] + deeper["released"]
+        every_entry += deeper["unreadable_base"]
+        plan_changes = [e for e in every_entry if "own_register_missing" in e]
+        verdict_mismatches = [e["number"] for e in plan_changes if not e["verdict_matches"]]
         readable = [e for e in every_entry if not e.get("plan_base_unreadable")]
         plan_ok = all(e.get("plan_lost") for e in readable if e.get("iteration_rows_changed"))
         register_ok = all(bool(e.get("register_refused")) == bool(e.get("register_expected_refused"))
                           for e in readable if e.get("released_changed"))
-        unreadable_ok = all(e.get("plan_base_unreadable") for e in deeper["unreadable_base"])
+        unreadable_ok = not verdict_mismatches and all(e["own_register_missing"] for e in deeper["unreadable_base"])
         reached = deeper["ended"] == "the commit that creates the plan was reached"
         cell("E2E-GC4 the merged history",
              f"the last {history} merged pull requests of the documents, this repository and each product, and every "
              "commit that changes the plan back to the one that creates it, each compared base to merge commit with "
              "the facts limited to that time; on a base plan the comparison reads, every change of an iteration row is "
              "lost, and a change of Released is refused exactly when the driver's own newest release disagrees; a base "
-             "plan it cannot read is an owner line",
+             "plan it cannot read, by the driver's own reading of each base, is exactly an owner line",
              {"history": histories, "deeper": deeper, "failures": failures, "plan_rows_ok": plan_ok,
-              "register_ok": register_ok, "unreadable_ok": unreadable_ok, "reached_the_start": reached},
+              "register_ok": register_ok, "unreadable_ok": unreadable_ok, "reached_the_start": reached,
+              "plan_changes": len(plan_changes), "own_unreadable": sum(1 for e in plan_changes if e["own_register_missing"]),
+              "verdict_mismatches": verdict_mismatches},
              not failures and plan_ok and register_ok and unreadable_ok and reached and deeper["rows"] and deeper["released"]
              and all(h["compared"] == min(history, h["merged_read"]) for h in histories.values()))
 
