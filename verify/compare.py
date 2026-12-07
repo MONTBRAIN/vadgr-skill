@@ -90,9 +90,8 @@ def compare(repo: str, base: dict, head: dict, facts, branch: str, head_sha: str
     old, new = side(repo, base, base, constants, login, errors), side(repo, head, base, constants, login, errors)
     differs = {p for p in set(base) | set(head) if p not in base or p not in head or base[p] != head[p]}
 
-    # The set one paths, from both sides.
+    # The set one paths, from both sides. Each set one workflow of a side is a root of its closure.
     set_one = set(PLACES) | set(old.closure.files) | set(new.closure.files)
-    set_one |= {w.path for w in old.workflows + new.workflows if w.set == 1}
     owner |= {(p, "changes a set one path") for p in differs & set_one}
 
     # The closure's refusals: the base's are the owner's, the head's own are the change's.
