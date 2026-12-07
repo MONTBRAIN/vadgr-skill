@@ -1,12 +1,19 @@
-"""The documents of the gate comparison: how a document is read into lines, fences and tables,
-and how two versions of a document are compared line by line."""
+"""The documents of the gate comparison: how a document is read into lines, fences and tables, and
+how two versions of a document are compared: line by line, the plan by its iteration tables and
+version register, and the tracker by the facts its new lines claim."""
 
 import re
 from dataclasses import dataclass
 
-_FENCE = re.compile(r" {0,3}```")
+from oracle.plans import fences, rows
+from verify.facts import Beyond
+
 _DELIMITER = re.compile(r"[: ]*-[-: ]*")
 _SPLIT = re.compile(r"(?<!\\)\|")
+_WHERE = "## Where each repo is now"
+_ONE_VERSION = re.compile(r"\**`(\d+\.\d+\.\d+)`\**")
+_VERSIONS = re.compile(r"`(\d+\.\d+\.\d+)`")
+_URL = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/(\d+)")
 
 
 class Unreadable(ValueError):
@@ -31,13 +38,8 @@ def lines(text: str) -> list[str]:
 
 def fenced(lines: list[str]) -> list[bool]:
     """For each line, whether it lies in a code fence, the opening and closing lines included."""
-    out, inside = [], False
-    for line in lines:
-        fence = _FENCE.match(line) is not None
-        out.append(inside or fence)
-        if fence:
-            inside = not inside
-    if inside:
+    out, closed = fences(lines)
+    if not closed:
         raise Unreadable("a code fence does not close")
     return out
 
@@ -124,3 +126,156 @@ def part(text: str, heading: str | None) -> tuple[int, list[str]]:
         raise Unreadable(f"the heading {heading!r} is in the text {len(at)} times, not once")
     end = next((k for k in range(at[0] + 1, len(every)) if every[k].startswith("# ")), len(every))
     return at[0] + 1, every[at[0]:end]
+
+
+def _register(text: str) -> tuple[Table, list[list[str]]] | None:
+    """The version register: the first table headed Status from the line `## Where each repo is now`
+    to the next line that starts `## ` or `# `, with every cell of each of its rows; None when there
+    is none."""
+    every = lines(text)
+    fence = fenced(every)
+    start = next((k for k, line in enumerate(every) if line == _WHERE and not fence[k]), None)
+    if start is None:
+        return None
+    end = next((k for k in range(start + 1, len(every)) if not fence[k] and every[k].startswith(("## ", "# "))), len(every))
+    found = next((t for t in tables(every[:end], fence[:end]) if t.start > start and t.header[0] == "Status"), None)
+    return None if found is None else (found, [cells(every[n]) for n, _ in found.rows])
+
+
+def _by_name(raw: list[list[str]], skip: str | None) -> dict[str, list[list[str]]]:
+    out: dict[str, list[list[str]]] = {}
+    for row in raw:
+        name = row[0] if row else ""
+        if name != skip:
+            out.setdefault(name, []).append(row)
+    return out
+
+
+def _compare_register(path: str, old_register: tuple, new_register: tuple | None, facts, repositories: dict) -> tuple[list, list]:
+    if new_register is None:
+        return [["register", "table"]], []
+    (old, old_raw), (new, new_raw) = old_register, new_register
+    lost: list = [["register", "header"]] if old.header != new.header else []
+    old_released = [row for _, row in old.rows if row[0] == "Released"]
+    new_released = [row for _, row in new.rows if row[0] == "Released"]
+    one_each = len(old_released) == 1 and len(new_released) == 1
+    before, after = _by_name(old_raw, "Released" if one_each else None), _by_name(new_raw, "Released" if one_each else None)
+    for name in list(before) + [n for n in after if n not in before]:
+        if before.get(name) != after.get(name):
+            lost.append(["register", name])
+    refused = []
+    if one_each:
+        was, now = old_released[0], new_released[0]
+        for j in range(1, len(new.header)):
+            cell = now[j]
+            if j < len(was) and was[j] == cell:
+                continue
+            column = new.header[j].replace("`", "").strip(" ")
+            try:
+                newest = facts.newest(column) if column in repositories else None
+            except Beyond as e:
+                refused.append((path, f"the version register names {cell} for {column}: {e}"))
+                continue
+            if cell != (f"`{newest}`" if newest else "-"):
+                refused.append((path, f"the version register names {cell} for {column}, and its newest release is "
+                                      f"{newest or 'none'}"))
+    return lost, refused
+
+
+def compare_plan(path: str, base: str | None, head: str | None, facts, repositories: dict) -> tuple[list, list]:
+    """What the head loses of the base's iteration tables and version register, and why the head's
+    changed `Released` cells are refused. A base that cannot be read raises Unreadable; a head that
+    cannot be read is refused and compared as empty, as is a deleted plan. A new plan loses nothing."""
+    if base is None:
+        return [], []
+    old_register = _register(base)
+    if old_register is None:
+        raise Unreadable("it holds no version register")
+    refused: list = []
+    try:
+        new_register = _register(head) if head is not None else None
+        new_rows = rows(head) if head is not None else []
+    except Unreadable as e:
+        refused.append((path, str(e)))
+        new_register, new_rows = None, []
+    before, after = rows(base), new_rows
+    lost: list = []
+    if before != after:
+        at = next(k for k in range(max(len(before), len(after)))
+                  if k >= len(before) or k >= len(after) or before[k] != after[k])
+        was, now = (before[at] if at < len(before) else None), (after[at] if at < len(after) else None)
+        lost.append(["plan", (now or was).phase, at + 1, list(was.cells) if was else None, list(now.cells) if now else None])
+    more_lost, more_refused = _compare_register(path, old_register, new_register, facts, repositories)
+    return lost + more_lost, refused + more_refused
+
+
+def _released(facts, repo: str, version: str) -> str | None:
+    """Why the version is not known to be released in the repository, or None when it is."""
+    try:
+        return None if facts.released(repo, version) else f"{repo} {version} is not released"
+    except Beyond as e:
+        return f"{repo} {version}: {e}"
+
+
+def _plain(cell: str) -> str:
+    return cell.replace("*", "").replace("`", "").strip(" ")
+
+
+def _row_faults(table: Table, row: list[str], facts, repositories: dict) -> list[str]:
+    header = [_plain(h).lower() for h in table.header]
+    if header[:2] == ["repo", "released"]:
+        name = _plain(row[0])
+        if name not in repositories:
+            return [f"{row[0]} names no repository"]
+        one = _ONE_VERSION.fullmatch(row[1])
+        if one is None:
+            return [f"{row[1]} is not exactly one version"]
+        why = _released(facts, name, one.group(1))
+        return [why] if why else []
+    if header[:2] == ["#", "iteration"] and len(header) > 2 and header[-1] == "state":
+        if not row[-1].replace("*", "").lstrip(" ").lower().startswith("done"):
+            return []
+        faults = []
+        for j, h in enumerate(table.header):
+            name = _plain(h)
+            if name in repositories:
+                faults += [why for v in _VERSIONS.findall(row[j]) if (why := _released(facts, name, v))]
+        return faults
+    return []
+
+
+def compare_progress(path: str, base: str | None, head: str | None, facts, repositories: dict) -> list:
+    """Why the head's new lines of the tracker are refused: each row that the base does not hold
+    below the same header line, and each other line that no line of the base equals, is checked
+    against the facts. A removed or changed line is no loss. A base that cannot be read raises."""
+    if head is None:
+        return []
+    before = lines(base or "")
+    # A row is old only below the same header line, so that no change of a header, a delimiter row
+    # or the table that holds a row turns the checks of an old row off.
+    old_rows = {(before[t.start], before[n]) for t in tables(before, fenced(before)) for n, _ in t.rows}
+    try:
+        every = lines(head)
+        found = tables(every, fenced(every))
+    except Unreadable as e:
+        return [(path, str(e))]
+    old = set(before)
+    row_of = {n: (t, row) for t in found for n, row in t.rows}
+    fulls = set(repositories.values())
+    refused = []
+    for k, line in enumerate(every):
+        if (every[row_of[k][0].start], line) in old_rows if k in row_of else line in old:
+            continue
+        faults = _row_faults(*row_of[k], facts, repositories) if k in row_of else []
+        for m in _URL.finditer(line):
+            url, full, number = m.group(0), f"{m.group(1)}/{m.group(2)}", int(m.group(3))
+            if full not in fulls:
+                faults.append(f"{url} is not a pull request of the repositories")
+                continue
+            try:
+                if not facts.merged(full, number):
+                    faults.append(f"{url} is not merged")
+            except Beyond as e:
+                faults.append(f"{url}: {e}")
+        refused += [(path, f"line {k + 1}: {why}") for why in faults]
+    return refused
