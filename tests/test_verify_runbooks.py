@@ -275,6 +275,13 @@ class AddsToTests(unittest.TestCase):
 
 
 class MatrixTests(unittest.TestCase):
+    def test_a_results_table_headed_id_with_no_platform_column_gives_no_entry(self):
+        text = "## Results\n\n| # | Expected | result |\n|---|---|---|\n| 1 | a | pass |\n"
+        self.assertEqual(read(text).matrix, {})
+        lost = compare(P, text, "## Results\n")
+        self.assertIn(["cell", P, "1", 1], lost)
+        self.assertEqual([x for x in lost if x[0] != "cell"], [])
+
     def test_a_results_section_to_the_next_heading_of_its_level(self):
         text = ("## Results\n\n| Part | WSL |\n|---|---|\n| a | pass |\n\n### deeper\n\n| Part | Linux |\n|---|---|\n"
                 "| a | pass |\n\n## Next\n\n| Part | macOS |\n|---|---|\n| a | pass |\n")
@@ -343,6 +350,10 @@ class TouchedRunbookTests(unittest.TestCase):
         for value in ("`Not-Needed: y`", "**Not-Needed**: y", "  Not-Needed: y"):
             text = f"| id | Expected | WSL |\n|---|---|---|\n| 1 | x | {value} |\n"
             self.assertIn("it has no required platform entry", complete(read(text), text), value)
+
+    def test_a_tab_before_not_needed_leaves_the_entry_required(self):
+        text = "| id | Expected | WSL |\n|---|---|---|\n| 1 | x | \tNot-Needed: y |\n"
+        self.assertNotIn("it has no required platform entry", complete(read(text), text))
 
 
 class RunbookTests(unittest.TestCase):

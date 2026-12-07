@@ -68,6 +68,18 @@ class TableTests(unittest.TestCase):
         self.assertEqual(got.header, ["a", "b", "a", "a"])
         self.assertEqual(got.end, 3)
 
+    def test_a_delimiter_row_of_another_width_makes_no_table(self):
+        self.assertEqual(self.read("| id | Expected |", "|---|", "| 1 | x |"), [])
+        self.assertEqual(self.read("| id |", "|---|---|", "| 1 |"), [])
+
+    def test_every_column_name_of_a_row_is_distinct(self):
+        got = self.read("| p | WSL | WSL (2) | WSL |", "|---|---|---|---|", "| a | 1 | 2 | 3 |")[0]
+        self.assertEqual(got.names, ["p", "WSL", "WSL (2)", "WSL (3)"])
+        got = self.read("| a | a | a (2) |", "|---|---|---|", "| 1 | 2 | 3 |")[0]
+        self.assertEqual(got.names, ["a", "a (2)", "a (2) (2)"])
+        got = self.read("| p | | |", "|---|---|---|", "| a | 1 | 2 |")[0]
+        self.assertEqual(got.names, ["p", "", "(2)"])
+
     def test_a_tab_is_not_a_space(self):
         self.assertEqual(self.read("\t| a |", "\t|---|", "\t| x |"), [])
 
