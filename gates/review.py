@@ -34,29 +34,45 @@ REVIEWS, CLOSING = "reviews", "closing"
 _ID = re.compile(r"\A[0-9a-f]{32}\Z")
 _COMMIT = re.compile(r"\A[0-9a-f]{40}\Z")
 _MOST, _TITLE, _WHERE, _DETAIL = 50, 200, 300, 4000
-# What no script can read. Each is answered, so that none is skipped in silence.
+# What no script can read, by gate and name. Each is answered, so that none is skipped in silence.
+# A plain literal, which the verifying job reads.
 QUESTIONS = {
-    "design-review": {
-        "scope": "Does every document stay in the scope that PLANS.md gives this minor, and does it say what it does not do?",
-        "research": "Does each changing fact have a dated primary source or a live probe, and does the source say what the text says?",
-        "seams": "Does each interface say what it separates, and does Key decisions name the change that each abstraction makes cheap?",
-        "consumers": "Does each surface that it uses exist today, or is it delivered by a minor of this same iteration?",
-        "values": "Are two different facts ever one status, code or return value, so that a caller cannot branch?",
-        "flow": "Can a session build this from the text alone, with nothing to guess, on all four platforms?",
-        "tests": "Does the test plan name a test for each behaviour, its negative, and the live cell that proves it?"},
-    "code-review": {
-        "spec": "Does the change do what its design document says, all of it and nothing else?",
-        "correct": "Is there an input, an order of events or a platform with which it is wrong?",
-        "values": "Can a caller branch on every new status, code and sentinel, and is each mapping complete in both directions?",
-        "tests": "Would each test fail without the change that it is for?",
-        "design": "Which abstraction of this change makes no change cheap, and which simpler form does the same?",
-        "readme": "Is every sentence of README.md and of the CHANGELOG entry true after this change?",
-        "text": "Does any text that a person can see name a private document, a plan or a decision?"},
-    "closing": {
-        "subject": "Which exact build did you install or start, and how did you prove that it is of this head?",
-        "driven": "What did you drive through the public commands, and what did the machine's own records say?",
-        "alone": "How did you keep to your own port, folder and daemon, and what is left running or on disk?",
-        "odd": "What looked odd, whether or not it passed?"}}
+    ("design-review", "scope"):
+        "Does every document stay in the scope that PLANS.md gives this minor, and does it say what it does not do?",
+    ("design-review", "research"):
+        "Does each changing fact have a dated primary source or a live probe, and does the source say what the text says?",
+    ("design-review", "seams"):
+        "Does each interface say what it separates, and does Key decisions name the change that each abstraction makes cheap?",
+    ("design-review", "consumers"):
+        "Does each surface that it uses exist today, or is it delivered by a minor of this same iteration?",
+    ("design-review", "values"):
+        "Are two different facts ever one status, code or return value, so that a caller cannot branch?",
+    ("design-review", "flow"):
+        "Can a session build this from the text alone, with nothing to guess, on all four platforms?",
+    ("design-review", "tests"):
+        "Does the test plan name a test for each behaviour, its negative, and the live cell that proves it?",
+    ("code-review", "spec"):
+        "Does the change do what its design document says, all of it and nothing else?",
+    ("code-review", "correct"):
+        "Is there an input, an order of events or a platform with which it is wrong?",
+    ("code-review", "values"):
+        "Can a caller branch on every new status, code and sentinel, and is each mapping complete in both directions?",
+    ("code-review", "tests"):
+        "Would each test fail without the change that it is for?",
+    ("code-review", "design"):
+        "Which abstraction of this change makes no change cheap, and which simpler form does the same?",
+    ("code-review", "readme"):
+        "Is every sentence of README.md and of the CHANGELOG entry true after this change?",
+    ("code-review", "text"):
+        "Does any text that a person can see name a private document, a plan or a decision?",
+    ("closing", "subject"):
+        "Which exact build did you install or start, and how did you prove that it is of this head?",
+    ("closing", "driven"):
+        "What did you drive through the public commands, and what did the machine's own records say?",
+    ("closing", "alone"):
+        "How did you keep to your own port, folder and daemon, and what is left running or on disk?",
+    ("closing", "odd"):
+        "What looked odd, whether or not it passed?"}
 _BRIEF = """You review one head, and you have no other context of it. You are not its author.
 
 Item: {item}. Gate: {gate}. Head: {head}. Base: {base}.
@@ -140,13 +156,21 @@ def _ran(text: str | None, ids: list[str]) -> dict:
     return {"result": got["result"], "ran": ran, "odd": got["answers"]["odd"]}
 
 
+def questions(gate: str) -> dict[str, str]:
+    """The questions of one gate, by name, in their order. A gate that has none is a KeyError."""
+    found = {name: text for (of, name), text in QUESTIONS.items() if of == gate}
+    if not found:
+        raise KeyError(gate)
+    return found
+
+
 def _read(text: str | None, gate: str, head: str) -> list[dict]:
     """Its findings. Anything that is not a whole review of that head is a ValueError."""
     got = json.loads(text or "")
     if not isinstance(got, dict) or got.get("schema") != 1 or got.get("head") != head:
         raise ValueError("it is no review of that head")
     answers = got.get("answers")
-    unanswered = [n for n in QUESTIONS[gate] if not isinstance(answers, dict) or not _text(answers.get(n), _DETAIL)]
+    unanswered = [n for n in questions(gate) if not isinstance(answers, dict) or not _text(answers.get(n), _DETAIL)]
     if unanswered:
         raise ValueError(f"it does not answer {', '.join(unanswered)}")
     rows = got.get("findings")
@@ -192,9 +216,9 @@ class Session(Desk):
         clone, slot = c.home / "repos" / c.worktree.repo, f"-{self.args.slot}" if closing else ""
         tree = repo.exact_tree(clone, c.home / "judged" / REVIEWS / f"{c.worktree.repo}-{c.head[:12]}{slot}", c.head)
         more = self._closing(c) if closing else {}
-        questions = "\n".join(f"- {name}: {text}" for name, text in QUESTIONS[self.args.gate].items())
+        asked = "\n".join(f"- {name}: {text}" for name, text in questions(self.args.gate).items())
         brief = (_CLOSING if closing else _BRIEF).format(
-            item=c.worktree.item, gate=self.args.gate, head=c.head, base=c.base, tree=tree, questions=questions,
+            item=c.worktree.item, gate=self.args.gate, head=c.head, base=c.base, tree=tree, questions=asked,
             earlier=_earlier(self.view.all_records(), c.worktree.item), **more)
         rid = children.request(c.home, self.args.nonce, self.args.token, "closing" if closing else "review", c.worktree.item, self.args.duration, brief)
         self.state.write(f"{REVIEWS}/{rid}", {"schema": 1, "gate": self.args.gate, "item": c.worktree.item, "epoch": c.worktree.epoch,
@@ -281,7 +305,7 @@ def main(argv: list[str]) -> int:
         p.add_argument("--home", type=Path, default=H.default_home())
         p.add_argument("--nonce", required=True)
         p.add_argument("--token", required=True)
-    made["ask"].add_argument("--gate", required=True, choices=sorted(QUESTIONS))
+    made["ask"].add_argument("--gate", required=True, choices=sorted({gate for gate, _ in QUESTIONS}))
     made["ask"].add_argument("--duration", required=True, type=int)
     made["ask"].add_argument("--slot", type=int, choices=(1, 2, 3))
     made["take"].add_argument("--review", required=True)

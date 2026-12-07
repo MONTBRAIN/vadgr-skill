@@ -22,9 +22,11 @@ class TableTests(unittest.TestCase):
     def test_the_gates_of_the_reviews(self):
         self.assertIn("design-review", REQUIRED[("designed", "implementing")])
         self.assertIn("code-review", REQUIRED[("proving", "ready")])
-        self.assertEqual(set(review.QUESTIONS), {"design-review", "code-review", "closing"})
-        for questions in review.QUESTIONS.values():
+        self.assertEqual({gate for gate, _ in review.QUESTIONS}, {"design-review", "code-review", "closing"})
+        for gate in ("design-review", "code-review", "closing"):
+            questions = review.questions(gate)
             self.assertTrue(questions and all(text.endswith("?") for text in questions.values()))
+        self.assertEqual(list(review.questions("closing")), ["subject", "driven", "alone", "odd"])
 
 
 class ReviewCase(PlanCase):
@@ -48,7 +50,7 @@ class ReviewCase(PlanCase):
     def said(self, rid, findings=(), state="ended", gate="design-review", **kw):
         """What the supervisor and the child leave in their files."""
         self.state.write(f"{children.ANSWERS}/{rid}", {"schema": 1, "state": "started", "why": "", "token": CHILD})
-        body = {"schema": 1, "head": self.head, "answers": {n: f"I read {n}." for n in review.QUESTIONS[gate]}, "findings": findings}
+        body = {"schema": 1, "head": self.head, "answers": {n: f"I read {n}." for n in review.questions(gate)}, "findings": findings}
         self.state.write_text(f"{children.FINDINGS}/{CHILD}", json.dumps({**body, **kw}))
         if state:
             self.state.write(f"{children.OUTCOMES}/{CHILD}", {"schema": 1, "state": state})
@@ -78,7 +80,7 @@ class AskTests(ReviewCase):
         self.assertEqual((asked["kind"], asked["item"], asked["duration_s"], asked["nonce"], asked["token"]),
                          ("review", "item-1", 900, self.nonce, TOKEN))
         brief = asked["brief"]
-        for text in (self.head, *review.QUESTIONS["design-review"].values()):
+        for text in (self.head, *review.questions("design-review").values()):
             self.assertIn(text, brief)
         tree = Path(self.state.read(f"reviews/{rid}")["tree"])
         self.assertIn(str(tree), brief)
@@ -166,7 +168,7 @@ class TakeTests(ReviewCase):
             self.assertEqual(self.take(rid)[1]["result"], "pass")
 
     def test_what_is_no_review_is_asked_again(self):
-        answers = {n: "x" for n in review.QUESTIONS["design-review"]}
+        answers = {n: "x" for n in review.questions("design-review")}
         for n, kw in enumerate((
                 {"state": "overdue"}, {"state": "blocked"}, {"head": "f" * 40}, {"answers": {}}, {"answers": {**answers, "scope": " "}},
                 {"schema": 2}, {"findings": "none"}, {"findings": [self.finding(kind="idea")]}, {"findings": [self.finding(title="")]},

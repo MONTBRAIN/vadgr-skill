@@ -25,7 +25,7 @@ class ClosingCase(HandoffCase):
     def said(self, rid, home=None, result="pass", ran=None, child=CHILD, **kw):
         state = State(home or self.home)
         state.write(f"{children.ANSWERS}/{rid}", {"schema": 1, "state": "started", "why": "", "token": child})
-        body = {"schema": 1, "head": self.head, "answers": {n: f"I did {n}." for n in review.QUESTIONS["closing"]}, "findings": [],
+        body = {"schema": 1, "head": self.head, "answers": {n: f"I did {n}." for n in review.questions("closing")}, "findings": [],
                 "result": result, "ran": {"A1": "pass"} if ran is None else ran}
         state.write_text(f"{children.FINDINGS}/{child}", json.dumps({**body, **kw}))
         state.write(f"{children.OUTCOMES}/{child}", {"schema": 1, "state": "ended"})

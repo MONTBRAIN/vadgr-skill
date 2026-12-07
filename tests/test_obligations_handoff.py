@@ -457,7 +457,7 @@ class RequestTests(HandoffCase):
         self.assertIn(self.head, state.read(f"{children.REQUESTS}/{rid}")["brief"])
         state.write(f"{children.ANSWERS}/{rid}", {"schema": 1, "state": "started", "why": "", "token": child})
         state.write_text(f"{children.FINDINGS}/{child}", json.dumps({
-            "schema": 1, "head": self.head, "answers": {n: "I read it." for n in review.QUESTIONS["code-review"]}, "findings": []}))
+            "schema": 1, "head": self.head, "answers": {n: "I read it." for n in review.questions("code-review")}, "findings": []}))
         state.write(f"{children.OUTCOMES}/{child}", {"schema": 1, "state": "ended"})
         self.assertEqual(self.mac.call(review, "take", "--review", rid)[1]["result"], "pass")
         (one,) = [r.body for r in self.mac.ledger.records(MAC) if r.kind == "gate"]

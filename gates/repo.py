@@ -35,15 +35,18 @@ from supervisor.worktrees import Registry  # noqa: E402
 _TIMEOUT_S, _SCRIPT_S = 600, 900
 _BASE = "refs/vadgr-work/base"
 PUBLIC = {"vadgr", "vadgr-computer-use"}
-_CUA, _MOBILE = "vadgr-computer-use", "vadgr-mobile"
-# By the names of the cells, without the platform that some of them end with.
-CELL_GATES: dict[str, dict[str, tuple[str, ...]]] = {
-    "suites": {"vadgr": ("vadgr-test", "vadgr-gates"), _CUA: ("cua-test", "cua-scientific", "cua-broker", "cua-go"),
-               _MOBILE: ("mobile-test",)},
-    "lint": {"vadgr": ("vadgr-clippy",), _CUA: ("cua-ruff",), _MOBILE: ("mobile-analyze",)},
-    "format": {"vadgr": ("vadgr-fmt",)}}
-NONE = {("format", _CUA): "this repository has no formatter check",
-        ("format", _MOBILE): "this repository has no formatter check"}
+# The cells of each gate and repository, by the names of the cells, without the platform that some
+# of them end with. This and the registries below are plain literals, which the verifying job reads.
+CELL_GATES: dict[tuple[str, str], tuple[str, ...]] = {
+    ("suites", "vadgr"): ("vadgr-test", "vadgr-gates"),
+    ("suites", "vadgr-computer-use"): ("cua-test", "cua-scientific", "cua-broker", "cua-go"),
+    ("suites", "vadgr-mobile"): ("mobile-test",),
+    ("lint", "vadgr"): ("vadgr-clippy",),
+    ("lint", "vadgr-computer-use"): ("cua-ruff",),
+    ("lint", "vadgr-mobile"): ("mobile-analyze",),
+    ("format", "vadgr"): ("vadgr-fmt",)}
+NONE = {("format", "vadgr-computer-use"): "this repository has no formatter check",
+        ("format", "vadgr-mobile"): "this repository has no formatter check"}
 _SUBJECT = re.compile(r"\A(feat|fix|docs|test|refactor|perf|build|ci|chore|style|revert)(\([a-z0-9][a-z0-9-]*\))?!?: \S.{0,90}\Z")
 _PRIVATE = re.compile(r"vadgr-docs|\bD-\d{1,3}\b|e2e_evidence|\bPLANS\.md\b|\bPROGRESS\.md\b|\bENGINEERING\.md\b|\bphase \d", re.IGNORECASE)
 _NO_CODE = re.compile(r"(^|/)(tests?|E2E|docs)/|(^|/)[^/]*\.md$|^\.github/|(^|/)(test_[^/]*|[^/]*_test\.[a-z]+)$")
@@ -276,7 +279,7 @@ def _run_held(c: Context, names: tuple[str, ...], head: str, selected: list[Cell
 
 def _cells(gate: str) -> Callable[[Context], str]:
     def run(c: Context) -> str:
-        names = CELL_GATES[gate].get(c.worktree.repo)
+        names = CELL_GATES.get((gate, c.worktree.repo))
         if names is None:
             none = NONE.get((gate, c.worktree.repo))
             if none is None:
@@ -295,7 +298,7 @@ _SUITE_FAILED = re.compile(r"fail exit [1-9][0-9]*$")
 def _negative_proof(c: Context) -> str:
     if not [n for n in c.changed() if not _NO_CODE.search(n)]:
         return "no code changed"
-    names = CELL_GATES["suites"].get(c.worktree.repo, ())
+    names = CELL_GATES.get(("suites", c.worktree.repo), ())
     of_this = c.git("rev-list", f"{c.base}..{c.head}").split()
     if c.red is None or c.red not in of_this:
         raise Refused("name a commit of this change that only the rest of the change makes green")

@@ -46,7 +46,7 @@ class TableTests(unittest.TestCase):
         known = {c.id.rpartition("-")[0] for c in CELLS} | {c.id for c in CELLS}
         for gate in ("suites", "lint", "format"):
             for product in ("vadgr", "vadgr-computer-use", "vadgr-mobile"):
-                names = repo.CELL_GATES[gate].get(product)
+                names = repo.CELL_GATES.get((gate, product))
                 if names is None:
                     self.assertIn((gate, product), repo.NONE)
                 for name in names or ():
@@ -473,14 +473,18 @@ class CellTests(GateCase):
 
     def test_a_stated_none_is_a_pass_that_says_so(self):
         self.work()
-        with mock.patch.dict(repo.CELL_GATES["lint"], clear=True), mock.patch.object(repo, "NONE", {("lint", "vadgr"): "no linter"}):
+        with mock.patch.object(repo, "CELL_GATES", _without("lint")), mock.patch.object(repo, "NONE", {("lint", "vadgr"): "no linter"}):
             got = self.gate("lint")[1]
         self.assertEqual((got["result"], got["why"], self.ran), ("pass", "no linter", []))
 
     def test_a_product_with_neither_is_refused(self):
         self.work()
-        with mock.patch.dict(repo.CELL_GATES["lint"], clear=True):
+        with mock.patch.object(repo, "CELL_GATES", _without("lint")):
             self.assertEqual(self.gate("lint")[1]["result"], "refused")
+
+
+def _without(gate):
+    return {key: cells for key, cells in repo.CELL_GATES.items() if key[0] != gate}
 
 
 class NegativeProofTests(GateCase):
