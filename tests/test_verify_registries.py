@@ -311,11 +311,12 @@ class RegistryTests(unittest.TestCase):
                 self.assertEqual(derive(ITEMS, ITEMS_TEXT + extra), derive(ITEMS, ITEMS_TEXT))
 
     def test_a_script_nested_too_deep_or_with_a_number_too_long_is_refused(self):
-        for extra in ("x = " + "+".join(["1"] * 5000) + "\n", "x = " + "-" * 100000 + "1\n",
-                      "x = a" + ".b" * 5000 + "\n"):
+        # Too deep for the parser on every platform: Linux parses 5000 where Windows does not.
+        for extra in ("x = " + "+".join(["1"] * 100000) + "\n", "x = " + "-" * 100000 + "1\n",
+                      "x = a" + ".b" * 100000 + "\n"):
             with self.subTest(extra=extra[:20]):
                 self.refused(MODE, MODE_TEXT + extra, "deep")
-        flags = " | ".join(["re.ASCII"] * 3000)
+        flags = " | ".join(["re.ASCII"] * 1500)     # parses on every platform; too deep to derive
         self.refused(REPO, REPO_TEXT.replace('_TESTS = re.compile(r"(^|/)tests/")', f'_TESTS = re.compile(r"x", {flags})'),
                      "deep")
         self.refused(MODE, MODE_TEXT.replace("FIVE = 5", "FIVE = 0x" + "f" * 20000), "FIVE")
