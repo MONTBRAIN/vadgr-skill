@@ -1588,6 +1588,45 @@ class PieceTests(Text):
             with self.subTest(text=text):
                 self.fits(text, more=self.MORE)
 
+    def test_a_tree_path_is_read_as_a_word_is(self):
+        # A trailing dot of a value is dropped on both sides, so the word that spells a tree path reaches it.
+        for name in ("t/a.+b.sh", "t/a.,b.sh", "t/run.", "t/v1.=x"):
+            with self.subTest(name=name):
+                more = {name: File("100755", b"x")}
+                self.unfit(f"tool {name}", more=more)
+                self.unfit(f"tool --x={name}", more=more)
+
+    def test_a_tree_path_of_more_than_32_pieces_is_refused(self):
+        deep, ok = "/".join(["d"] * 32) + "/x.sh", "/".join(["d"] * 31) + "/y.sh"
+        refused = flow(step("tool ok"), {deep: "x", ok: "x"}, allow=TOOLS)[1]
+        self.assertIn("more than 32 pieces", refused.get(deep, ""))
+        self.assertNotIn(ok, refused)
+        refused = flow(step("tool ok"), {"=".join(["d"] * 33): "x"}, allow=TOOLS)[1]
+        self.assertIn("more than 32 pieces", refused.get("=".join(["d"] * 33), ""))
+
+    def test_a_deep_tree_is_read_in_a_moment(self):
+        import time
+        files = {"/".join(["a"] * k) + "/x": "x" for k in range(1, 32)}
+        files.update({"=".join(["a"] * k) + "=y": "x" for k in range(1, 32)})
+        for word in ("/".join(["a"] * 20000) + "/zz", "=".join(["a"] * 20000) + "=zz", "-" + "a" * 20000 + "/zz"):
+            for keys in ({}, {"working_directory": "w"}):
+                with self.subTest(word=word[:8], keys=keys):
+                    began = time.monotonic()
+                    flow(step(f"tool {word}", **keys), files, allow=TOOLS)
+                    self.assertLess(time.monotonic() - began, 2.0)
+
+    def test_a_name_with_a_long_version_after_an_option_sign(self):
+        self.unfit("tool -xpython3.12.13.11.exe", more=self.MORE, why="")
+        self.assertNotEqual(self.read("tool -xpython3.12.13.11.exe", more=self.MORE)[1], {})
+
+    def test_a_dot_in_an_option_form_sources_nothing(self):
+        self.fits("tool -I. t/data", more=self.MORE)
+        self.unfit("tool --dir=. t/data", more=self.MORE)
+
+    def test_a_plus_option_form(self):
+        self.unfit("tool +et/x.sh", more=self.MORE)
+        self.assertNotEqual(self.read("tool +ebash", more=self.MORE)[1], {})
+
     def test_many_pieces_are_read_in_a_moment(self):
         import time
         # Sizes where a reading quadratic in the word would take minutes.
