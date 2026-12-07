@@ -821,7 +821,7 @@ class _Walk:
         holds a variable equals only a piece written the same. A piece of two dots or more does not fit:
         what `..` names once a tool splits the word is more than the rule can know."""
         text = word.replace("\\", "/")
-        if _DOTS.search(text):
+        if _DOTS.search(text) or self._dotted_option(_TOKENS.split(text)):
             raise _Unfit(f"{word}: a piece of dots only, which the rule does not resolve")
         tokens = _pieces(text.lower())
         starts = [0] + [k + 1 for k in range(1, len(tokens), 2) if tokens[k] != "/"]
@@ -833,6 +833,26 @@ class _Walk:
                 found += self._from(folder, tokens, at, extensions)
             found += self._options(tokens, at, folder, extensions)
         return list(dict.fromkeys(found))
+
+    @staticmethod
+    def _dotted_option(raw: list) -> bool:
+        """Whether a value of the word, as written, leaves two dots or more once an option's sign and its
+        letters and digits are taken off, as `-e../x.sh` does: an option form would read that `..` as dots
+        a piece loses, where the tool reads a parent folder."""
+        starts = [0] + [k + 1 for k in range(1, len(raw), 2) if raw[k] != "/"]
+        for at in starts:
+            rests = []
+            if raw[at][:1] == "-":
+                rests.append(raw[at][1:])
+            if at and raw[at - 1] == "+":
+                rests.append(raw[at])
+            if raw[at] == "" and at + 2 < len(raw) and raw[at + 1] == "/":
+                rests.append(raw[at + 2])
+            for rest in rests:
+                left = rest[re.match(r"[A-Za-z0-9]*", rest).end():]
+                if len(left) >= 2 and left.strip(".") == "":
+                    return True
+        return False
 
     def _options(self, tokens: list, at: int, folder: str, extensions: tuple) -> list:
         """The value whose first piece is at place `at` of the tokens, read as an option with its value joined:
