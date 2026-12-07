@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.support import SKILL_ROOT
+from tests.support import SET_ONE, SKILL_ROOT, full_constants
 
 from ledger.control import DEFAULT_CONSTANTS, ControlCopy, validate_constants, validate_hosts, write_durably
 
@@ -37,8 +37,8 @@ def host_map() -> dict:
 
 
 class ConstantsValidationTests(unittest.TestCase):
-    def test_the_design_defaults_are_valid(self):
-        self.assertEqual(validate_constants(copy.deepcopy(DEFAULT_CONSTANTS)), [])
+    def test_the_design_defaults_with_the_set_one_constants_are_valid(self):
+        self.assertEqual(validate_constants(full_constants()), [])
 
     def test_the_design_defaults_carry_the_design_values(self):
         c = DEFAULT_CONSTANTS
@@ -50,9 +50,7 @@ class ConstantsValidationTests(unittest.TestCase):
         )
 
     def _problems(self, **changes) -> list:
-        c = copy.deepcopy(DEFAULT_CONSTANTS)
-        c.update(changes)
-        return validate_constants(c)
+        return validate_constants(copy.deepcopy(full_constants(**changes)))
 
     def test_safety_window_must_be_shorter_than_takeover_window(self):
         problems = self._problems(holder_safety_window_s=900)
@@ -73,7 +71,7 @@ class ConstantsValidationTests(unittest.TestCase):
         self.assertTrue(self._problems(backoff_initial_s=7200))
 
     def test_missing_and_unknown_keys_are_problems(self):
-        c = copy.deepcopy(DEFAULT_CONSTANTS)
+        c = copy.deepcopy(full_constants())
         del c["stale_limit_s"]
         c["stale_limt_s"] = 1200
         problems = validate_constants(c)
@@ -87,6 +85,100 @@ class ConstantsValidationTests(unittest.TestCase):
 
     def test_not_an_object_is_a_problem(self):
         self.assertTrue(validate_constants([1, 2]))
+
+
+class SetOneConstantsTests(unittest.TestCase):
+    """The constants the verifying modules read, each of one shape."""
+
+    def _problems(self, key, value) -> list:
+        c = copy.deepcopy(full_constants())
+        c[key] = value
+        return validate_constants(c)
+
+    def assertProblem(self, key, value):
+        problems = self._problems(key, value)
+        self.assertTrue(any(key in p for p in problems), (key, value, problems))
+
+    def test_the_timing_defaults_alone_lack_every_set_one_key(self):
+        problems = validate_constants(copy.deepcopy(DEFAULT_CONSTANTS))
+        for key in SET_ONE:
+            with self.subTest(key=key):
+                self.assertTrue(any(key in p and "missing" in p for p in problems))
+
+    def test_each_set_one_key_missing_is_a_problem(self):
+        for key in SET_ONE:
+            with self.subTest(key=key):
+                c = copy.deepcopy(full_constants())
+                del c[key]
+                self.assertTrue(any(key in p and "missing" in p for p in validate_constants(c)))
+
+    def test_python_is_major_dot_minor_as_a_string(self):
+        for bad in ("3", "3.12.1", 3.12, "3.x", " 3.12", "3..12", "", True, None):
+            with self.subTest(bad=bad):
+                self.assertProblem("python", bad)
+        self.assertEqual(self._problems("python", "3.13"), [])
+
+    def test_lists_of_distinct_non_empty_strings(self):
+        for key in ("expression_allow", "set_two_environments", "script_tools", "script_modules",
+                    "script_expressions", "script_env"):
+            for bad in ([""], ["a", "a"], [1], "a", None, {"a": 1}, [True]):
+                with self.subTest(key=key, bad=bad):
+                    self.assertProblem(key, bad)
+            with self.subTest(key=key, good=True):
+                self.assertEqual(self._problems(key, ["a", "b"]), [])
+
+    def test_action_pins_are_forty_lower_case_hex_characters(self):
+        for bad in ({"actions/checkout": "0" * 39}, {"actions/checkout": "A" * 40},
+                    {"actions/checkout": "g" * 40}, {"actions/checkout": "0" * 41},
+                    {"checkout": "0" * 40}, {"actions/checkout": None}, ["actions/checkout"], {"": "0" * 40},
+                    {"a/b/c": "0" * 40}):
+            with self.subTest(bad=bad):
+                self.assertProblem("action_allow", bad)
+        self.assertEqual(self._problems("action_allow", {"actions/setup-python": "ab" * 20}), [])
+
+    def test_repositories_is_a_non_empty_map_of_owner_and_name(self):
+        for bad in ({}, {"vadgr-skill": "vadgr-skill"}, {"vadgr-skill": "a/b/c"}, {"vadgr-skill": 1},
+                    ["MONTBRAIN/vadgr-skill"], {"": "MONTBRAIN/x"}, {"a/b": "MONTBRAIN/x"}):
+            with self.subTest(bad=bad):
+                self.assertProblem("repositories", bad)
+
+    def test_path_maps_name_held_repositories_and_relative_paths(self):
+        for key in ("set_one_workflows", "set_one_code", "policy_documents", "workflow_migration"):
+            for bad in ({"vadgr-mobile": ["x"]}, {"vadgr-skill": ["/x"]}, {"vadgr-skill": ["a\\b"]},
+                        {"vadgr-skill": ["a/../b"]}, {"vadgr-skill": ["./a"]}, {"vadgr-skill": ["a//b"]},
+                        {"vadgr-skill": [""]}, {"vadgr-skill": ["x", "x"]}, {"vadgr-skill": "x"},
+                        {"vadgr-skill": [1]}, ["x"], {"vadgr-skill": ["a/"*1 + "/"]}, {"vadgr-skill": [".."]}):
+                with self.subTest(key=key, bad=bad):
+                    self.assertProblem(key, bad)
+            with self.subTest(key=key, good=True):
+                self.assertEqual(self._problems(key, {"vadgr-skill": ["verify/", "a/b.py"]}), [])
+
+    def test_gate_repository_is_a_held_name(self):
+        for bad in ("vadgr-mobile", "", 1, None, ["vadgr-skill"]):
+            with self.subTest(bad=bad):
+                self.assertProblem("gate_repository", bad)
+
+    def test_decision_register_shape(self):
+        good = {"repo": "vadgr-docs", "path": "PLANS.md", "heading": "# Part 2: the decision register"}
+        self.assertEqual(self._problems("decision_register", dict(good, heading=None)), [])
+        for bad in (dict(good, path=None), dict(good, extra=1), {"repo": "vadgr-docs", "path": "PLANS.md"},
+                    dict(good, heading=""), dict(good, heading=True), dict(good, repo="vadgr-mobile"),
+                    dict(good, path="/PLANS.md"), "PLANS.md", None):
+            with self.subTest(bad=bad):
+                self.assertProblem("decision_register", bad)
+
+    def test_plan_shape(self):
+        good = {"repo": "vadgr-docs", "plans": "PLANS.md", "progress": "PROGRESS.md"}
+        for bad in ({"repo": "vadgr-docs", "plans": "PLANS.md"}, dict(good, extra="x"), dict(good, plans=True),
+                    dict(good, repo="vadgr-mobile"), dict(good, progress="a/../PROGRESS.md"), None):
+            with self.subTest(bad=bad):
+                self.assertProblem("plan", bad)
+
+    def test_a_wrong_shape_is_a_problem_never_an_error(self):
+        for key in SET_ONE:
+            for bad in (True, 1, None, [], {}, "x", [[]], {"x": {}}):
+                with self.subTest(key=key, bad=bad):
+                    self.assertIsInstance(self._problems(key, bad), list)
 
 
 class HostMapValidationTests(unittest.TestCase):

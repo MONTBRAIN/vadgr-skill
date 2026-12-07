@@ -102,3 +102,31 @@ class RemoteCase(unittest.TestCase):
         probe = Ledger(self.tmp / ("probe-" + host_id), "probe-" + host_id, self.remote_url)
         probe.create_or_join(None)
         return probe.records(host_id)
+
+
+# The set one constants a valid constants file carries beside the timing defaults: an example of
+# the owner's shapes, not his values.
+SET_ONE = {
+    "python": "3.12",
+    "expression_allow": ["github.repository", "github.run_id"],
+    "action_allow": {"actions/checkout": "0" * 40},
+    "set_two_environments": [],
+    "script_tools": [],
+    "script_modules": [],
+    "script_expressions": [],
+    "script_env": [],
+    "repositories": {"vadgr-skill": "MONTBRAIN/vadgr-skill", "vadgr-docs": "MONTBRAIN/vadgr-docs"},
+    "set_one_workflows": {"vadgr-skill": [".github/workflows/secret-scan.yml"]},
+    "set_one_code": {"vadgr-skill": ["verify/", "oracle/"]},
+    "policy_documents": {"vadgr-docs": ["general/ENGINEERING.md", "AGENTS.md"]},
+    "workflow_migration": {},
+    "gate_repository": "vadgr-skill",
+    "decision_register": {"repo": "vadgr-docs", "path": "PLANS.md", "heading": "# Part 2: the decision register"},
+    "plan": {"repo": "vadgr-docs", "plans": "PLANS.md", "progress": "PROGRESS.md"},
+}
+
+
+def full_constants(**changes) -> dict:
+    """A valid constants file: the timing defaults, the set one example, then the changes."""
+    from ledger.control import DEFAULT_CONSTANTS
+    return {**DEFAULT_CONSTANTS, **SET_ONE, **changes}
