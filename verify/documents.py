@@ -13,7 +13,7 @@ _SPLIT = re.compile(r"(?<!\\)\|")
 _WHERE = "## Where each repo is now"
 _ONE_VERSION = re.compile(r"\**`(\d+\.\d+\.\d+)`\**")
 _VERSIONS = re.compile(r"`(\d+\.\d+\.\d+)`")
-_URL = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/(\d+)")
+_URL = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/([0-9]+)")
 
 
 class Unreadable(ValueError):
