@@ -203,6 +203,10 @@ class RegisterTests(unittest.TestCase):
         head = changed("| Repository | Existing | Existing | Planned |\n",
                        "| Repository | Existing | Existing | Planned |\n\n| Status | x |\n|---|---|\n| Released | `9.9.9` |\n")
         self.assertEqual(plan(head), ([], []))
+        other = "| Status | `vadgr` | `vadgr-mobile` | `vadgr-cloud` |\n|---|---|---|---|\n| Released | `0.4.9` | - | n/a |\n"
+        moved = changed("| Status | `vadgr`", "| State | `vadgr`")
+        for head in (moved.replace("# Plan\n", "# Plan\n\n" + other), moved + "\n## Notes\n\n" + other):
+            self.assertEqual(plan(head), ([["register", "table"]], []))
 
 
 PROGRESS = """# Progress
@@ -216,6 +220,7 @@ PROGRESS = """# Progress
 | 1 | a | `0.4.9` | - | done |
 
 Shipped in https://github.com/o/vadgr/pull/5.
+An old line names https://github.com/o/vadgr/pull/11.
 """
 
 
@@ -280,6 +285,21 @@ class ProgressTests(unittest.TestCase):
 
     def test_a_head_that_cannot_be_read_is_refused(self):
         self.assertEqual(progress(PROGRESS + "```\n"), [("PROGRESS.md", "a code fence does not close")])
+
+    def test_an_unchanged_line_is_not_read(self):
+        self.assertEqual(progress(PROGRESS), [])
+
+    def test_the_headers_are_read_with_case_ignored_and_only_a_state_table_is_an_iteration_table(self):
+        head = PROGRESS + "\n| Repo | Released |\n|---|---|\n| vadgr | `0.5.0` |\n"
+        self.assertEqual(progress(head), [("PROGRESS.md", "line 16: vadgr 0.5.0 is not released")])
+        head = PROGRESS + "\n| # | iteration | `vadgr` | how it ends |\n|---|---|---|---|\n| 2 | b | `0.5.0` | done |\n"
+        self.assertEqual(progress(head), [])
+
+    def test_a_cut_release_list_refuses_what_it_cannot_decide(self):
+        full = {at("repos/o/vadgr/releases?", p): ok([release(f"0.{p}.{k}") for k in range(PAGE)]) for p in range(1, PAGES + 1)}
+        f = facts(releases={"vadgr": full}, pulls={"vadgr": PULLED})
+        self.assertEqual(progress(added("| vadgr | `9.9.9` | y |"), f),
+                         [("PROGRESS.md", "line 6: vadgr 9.9.9: beyond the 20 pages read")])
 
 
 if __name__ == "__main__":

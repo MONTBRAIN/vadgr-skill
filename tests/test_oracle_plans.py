@@ -39,6 +39,11 @@ class PlansTests(unittest.TestCase):
             P.Row(1, ("1", "third", "`2.1.0`", "`2.2.0`", "`2.3.0`", "v")),
         ])
         self.assertEqual(P.rows("# Plan\n"), [])
+        self.assertEqual(P.rows("## Notes\n\n### The iterations in this phase\n\n| # | x |\n|---|---|\n"), [])
+
+    def test_a_table_with_no_header_in_a_later_phase_names_no_iteration(self):
+        plan = PLANS + "\n## Phase 2: Third\n\n### The iterations in this phase\n\n| 1 | fourth | `3.0.0` | - | - | u |\n"
+        self.assertEqual([i.name for i in P.iterations(plan)], [i.name for i in P.iterations(PLANS)])
 
     def test_the_iterations_are_read_from_the_rows(self):
         given = [P.Row(2, ("#", "iteration", "`vadgr`")), P.Row(2, ("4", "x", "`3.0.0`"))]
