@@ -1604,6 +1604,12 @@ class PieceTests(Text):
         refused = flow(step("tool ok"), {"=".join(["d"] * 33): "x"}, allow=TOOLS)[1]
         self.assertIn("more than 32 pieces", refused.get("=".join(["d"] * 33), ""))
 
+    def test_a_name_longer_than_a_file_system_holds_is_refused(self):
+        long, ok = "t/" + "n" * 256 + ".sh", "t/" + "n" * 255
+        refused = flow(step("tool ok"), {long: "x", ok: "x"}, allow=TOOLS)[1]
+        self.assertIn("longer than 255 characters", refused.get(long, ""))
+        self.assertNotIn(ok, refused)
+
     def test_a_deep_tree_is_read_in_a_moment(self):
         import time
         files = {"/".join(["a"] * k) + "/x": "x" for k in range(1, 32)}
