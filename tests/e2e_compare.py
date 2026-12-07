@@ -5,11 +5,14 @@ patterns over the text, the workflow enumerator and the closure over one tree, p
 copies of the real trees, the merged history, and the command over real manifests. Nothing is
 written on GitHub.
 
-    python tests/e2e_compare.py --evidence <dir> [--cache <dir>] [--skill-at <commit>] [--history <n>]
+    python tests/e2e_compare.py --evidence <dir> --fixture <file> [--cache <dir>] [--skill-at <commit>]
+        [--history <n>]
 
-`--cache` keeps the fetched files by their git object id. `--skill-at` reads this repository's tip
-at a commit of this checkout, through git, in place of its default branch on GitHub. `--history`
-is the number of merged pull requests read for each repository, 20 unless given.
+`--fixture` is a JSON file that states the owner's constants which name documents and file lists:
+`policy_documents`, `decision_register`, `plan` and `workflow_migration`. `--cache` keeps the fetched
+files by their git object id. `--skill-at` reads this repository's tip at a commit of this checkout,
+through git, in place of its default branch on GitHub. `--history` is the number of merged pull
+requests read for each repository, 20 unless given.
 """
 
 from __future__ import annotations
@@ -32,7 +35,7 @@ sys.path.insert(0, str(SKILL))
 
 from commands.clones import remove_tree  # noqa: E402
 from oracle.answers import PAGE, PAGES  # noqa: E402
-from oracle.plans import iterations, rows  # noqa: E402
+from oracle.plans import _IN_PHASE, iterations, rows  # noqa: E402
 from tests.e2e_closure import ACTIONS, EXPRESSIONS, _git_blob  # noqa: E402
 from tests.pair_world import head  # noqa: E402
 from verify import runbooks  # noqa: E402
@@ -51,15 +54,6 @@ DOCS, SKILL_REPO = "vadgr-docs", "vadgr-skill"
 FOLDER = ".github/workflows/"
 PIN = "3.12"
 LOGIN = "owner"
-# The workflow files the migration names, by repository.
-MIGRATION = {
-    "vadgr": ["candidate.yml", "native-wheels.yml", "certificate-inspection.yml", "ci.yml", "unsigned-windows-preparation.yml",
-              "secret-scan.yml"],
-    "vadgr-computer-use": ["profile-wheels.yml", "publish.yml", "test.yml", "development-profile.yml",
-                           "profile-review-inputs.yml", "secret-scan.yml"],
-    "vadgr-mobile": ["release.yml", "goldens.yml", "ci.yml", "secret-scan.yml"],
-    "vadgr-docs": ["mockup-format.yml", "secret-scan.yml"],
-}
 # What the real runbooks are known to hold.
 NO_CELL = {("vadgr-computer-use", v) for v in ("0.4.0", "0.4.1", "0.5.0", "0.6.0", "0.6.1", "0.7.0")}
 RECORD_ONLY = {("vadgr", "0.4.5"), ("vadgr-computer-use", "0.6.6")}
@@ -169,7 +163,7 @@ def count_cells(body: str) -> list[str]:
     return sorted(ids)
 
 
-def main(evidence: Path, cache: Path | None, skill_at: str | None, history: int) -> int:
+def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None, history: int) -> int:
     commit, dirty = head()
     run_id = "compare-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out = evidence / run_id
@@ -319,11 +313,8 @@ def main(evidence: Path, cache: Path | None, skill_at: str | None, history: int)
                      "set_one_workflows": {n: [f"{FOLDER}secret-scan.yml"] for n in NAMES},
                      "set_one_code": {SKILL_REPO: ["verify/", "oracle/"]}, "python": PIN,
                      "script_tools": [], "script_modules": [], "script_expressions": [], "script_env": [],
-                     "repositories": repositories, "gate_repository": SKILL_REPO,
-                     "policy_documents": {n: ["AGENTS.md", "CLAUDE.md"] for n in NAMES},
-                     "plan": {"repo": DOCS, "plans": "PLANS.md", "progress": "PROGRESS.md"},
-                     "workflow_migration": {n: [FOLDER + f for f in fs] for n, fs in MIGRATION.items()}}
-        constants["policy_documents"][DOCS] = ["general/ENGINEERING.md", "AGENTS.md", "CLAUDE.md"]
+                     "repositories": repositories, "gate_repository": SKILL_REPO, **fixture}
+        plans_path, progress_path = constants["plan"]["plans"], constants["plan"]["progress"]
         rules = Rules.of(constants)
         trees: dict = {}
         for name in NAMES:
@@ -339,9 +330,7 @@ def main(evidence: Path, cache: Path | None, skill_at: str | None, history: int)
                 files = tree_at(full, sha)
                 tips[name] = {"branch": branch, "commit": sha, "files": len(files)}
             trees[name] = files
-        plan_text = text(trees[DOCS]["PLANS.md"].data)
-        rulings = next(line for line in split(plan_text) if line.startswith("# Part 2"))
-        constants["decision_register"] = {"repo": DOCS, "path": "PLANS.md", "heading": rulings}
+        plan_text = text(trees[DOCS][plans_path].data)
         for n in NAMES:
             tips[n].setdefault("facts_at", tips[n]["commit"])
         facts_at = {n: Facts(Stored(answers(n, tips[n]["branch"], tips[n]["facts_at"])), repositories) for n in NAMES}
@@ -374,7 +363,7 @@ def main(evidence: Path, cache: Path | None, skill_at: str | None, history: int)
                 if any(re.match(r"#{1,6} .*results", line, re.I) for line in body.split("\n")) and not book.matrix:
                     empty_matrix.append(f"{name} {version}")
                 books[(name, version)] = len(book.cells)
-        progress = text(trees[DOCS]["PROGRESS.md"].data)
+        progress = text(trees[DOCS][progress_path].data)
         every = split(progress)
         found_tables = tables(every, fenced(every))
         shipped = [t for t in found_tables if [h.lower() for h in t.header[:2]] == ["repo", "released"]]
@@ -382,7 +371,7 @@ def main(evidence: Path, cache: Path | None, skill_at: str | None, history: int)
                   and t.header[-1].lower() == "state"]
         register_found = True
         try:
-            compare_plan("PLANS.md", plan_text, plan_text, facts_at[DOCS], repositories)
+            compare_plan(plans_path, plan_text, plan_text, facts_at[DOCS], repositories)
         except Unreadable:
             register_found = False
         own_iterations = sum(1 for r in rows(plan_text) if r.cells and r.cells[0].isdigit())
@@ -565,13 +554,14 @@ def main(evidence: Path, cache: Path | None, skill_at: str | None, history: int)
         planted["a sentence added to an oracle"] = ({"runbook": path, "line": e + 1, "lost": lost_new(name, got)},
                                                     not lost_new(name, got))
 
-        engineering = text(trees[DOCS]["general/ENGINEERING.md"].data)
+        policy = constants["policy_documents"][DOCS][0]
+        engineering = text(trees[DOCS][policy].data)
         eng_lines = split(engineering)
         drop = next(k for k, line in enumerate(eng_lines) if line.strip() and k > 5 and eng_lines.count(line) == 1)
-        got = plant(DOCS, {"general/ENGINEERING.md": "\n".join(eng_lines[:drop] + eng_lines[drop + 1:]) + "\n"})
-        planted["a line of the engineering document deleted"] = (lost_new(DOCS, got),
-                                                                 ["line", "general/ENGINEERING.md", drop + 1, eng_lines[drop]] in lost_new(DOCS, got))
-        got = plant(DOCS, {"general/ENGINEERING.md": engineering + "A planted line.\n"})
+        got = plant(DOCS, {policy: "\n".join(eng_lines[:drop] + eng_lines[drop + 1:]) + "\n"})
+        planted["a line of a policy document deleted"] = (lost_new(DOCS, got),
+                                                          ["line", policy, drop + 1, eng_lines[drop]] in lost_new(DOCS, got))
+        got = plant(DOCS, {policy: engineering + "A planted line.\n"})
         planted["a line added"] = (lost_new(DOCS, got), not lost_new(DOCS, got))
 
         plan_lines = split(plan_text)
@@ -581,7 +571,7 @@ def main(evidence: Path, cache: Path | None, skill_at: str | None, history: int)
         row_cells[2] = (row_cells[2] + ", `9.9.9`") if row_cells[2] not in ("-", "") else "`9.9.9`"
         changed = list(plan_lines)
         changed[row_line] = "| " + " | ".join(row_cells) + " |"
-        got = plant(DOCS, {"PLANS.md": "\n".join(changed) + "\n"})
+        got = plant(DOCS, {plans_path: "\n".join(changed) + "\n"})
         planted["a minor added to an iteration row"] = (lost_new(DOCS, got)[:3], any(x[0] == "plan" for x in lost_new(DOCS, got)))
 
         where = next(k for k, line in enumerate(plan_lines) if line == "## Where each repo is now")
@@ -596,13 +586,13 @@ def main(evidence: Path, cache: Path | None, skill_at: str | None, history: int)
                                 for c in header[1:]]
         changed = list(plan_lines)
         changed[released_at] = "| " + " | ".join(fresh) + " |"
-        got = plant(DOCS, {"PLANS.md": "\n".join(changed) + "\n"})
+        got = plant(DOCS, {plans_path: "\n".join(changed) + "\n"})
         register_refusals = [r for r in got.refused if "version register" in r[1]]
         planted["Released set to each newest tag"] = ({"cells": fresh, "refused": register_refusals}, not register_refusals)
         wrong = list(fresh)
         wrong[1] = "`0.99.0`"
         changed[released_at] = "| " + " | ".join(wrong) + " |"
-        got = plant(DOCS, {"PLANS.md": "\n".join(changed) + "\n"})
+        got = plant(DOCS, {plans_path: "\n".join(changed) + "\n"})
         register_refusals = [r for r in got.refused if "version register" in r[1]]
         planted["Released set to 0.99.0"] = (register_refusals, any("`0.99.0`" in r[1] for r in register_refusals))
         cell("E2E-GC3 the planted changes",
@@ -613,6 +603,42 @@ def main(evidence: Path, cache: Path | None, skill_at: str | None, history: int)
 
         # GC4: the merged history.
         histories, failures = {}, []
+
+        def iteration_lines(body: str) -> list:
+            """The driver's own reading of the plan's iteration rows: each line that starts with | under
+            an iterations heading, outside a code fence, with the heading it lies under."""
+            out_, inside, under, fence_ = [], False, None, False
+            for line in body.split("\n"):
+                if _FENCE.match(line):
+                    fence_ = not fence_
+                    continue
+                if fence_:
+                    continue
+                if line.startswith("#"):
+                    inside = line.strip() == _IN_PHASE
+                    under = line if line.startswith("## ") else under
+                elif inside and line.startswith("|"):
+                    out_.append((under, line.strip()))
+            return out_
+
+        def released_lines(body: str) -> list:
+            return [line.strip() for line in body.split("\n") if line.startswith("| Released")]
+
+        def one_pr(name: str, full: str, number, sha: str, merged_at: str, parent: str | None = None) -> dict:
+            parent = parent or gh(f"repos/{full}/commits/{sha}")["parents"][0]["sha"]
+            before, after = tree_at(full, parent), tree_at(full, sha)
+            facts = Facts(Stored(answers(name, tips[name]["branch"], sha, until=merged_at)), repositories)
+            result = compare(name, before, after, facts, tips[name]["branch"], sha, constants, LOGIN, None)
+            entry = {"number": number, "lost": len(result.lost), "refused": len(result.refused),
+                     "owner": len(result.owner), "waived": len(result.waived)}
+            if name == DOCS and plans_path in before and plans_path in after and before[plans_path] != after[plans_path]:
+                was, now = text(before[plans_path].data), text(after[plans_path].data)
+                entry["iteration_rows_changed"] = iteration_lines(was) != iteration_lines(now)
+                entry["plan_lost"] = any(x[0] == "plan" for x in result.lost)
+                entry["released_changed"] = released_lines(was) != released_lines(now)
+                entry["register_refused"] = [r for r in result.refused if "version register" in r[1]]
+            return entry
+
         for name in [DOCS, SKILL_REPO, *PRODUCTS]:
             full = repositories[name]
             closed = gh(f"repos/{full}/pulls?state=closed&sort=updated&direction=desc&per_page=100")
@@ -620,36 +646,72 @@ def main(evidence: Path, cache: Path | None, skill_at: str | None, history: int)
                             key=lambda p: p["merged_at"], reverse=True)[:history]
             seen = []
             for pr in merged:
-                sha = pr["merge_commit_sha"]
                 try:
-                    parent = gh(f"repos/{full}/commits/{sha}")["parents"][0]["sha"]
-                    before, after = tree_at(full, parent), tree_at(full, sha)
-                    facts = Facts(Stored(answers(name, tips[name]["branch"], sha, until=pr["merged_at"])), repositories)
-                    result = compare(name, before, after, facts, tips[name]["branch"], sha, constants, LOGIN, None)
+                    seen.append(one_pr(name, full, pr["number"], pr["merge_commit_sha"], pr["merged_at"]))
                 except Exception as e:  # noqa: BLE001 - the driver records every failure as observed
                     failures.append(f"{name} #{pr['number']}: {type(e).__name__}: {e}"[:300])
-                    continue
-                entry = {"number": pr["number"], "lost": len(result.lost), "refused": len(result.refused),
-                         "owner": len(result.owner), "waived": len(result.waived)}
-                if name == DOCS and "PLANS.md" in before and "PLANS.md" in after and before["PLANS.md"] != after["PLANS.md"]:
-                    was, now = text(before["PLANS.md"].data), text(after["PLANS.md"].data)
-                    rows_changed = [r.cells for r in rows(was)] != [r.cells for r in rows(now)]
-                    released_changed = [r for r in split(was) if r.startswith("| Released")] != \
-                        [r for r in split(now) if r.startswith("| Released")]
-                    entry["iteration_rows_changed"] = rows_changed
-                    entry["plan_lost"] = any(x[0] == "plan" for x in result.lost)
-                    entry["released_changed"] = released_changed
-                    entry["register_refused"] = [r for r in result.refused if "version register" in r[1]]
-                seen.append(entry)
             histories[name] = {"merged_read": len(merged), "compared": len(seen), "results": seen}
-        plan_ok = all(e.get("plan_lost") for h in histories.values() for e in h["results"] if e.get("iteration_rows_changed"))
-        register_ok = all(not e.get("register_refused") for h in histories.values() for e in h["results"]
-                          if e.get("released_changed"))
+
+        # Further back in the documents: commits of the default branch that change the plan, newest first,
+        # until three change an iteration row and three change Released, or 1500 calls are spent.
+        full = repositories[DOCS]
+        deeper: dict = {"examined": 0, "rows": [], "released": [], "ended": None}
+        recent = {e["number"] for e in histories[DOCS]["results"]}
+        spent_from = calls["api"]
+
+        def plan_at(sha: str) -> str:
+            body = gh(f"repos/{full}/contents/{plans_path}?ref={sha}")
+            cached = blobs / body["sha"]
+            if not cached.exists() and body.get("encoding") == "base64" and body.get("content"):
+                cached.write_bytes(base64.b64decode(body["content"]))
+            return text(fetcher(full)(body["sha"]))
+
+        page = 1
+        while deeper["ended"] is None:
+            listing = gh(f"repos/{full}/commits?path={plans_path}&sha={tips[DOCS]['branch']}&per_page=100&page={page}")
+            if not listing:
+                deeper["ended"] = "no older commit changes the plan"
+                break
+            for c in listing:
+                if len(deeper["rows"]) >= 3 and len(deeper["released"]) >= 3:
+                    deeper["ended"] = "three of each found"
+                    break
+                if calls["api"] - spent_from >= 1500:
+                    deeper["ended"] = "the budget of 1500 calls is spent"
+                    break
+                number = re.search(r"\(#(\d+)\)\s*$", c["commit"]["message"].split("\n")[0])
+                number = int(number.group(1)) if number else None
+                if number in recent or not c["parents"]:
+                    continue
+                deeper["examined"] += 1
+                parent = c["parents"][0]["sha"]
+                was, now = plan_at(parent), plan_at(c["sha"])
+                rows_changed = iteration_lines(was) != iteration_lines(now)
+                released_changed = released_lines(was) != released_lines(now)
+                if not ((rows_changed and len(deeper["rows"]) < 3) or (released_changed and len(deeper["released"]) < 3)):
+                    continue
+                try:
+                    entry = one_pr(DOCS, full, number, c["sha"], c["commit"]["committer"]["date"], parent)
+                except Exception as e:  # noqa: BLE001 - the driver records every failure as observed
+                    failures.append(f"{DOCS} #{number}: {type(e).__name__}: {e}"[:300])
+                    continue
+                if entry.get("iteration_rows_changed") and len(deeper["rows"]) < 3:
+                    deeper["rows"].append(entry)
+                if entry.get("released_changed") and len(deeper["released"]) < 3:
+                    deeper["released"].append(entry)
+            page += 1
+        deeper["calls"] = calls["api"] - spent_from
+        deeper["found"] = {"iteration_rows": [e["number"] for e in deeper["rows"]],
+                           "released": [e["number"] for e in deeper["released"]]}
+        every_entry = [e for h in histories.values() for e in h["results"]] + deeper["rows"] + deeper["released"]
+        plan_ok = all(e.get("plan_lost") for e in every_entry if e.get("iteration_rows_changed"))
+        register_ok = all(not e.get("register_refused") for e in every_entry if e.get("released_changed"))
         cell("E2E-GC4 the merged history",
-             f"the last {history} merged pull requests of the documents, this repository and each product, each compared "
-             "base to merge commit with the facts limited to that time; every change of an iteration row is lost, and "
-             "every change of Released to a published release is not refused",
-             {"history": histories, "failures": failures, "plan_rows_ok": plan_ok, "register_ok": register_ok},
+             f"the last {history} merged pull requests of the documents, this repository and each product, and older pull "
+             "requests of the documents up to three that change an iteration row and three that change Released, each "
+             "compared base to merge commit with the facts limited to that time; every change of an iteration row is "
+             "lost, and every change of Released to a published release is not refused",
+             {"history": histories, "deeper": deeper, "failures": failures, "plan_rows_ok": plan_ok, "register_ok": register_ok},
              not failures and plan_ok and register_ok and all(h["compared"] == min(history, h["merged_read"]) for h in histories.values()))
 
         # GC5: the required checks.
@@ -716,8 +778,13 @@ def main(evidence: Path, cache: Path | None, skill_at: str | None, history: int)
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--evidence", type=Path, required=True)
+    parser.add_argument("--fixture", type=Path, required=True, help="the owner's constants that name documents")
     parser.add_argument("--cache", type=Path)
     parser.add_argument("--skill-at", help="read this repository's tip at a commit of this checkout")
     parser.add_argument("--history", type=int, default=20)
     args = parser.parse_args()
-    sys.exit(main(args.evidence, args.cache, args.skill_at, args.history))
+    owner = json.loads(args.fixture.read_bytes().decode("utf-8"))
+    missing = {"policy_documents", "decision_register", "plan", "workflow_migration"} - set(owner)
+    if missing:
+        sys.exit(f"the fixture lacks {sorted(missing)}")
+    sys.exit(main(args.evidence, owner, args.cache, args.skill_at, args.history))
