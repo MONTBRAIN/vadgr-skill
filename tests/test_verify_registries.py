@@ -30,7 +30,7 @@ CELL_GATES = {("suites", "vadgr"): ("vadgr-test",), ("suites", "vadgr-mobile"): 
               ("format", "vadgr"): ("vadgr-fmt",)}
 NONE = {("format", "vadgr-mobile"): "this repository has no formatter check"}
 _SUBJECT = re.compile(r"\\A(feat|fix): \\S")
-_PRIVATE = re.compile(r"vadgr-docs", re.IGNORECASE)
+_PRIVATE = re.compile(r"private-notes", re.IGNORECASE)
 _NO_CODE = re.compile(r"(^|/)tests/", re.MULTILINE | re.IGNORECASE)
 _TESTS = re.compile(r"(^|/)tests/")
 
@@ -113,7 +113,7 @@ class RegistryTests(unittest.TestCase):
             g(REPO, "not-exempt", "format", "vadgr"),
             g(REPO, "public", "vadgr"), g(REPO, "public", "vadgr-computer-use"),
             g(REPO, "pattern", "subject", "\\A(feat|fix): \\S", ""),
-            g(REPO, "pattern", "private", "vadgr-docs", "IGNORECASE"),
+            g(REPO, "pattern", "private", "private-notes", "IGNORECASE"),
             g(REPO, "pattern", "no_code", "(^|/)tests/", "IGNORECASE|MULTILINE"),
             g(REPO, "pattern", "tests", "(^|/)tests/", "")})
 
@@ -155,8 +155,8 @@ class RegistryTests(unittest.TestCase):
                          {g(MODE, "decides", "DISMISSED")})
         self.assertEqual(self.lost(MODE, MODE_TEXT, MODE_TEXT.replace("FIVE = 5", "FIVE = 3")),
                          {g(MODE, "successful-a-iterations", "5")})
-        self.assertEqual(self.lost(REPO, REPO_TEXT, REPO_TEXT.replace('"vadgr-docs", re.IGNORECASE)', '"vadgr-docs", re.ASCII)')),
-                         {g(REPO, "pattern", "private", "vadgr-docs", "IGNORECASE")})
+        self.assertEqual(self.lost(REPO, REPO_TEXT, REPO_TEXT.replace('"private-notes", re.IGNORECASE)', '"private-notes", re.ASCII)')),
+                         {g(REPO, "pattern", "private", "private-notes", "IGNORECASE")})
 
     def test_a_gate_added_to_required_loses_nothing(self):
         head = ITEMS_TEXT.replace('("code-review",)}', '("code-review", "ci")}')
@@ -208,7 +208,7 @@ class RegistryTests(unittest.TestCase):
     def test_a_pattern_with_no_flag_one_flag_and_two(self):
         ids = derive(REPO, REPO_TEXT)
         self.assertIn(g(REPO, "pattern", "tests", "(^|/)tests/", ""), ids)
-        self.assertIn(g(REPO, "pattern", "private", "vadgr-docs", "IGNORECASE"), ids)
+        self.assertIn(g(REPO, "pattern", "private", "private-notes", "IGNORECASE"), ids)
         self.assertIn(g(REPO, "pattern", "no_code", "(^|/)tests/", "IGNORECASE|MULTILINE"), ids)
         three = REPO_TEXT.replace("re.MULTILINE | re.IGNORECASE", "(re.VERBOSE | re.DOTALL) | re.ASCII")
         self.assertIn(g(REPO, "pattern", "no_code", "(^|/)tests/", "ASCII|DOTALL|VERBOSE"), derive(REPO, three))
@@ -268,17 +268,60 @@ class RegistryTests(unittest.TestCase):
             with self.subTest(extra=extra):
                 self.refused(ITEMS, ITEMS_TEXT + extra, "REQUIRED")
         for method in ("append", "extend", "insert", "add", "update", "setdefault", "pop", "popitem", "remove",
-                       "discard", "clear", "sort", "reverse"):
+                       "discard", "clear", "sort", "reverse", "difference_update", "intersection_update",
+                       "symmetric_difference_update", "__setitem__", "__delitem__", "__ior__", "copy"):
             with self.subTest(method=method):
                 self.refused(ITEMS, ITEMS_TEXT + f"BY_ANOTHER.{method}()\n", "BY_ANOTHER")
+        self.refused(ITEMS, ITEMS_TEXT + "f = BY_ANOTHER.clear\n", "BY_ANOTHER")
+
+    def test_a_keys_registry_and_a_pattern_bound_again_or_changed_are_refused(self):
+        for extra in ('GATES["x"] = print\n', 'del GATES["suites"]\n', 'GATES.pop("suites")\n',
+                      'GATES.__setitem__("x", print)\n', "def f(GATES):\n    pass\n"):
+            with self.subTest(extra=extra):
+                self.refused(REPO, REPO_TEXT + extra, "GATES")
+        for extra in ("def f(_TESTS):\n    pass\n", "_TESTS = None\n", "del _TESTS\n", "async def _TESTS():\n    pass\n"):
+            with self.subTest(extra=extra):
+                self.refused(REPO, REPO_TEXT + extra, "_TESTS")
+        self.refused(ITEMS, ITEMS_TEXT + "async def REQUIRED():\n    pass\n", "REQUIRED")
+
+    def test_re_is_used_only_to_read_one_of_its_attributes(self):
+        for extra in ("re.compile = None\n", "re.IGNORECASE = 0\n", "del re.compile\n", "re.compile += 1\n",
+                      'setattr(re, "compile", print)\n', "x = re\n", "print(re)\n", 're.__dict__["compile"] = print\n',
+                      're.__setattr__("compile", print)\n', "re.compile.__code__ = None\n", "re.purge()\n",
+                      "x = re.compile.__name__\n"):
+            with self.subTest(extra=extra):
+                self.refused(REPO, REPO_TEXT + extra, "re.")
+        self.assertEqual(derive(REPO, REPO_TEXT + 'x = re.search("a", "b")\ny = re.escape("c")\n'),
+                         derive(REPO, REPO_TEXT))
 
     def test_a_read_of_a_registry_is_not_a_change(self):
-        text = ITEMS_TEXT + 'x = REQUIRED.get(("a", "b"))\ny = REQUIRED[("planned", "designed")]\nz = list(STEPS)\n'
+        text = (ITEMS_TEXT + 'x = REQUIRED.get(("a", "b"))\ny = REQUIRED[("planned", "designed")]\nz = list(STEPS)\n'
+                "w = list(REQUIRED.items()) + list(REQUIRED.keys()) + list(REQUIRED.values())\n"
+                'v = STEPS.count("red") + STEPS.index("red")\n')
         self.assertEqual(derive(ITEMS, text), derive(ITEMS, ITEMS_TEXT))
+        self.assertTrue(derive(REPO, REPO_TEXT + 'x = _TESTS.search("tests/a") or _SUBJECT.match("fix: a")\n'))
 
     def test_a_change_through_another_name_is_the_review_checks(self):
-        text = ITEMS_TEXT + "x = BY_ANOTHER\nx.clear()\n"
-        self.assertEqual(derive(ITEMS, text), derive(ITEMS, ITEMS_TEXT))
+        for extra in ("x = BY_ANOTHER\nx.clear()\n", "set.clear(BY_ANOTHER)\n", 'getattr(BY_ANOTHER, "clear")()\n'):
+            with self.subTest(extra=extra):
+                self.assertEqual(derive(ITEMS, ITEMS_TEXT + extra), derive(ITEMS, ITEMS_TEXT))
+
+    def test_a_script_nested_too_deep_or_with_a_number_too_long_is_refused(self):
+        for extra in ("x = " + "+".join(["1"] * 5000) + "\n", "x = " + "-" * 100000 + "1\n",
+                      "x = a" + ".b" * 5000 + "\n"):
+            with self.subTest(extra=extra[:20]):
+                self.refused(MODE, MODE_TEXT + extra, "deep")
+        flags = " | ".join(["re.ASCII"] * 3000)
+        self.refused(REPO, REPO_TEXT.replace('_TESTS = re.compile(r"(^|/)tests/")', f'_TESTS = re.compile(r"x", {flags})'),
+                     "deep")
+        self.refused(MODE, MODE_TEXT.replace("FIVE = 5", "FIVE = 0x" + "f" * 20000), "FIVE")
+
+    def test_a_text_the_parser_refuses_as_a_value_is_refused(self):
+        self.refused(MODE, MODE_TEXT + "x = '\ud800'\n", "parse")
+
+    def test_signed_numbers_of_each_kind_are_plain(self):
+        text = REPO_TEXT.replace('"this repository has no formatter check"}', "(-1.5, -2j, +3, b'x')}")
+        self.assertTrue(derive(REPO, text))
 
     def test_a_star_import_at_any_depth_is_refused(self):
         self.refused(ITEMS, "from gates.extra import *\n" + ITEMS_TEXT, "star import")
@@ -302,7 +345,7 @@ class RegistryTests(unittest.TestCase):
         self.refused(MODE, MODE_TEXT.replace("FIVE = 5", "FIVE = ~5"), "FIVE")
 
     def test_a_flag_of_another_module_is_refused(self):
-        self.refused(REPO, REPO_TEXT.replace('"vadgr-docs", re.IGNORECASE)', '"vadgr-docs", os.IGNORECASE)'), "_PRIVATE")
+        self.refused(REPO, REPO_TEXT.replace('"private-notes", re.IGNORECASE)', '"private-notes", os.IGNORECASE)'), "_PRIVATE")
 
     def test_transitions_from_a_key_that_is_no_state_is_refused(self):
         self.refused(ITEMS, ITEMS_TEXT.replace('TRANSITIONS = {"planned"', 'TRANSITIONS = {1: ("x",), "planned"'),
