@@ -181,20 +181,28 @@ _LONGEST_NAME = max(len(n) for n in _INTERPRETER_WORDS | _RUNS_TEXT | _RUNNERS |
 
 
 def _pieces(text: str) -> list:
-    """A word or a tree path as the rule reads it: piece, character, piece, ..., piece, cut at `/`, `=`, `,`,
-    `:`, `@` and `+`. Each piece loses its trailing dots and spaces, as a Windows runner drops them at a
-    name's end and a tool that splits the word may leave them at a piece's end, and a piece left empty
-    between two `/` goes with one of them, as `./` and `//` name nothing. Every step acts on one piece, so
-    the reading of a run of pieces does not depend on the pieces around it."""
+    """A word or a tree path as the rule reads it: piece, character, piece, ..., piece, as `_written` gives it."""
+    return _written(text)[0]
+
+
+def _written(text: str) -> tuple:
+    """A word or a tree path as the rule reads it, and beside it each piece as written: piece, character,
+    piece, ..., piece, cut at `/`, `=`, `,`, `:`, `@` and `+`. Each piece loses its trailing dots and spaces,
+    as a Windows runner drops them at a name's end and a tool that splits the word may leave them at a
+    piece's end, and a piece left empty between two `/` goes with one of them, as `./` and `//` name
+    nothing. Every step acts on one piece, so the reading of a run of pieces does not depend on the pieces
+    around it; the pieces as written stand at the same places, so a check of what was dropped reads the
+    piece it checks."""
     tokens = _TOKENS.split(text)
-    out = [tokens[0].rstrip(". ")]
+    out, raw = [tokens[0].rstrip(". ")], [tokens[0]]
     for k in range(1, len(tokens), 2):
         separator, piece = tokens[k], tokens[k + 1].rstrip(". ")
         if separator == "/" and out[-1] == "" and len(out) > 1 and out[-2] == "/":
-            out[-1] = piece
+            out[-1], raw[-1] = piece, tokens[k + 1]
         else:
             out += [separator, piece]
-    return out
+            raw += [separator, tokens[k + 1]]
+    return out, raw
 
 
 def _name_forms(value: str) -> list:
@@ -821,9 +829,9 @@ class _Walk:
         holds a variable equals only a piece written the same. A piece of two dots or more does not fit:
         what `..` names once a tool splits the word is more than the rule can know."""
         text = word.replace("\\", "/")
-        if _DOTS.search(text) or self._dotted_option(_TOKENS.split(text)):
+        if _DOTS.search(text):
             raise _Unfit(f"{word}: a piece of dots only, which the rule does not resolve")
-        tokens = _pieces(text.lower())
+        tokens, raw = _written(text.lower())
         starts = [0] + [k + 1 for k in range(1, len(tokens), 2) if tokens[k] != "/"]
         found = []
         for i in range(0, len(tokens), 2):
@@ -831,43 +839,29 @@ class _Walk:
         for at in starts:
             if folder:
                 found += self._from(folder, tokens, at, extensions)
-            found += self._options(tokens, at, folder, extensions)
+            found += self._options(tokens, raw, at, folder, extensions, word)
         return list(dict.fromkeys(found))
 
-    @staticmethod
-    def _dotted_option(raw: list) -> bool:
-        """Whether a value of the word, as written, leaves two dots or more once an option's sign and its
-        letters and digits are taken off, as `-e../x.sh` does: an option form would read that `..` as dots
-        a piece loses, where the tool reads a parent folder."""
-        starts = [0] + [k + 1 for k in range(1, len(raw), 2) if raw[k] != "/"]
-        for at in starts:
-            rests = []
-            if raw[at][:1] == "-":
-                rests.append(raw[at][1:])
-            if at and raw[at - 1] == "+":
-                rests.append(raw[at])
-            if raw[at] == "" and at + 2 < len(raw) and raw[at + 1] == "/":
-                rests.append(raw[at + 2])
-            for rest in rests:
-                left = rest[re.match(r"[A-Za-z0-9]*", rest).end():]
-                if len(left) >= 2 and left.strip(".") == "":
-                    return True
-        return False
-
-    def _options(self, tokens: list, at: int, folder: str, extensions: tuple) -> list:
+    def _options(self, tokens: list, raw: list, at: int, folder: str, extensions: tuple, word: str) -> list:
         """The value whose first piece is at place `at` of the tokens, read as an option with its value joined:
         after its own `-`, after the `+` before it, or after a leading `/`. Each form is its first piece without
         the sign and a count of the letters and digits, and walks on into the word's next pieces; only the
-        counts that leave a first piece no longer than the longest piece of the tree are read."""
-        signed = []                 # each place where a sign's letters start, and the piece they start
+        counts that leave a first piece no longer than the longest piece of the tree are read. A value that
+        leaves two dots or more as written, once the sign and its letters and digits are taken off, as
+        `-e../x.sh` does, does not fit: the form would read as dots a piece loses what the tool reads as a
+        parent folder."""
+        signed = []                 # each place where a sign's letters start, the piece they start, as written
         if tokens[at][:1] == "-":
-            signed.append((at, tokens[at][1:]))
+            signed.append((at, tokens[at][1:], raw[at][1:]))
         if at and tokens[at - 1] == "+":
-            signed.append((at, tokens[at]))
+            signed.append((at, tokens[at], raw[at]))
         if tokens[at] == "" and at + 2 < len(tokens) and tokens[at + 1] == "/":
-            signed.append((at + 2, tokens[at + 2]))
+            signed.append((at + 2, tokens[at + 2], raw[at + 2]))
         found = []
-        for place, first in signed:
+        for place, first, written in signed:
+            left = written[re.match(r"[a-z0-9]*", written).end():]
+            if len(left) >= 2 and left.strip(".") == "":
+                raise _Unfit(f"{word}: a piece of dots only, which the rule does not resolve")
             letters = re.match(r"[a-z0-9]*", first).end()
             after = tokens[place + 1:place + 1 + 2 * _MOST_PIECES]
             for count in range(max(0, len(first) - self.longest_piece), letters + 1 if letters else 0):
