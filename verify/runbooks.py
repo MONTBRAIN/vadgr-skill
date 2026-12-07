@@ -245,4 +245,9 @@ def _signs(every, fence, found: list[Table], breaks: set, blocks, held: list) ->
     starts = {k for k, _ in blocks}
     out += [(k, f"line {k + 1}: a line that starts **Cell and is not the start of a cell")
             for k, line in enumerate(every) if not fence[k] and line.startswith("**Cell ") and k not in starts]
+    # tables() reads a whole run of pipe lines as one table or as none, so these lines are whole runs.
+    in_a_table = {k for t in found for k in range(t.start, t.end)}
+    piped = [not fence[k] and line.lstrip(" ").startswith("|") and k not in in_a_table for k, line in enumerate(every)]
+    out += [(k, f"line {k + 1}: a run of lines that start with | and make no table")
+            for k in range(len(every)) if piped[k] and not (k and piped[k - 1])]
     return [why for _, why in sorted(out)]
