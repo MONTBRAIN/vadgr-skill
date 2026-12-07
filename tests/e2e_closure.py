@@ -151,7 +151,7 @@ def main(evidence: Path, cache: Path | None = None, skill_at: str | None = None)
         constants = {"expression_allow": EXPRESSIONS, "action_allow": pins, "set_two_environments": [],
                      "set_one_workflows": {f.split("/")[1]: [f"{FOLDER}secret-scan.yml"] for f in REPOS},
                      "set_one_code": CODE, "python": PIN,
-                     # The values the control branch's constants hold: the scan scripts run git, and
+                     # The values the control branch's constants will hold: the scan scripts run git, and
                      # the documents' branch gate runs gh with the token GitHub gives the job.
                      "script_tools": ["gh", "git"], "script_modules": [], "script_expressions": [],
                      "script_env": ["GH_TOKEN"]}
