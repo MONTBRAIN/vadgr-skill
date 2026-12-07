@@ -1684,7 +1684,9 @@ class PieceTests(Text):
         self.unfit("tool -et/./x.sh", more=self.MORE)
 
     def test_a_folder_run_ends_where_a_value_ends(self):
-        found, refused = flow(step("tool a/b", working_directory="scripts"), {"scripts/a": "echo ok\n"}, allow=TOOLS)
+        # `scripts/a` runs, so reaching it would refuse the step.
+        found, refused = flow(step("tool a/b", working_directory="scripts"), {"scripts/a": File("100755", b"x")},
+                              allow=TOOLS)
         self.assertEqual(refused, {})
 
     def test_the_character_between_pieces_must_match(self):
