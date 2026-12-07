@@ -323,7 +323,7 @@ def _set_one(doc: dict, jobs: dict, rules: Rules) -> list:
                 out.append(f"{key}.with.{cache}: a cache is not allowed in set one")
             named = [with_key(given, n) for n in JDK_FILE]
             distribution = with_key(given, "distribution")
-            if distribution is not None and isinstance(given[distribution], str) and fold(given[distribution]) == "jdkfile":
+            if distribution is not None and fold(given[distribution]) == "jdkfile":
                 named.append(distribution)
             out += [f"{key}.with.{k}: installs a file of the workspace as the JDK" for k in named if k is not None]
             action = step.get("uses")

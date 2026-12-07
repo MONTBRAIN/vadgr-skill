@@ -229,6 +229,7 @@ class SetOneTests(unittest.TestCase, Refusals):
         # GitHub hands an action its inputs with case ignored: Cache and Script are cache and script.
         self.has(job([f"- uses: actions/setup-python@{PYTHON}", "  with:", "    Cache: pip"]), "jobs.j.steps[0].with.Cache", "a cache is not allowed")
         self.has(job(["- uses: ./act", "  with:", "    Script: ${{ github.head_ref }}"]), "jobs.j.steps[0].with.Script", "github.head_ref")
+        self.clean(job(["- uses: ./act", "  with:", "    Script:"]))
 
     def test_a_with_key_outside_ascii(self):
         # Python's case functions and the runner's differ outside ASCII: the long s upper-cases to S.
@@ -319,6 +320,8 @@ class ShapeTests(unittest.TestCase, Refusals):
                 w = wf(CLEAN.replace("      - run: make\n", "      - uses: ./act\n        with:\n          cache: a\n          Cache: b\n"), path)
                 self.has(w, "jobs.b.steps[0].with", "differ only in case")
                 self.assertEqual(w.checks, frozenset())
+        # Only ASCII folds: the Kelvin sign lower-cases to k in Python, but it is not the runner's k.
+        self.clean(wf(CLEAN.replace("      - run: make\n", "      - uses: ./act\n        with:\n          token: a\n          toKen: b\n")))
 
     def test_a_subset_refusal_keeps_its_line_and_no_checks(self):
         w = wf("on: push\na: &x y\n")
