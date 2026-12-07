@@ -861,7 +861,7 @@ class _Walk:
         for place, first, written in signed:
             left = written[re.match(r"[a-z0-9]*", written).end():]
             if len(left) >= 2 and left.strip(".") == "":
-                raise _Unfit(f"{word}: a piece of dots only, which the rule does not resolve")
+                raise _Unfit(f"{word}: dots left once an option's sign and letters are taken off, which the rule does not resolve")
             letters = re.match(r"[a-z0-9]*", first).end()
             after = tokens[place + 1:place + 1 + 2 * _MOST_PIECES]
             for count in range(max(0, len(first) - self.longest_piece), letters + 1 if letters else 0):
