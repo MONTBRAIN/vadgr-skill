@@ -1677,6 +1677,23 @@ class PieceTests(Text):
     def test_an_option_form_of_every_count(self):
         self.unfit("tool -e_x.sh", more={"_x.sh": "echo ok\n"})
 
+    def test_an_option_form_walks_on_past_a_cut(self):
+        self.unfit("tool -ec++/x.sh", more={"c++/x.sh": "echo ok\n"})
+
+    def test_an_option_form_is_read_as_a_value(self):
+        self.unfit("tool -et/./x.sh", more=self.MORE)
+
+    def test_a_folder_run_ends_where_a_value_ends(self):
+        found, refused = flow(step("tool a/b", working_directory="scripts"), {"scripts/a": "echo ok\n"}, allow=TOOLS)
+        self.assertEqual(refused, {})
+
+    def test_the_character_between_pieces_must_match(self):
+        self.fits("tool t/x.sh", more={"t=x.sh": "echo ok\n"})
+        self.fits("tool t=x.sh", more={"t/x.sh": "echo ok\n"})
+
+    def test_npm_joined_to_an_option_with_no_install_after(self):
+        self.assertNotEqual(self.read("tool --x=npm xyz", more=self.MORE)[1], {})
+
     def test_many_pieces_are_read_in_a_moment(self):
         import time
         # Sizes where a reading quadratic in the word would take minutes.
