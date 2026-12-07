@@ -361,7 +361,7 @@ DEEP = "on: push\npermissions:\n  contents: read\njobs:\n  a:\n    runs-on: ubun
     "".join("  " * (i + 1) + f"k{i}:\n" for i in range(400)) + "  " * 401 + "v: 1\n"
 
 
-class RoundOneTests(unittest.TestCase):
+class SideAndInputTests(unittest.TestCase):
     def test_a_long_number_in_a_head_document_is_no_number(self):
         facts = FakeFacts(released={"r": {"1.0.0"}})
         url = "https://github.com/o/r/pull/" + "9" * 4301
@@ -427,7 +427,7 @@ class RoundOneTests(unittest.TestCase):
 
 
 
-class RoundTwoTests(unittest.TestCase):
+class AttributionTests(unittest.TestCase):
     def test_a_closure_refusal_whose_head_path_ends_like_the_base_is_the_changes(self):
         step = REL_TEXT.replace("      - run: python verify/a.py\n", '      - run: python "verify/On the base"\n')
         got = run({"verify/on the base": "", REL: step})
