@@ -1696,6 +1696,48 @@ class PieceTests(Text):
     def test_npm_joined_to_an_option_with_no_install_after(self):
         self.assertNotEqual(self.read("tool --x=npm xyz", more=self.MORE)[1], {})
 
+    def test_a_dot_dot_across_a_cut_is_read_as_the_whole_path_too(self):
+        run = File("100755", b"#!/bin/sh\n")
+        for text, more, shell in (
+                ("tool src/c++/../run.sh", {"src/c++/main.cc": "x", "src/run.sh": run}, "bash"),
+                ("tool t/a+b/../x.sh", {"t/x.sh": run}, "bash"),
+                ("tool t/a=b/../a=b/x.sh", {"t/a=b/x.sh": run}, "bash"),
+                ("tool node_modules/@s/../@s/run.sh", {"node_modules/@s/run.sh": run}, "bash"),
+                ("tool -et/a+b/../x.sh", {"t/x.sh": run}, "bash"),
+                ("tool c++./build.sh", {"c++/build.sh": run}, "pwsh"),
+                ("tool 'c++ /build.sh'", {"c++/build.sh": run}, "pwsh"),
+                ("tool t/g++..", {"t/g++": run}, "pwsh")):
+            with self.subTest(text=text):
+                self.assertNotEqual(self.read(text, shell=shell, more=more)[1], {}, text)
+
+    def test_a_value_after_a_plus_keeps_its_own_sign(self):
+        self.assertNotEqual(self.read("tool x+-et/x.sh", more=self.MORE)[1], {})
+        self.assertNotEqual(self.read("tool --x=a+-ebash", more=self.MORE)[1], {})
+        refused = flow(step("tool a+/Fx.sh", shell="pwsh", working_directory="t"), self.MORE, allow=TOOLS)[1]
+        self.assertIn("line 1:", refused.get(WF, ""))
+
+    def test_an_absolute_word_is_read_from_the_working_folder_as_before(self):
+        refused = flow(step("tool /x.sh", working_directory="t"), self.MORE, allow=TOOLS)[1]
+        self.assertIn("line 1:", refused.get(WF, ""))
+
+    def test_a_name_longer_than_255_bytes_is_refused(self):
+        name = "t/" + "é" * 128
+        refused = flow(step("tool ok"), {name: "x"}, allow=TOOLS)[1]
+        self.assertIn("longer than 255 bytes", refused.get(name, ""))
+
+    def test_names_and_option_forms_are_read_in_a_moment(self):
+        import time
+        variants = {"t/x.sh" + "." * k: "echo ok\n" for k in range(1, 200)}
+        variants["t/x.sh"] = "echo ok\n"
+        for text, more, shell in (("tool -a" + "1" * 40000, self.MORE, "bash"),
+                                  ("tool -" + "a" * 20000 + "\\x", self.MORE, "pwsh"),
+                                  ("tool -" + "b" * 255 + "/a" * 50000, self.MORE, "bash"),
+                                  ("tool " + ",".join(["t/x.sh"] * 500), variants, "bash")):
+            with self.subTest(text=text[:12]):
+                began = time.monotonic()
+                self.read(text, shell=shell, more=more)
+                self.assertLess(time.monotonic() - began, 2.0)
+
     def test_many_pieces_are_read_in_a_moment(self):
         import time
         # Sizes where a reading quadratic in the word would take minutes.
