@@ -176,6 +176,50 @@ class ChecksTests(unittest.TestCase):
             facts({at(RELEASES, 1): ok({"a": 1}), **one_page(TAGS, [])}).newest("vadgr")
 
 
+
+class ShapeTests(unittest.TestCase):
+    def test_every_fact_read_from_an_answer_of_another_shape_raises(self):
+        cases = [
+            ({**one_page(RELEASES, [{"tag_name": "v1.0.0", "prerelease": False}]), **one_page(TAGS, [])}, "newest"),
+            ({**one_page(RELEASES, [{"tag_name": 1, "draft": False, "prerelease": False}]), **one_page(TAGS, [])}, "newest"),
+            ({**one_page(RELEASES, [release("1.0.0", draft="no")]), **one_page(TAGS, [])}, "newest"),
+            ({**one_page(RELEASES, [release("1.0.0")]), **one_page(TAGS, [{"name": ["v1.0.0"]}])}, "newest"),
+            (one_page(PULLS, [{"number": "123", "merged_at": None}]), "merged"),
+            (one_page(PULLS, [{"number": True, "merged_at": None}]), "merged"),
+            (one_page(PULLS, [{"number": 5, "merged_at": 7}]), "merged"),
+            (one_page(PULLS, [{"merged_at": None}]), "merged"),
+            ({ChecksTests.RULES: ok([{"type": "required_status_checks", "parameters": [1]}])}, "required"),
+            ({ChecksTests.RULES: ok([{"type": "required_status_checks", "parameters": {"required_status_checks": [
+                {"context": "a", "integration_id": "x"}]}}])}, "required"),
+            ({at(ChecksTests.RUNS, 1): ok({"check_runs": [{"name": "a", "app": "x"}]})}, "ran"),
+            ({at(ChecksTests.RUNS, 1): ok({"check_runs": [{"name": "a", "app": {"id": [1]}}]})}, "ran"),
+        ]
+        calls = {"newest": lambda f: f.newest("vadgr"), "merged": lambda f: f.merged("o/vadgr", 5),
+                 "required": lambda f: f.required("vadgr", "master"), "ran": lambda f: f.ran("vadgr", "abc")}
+        for stored, kind in cases:
+            with self.assertRaises(ValueError, msg=(kind, stored)):
+                calls[kind](facts(stored))
+        with self.assertRaises(ValueError):
+            Stored(None)
+
+    def test_a_tag_with_more_than_a_version_is_no_version(self):
+        got = facts({**one_page(RELEASES, [release("1.0.0-rc1"), release("0.9.0")]),
+                     **one_page(TAGS, [tag("1.0.0-rc1"), tag("0.9.0")])})
+        self.assertEqual(got.newest("vadgr"), "0.9.0")
+        self.assertFalse(got.released("vadgr", "1.0.0-rc1"))
+
+    def test_cut_tags_with_the_newest_release_tagged_decide_newest(self):
+        stored = {**one_page(RELEASES, [release("2.0.0"), release("1.0.0")]),
+                  **full_pages(TAGS, PAGES, lambda p, k: tag("2.0.0") if (p, k) == (1, 0) else tag(f"0.{p}.{k}"))}
+        self.assertEqual(facts(stored).newest("vadgr"), "2.0.0")
+
+    def test_the_checks_of_two_rules_are_joined_and_sorted(self):
+        rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "b", "integration_id": 9}]}},
+                 {"type": "required_status_checks", "parameters": {"required_status_checks": [
+                     {"context": "b", "integration_id": 2}, {"context": "a"}, {"context": "b"}]}}]
+        got = facts({ChecksTests.RULES: ok(rules)}).required("vadgr", "master")
+        self.assertEqual(got, [("a", None), ("b", None), ("b", 2), ("b", 9)])
+
 class WantedTests(unittest.TestCase):
     def test_a_pull_request_of_a_product(self):
         self.assertEqual(wanted(REPOS, "vadgr", "master", "abc", docs=False), [

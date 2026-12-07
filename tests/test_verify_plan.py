@@ -115,11 +115,26 @@ class PlanTests(unittest.TestCase):
 
     def test_a_table_for_a_new_phase_is_lost(self):
         head = PLAN + "\n## Phase 2: Third\n\n### The iterations in this phase\n\n| # | x |\n|---|---|\n"
-        self.assertEqual(plan(head), ([["plan", 2, 1, None, ["#", "x"]]], []))
+        self.assertEqual(plan(head), ([["plan", 2, 8, None, ["#", "x"]]], []))
 
-    def test_each_phase_that_differs_gives_one_loss(self):
+    def test_only_the_first_difference_is_lost(self):
         head = changed("| 1 | a | `0.4.8` | x |", "| 1 | a | `0.4.8` | X |").replace("| c | `0.5.0` | v |", "| c | `0.5.0` | V |")
-        self.assertEqual([x[:3] for x in plan(head)[0]], [["plan", 0, 3], ["plan", 1, 3]])
+        self.assertEqual([x[:3] for x in plan(head)[0]], [["plan", 0, 3]])
+        head = changed("| c | `0.5.0` | v |", "| c | `0.5.0` | V |")
+        self.assertEqual(plan(head)[0], [["plan", 1, 7, ["1", "c", "`0.5.0`", "v"], ["1", "c", "`0.5.0`", "V"]]])
+
+    def test_a_row_moved_to_another_phase_and_phases_reordered_are_lost(self):
+        r2 = "| 2 | b | `0.4.9` | y |\n"
+        moved = changed(r2, "") + "\n## Phase 0: First, continued\n\n### The iterations in this phase\n\n" + r2
+        self.assertEqual(plan(moved)[0][0][:3], ["plan", 0, 4])
+        zero = PLAN[PLAN.index("## Phase 0"):PLAN.index("## Phase 1")]
+        one = PLAN[PLAN.index("## Phase 1"):]
+        swapped = PLAN[:PLAN.index("## Phase 0")] + one + "\n" + zero
+        self.assertEqual(plan(swapped)[0][0][:3], ["plan", 1, 1])
+
+    def test_a_second_iterations_section_is_lost(self):
+        head = changed("Prose about the phase.\n", "Prose about the phase.\n\n### The iterations in this phase\n\n| 3 | d | - | w |\n")
+        self.assertEqual(plan(head)[0], [["plan", 0, 5, None, ["3", "d", "-", "w"]]])
 
     def test_the_example_in_a_fence_and_prose_change_with_no_loss(self):
         head = changed("| 9 | example | `9.9.9` | z |", "| 8 | another | - | q |").replace("Prose about", "Other prose on")
@@ -127,7 +142,7 @@ class PlanTests(unittest.TestCase):
 
     def test_a_deleted_plan_loses_every_phase_and_the_register(self):
         lost, refused = plan(None)
-        self.assertEqual(lost, [["plan", 0, 1, HEADER, None], ["plan", 1, 1, HEADER, None], ["register", "table"]])
+        self.assertEqual(lost, [["plan", 0, 1, HEADER, None], ["register", "table"]])
         self.assertEqual(refused, [])
 
     def test_a_new_plan_loses_nothing(self):
@@ -136,7 +151,7 @@ class PlanTests(unittest.TestCase):
     def test_a_head_that_cannot_be_read_is_refused_and_compared_as_empty(self):
         lost, refused = plan(PLAN + "\n```\nnever closed\n")
         self.assertEqual(refused, [("PLANS.md", "a code fence does not close")])
-        self.assertEqual(lost, [["plan", 0, 1, HEADER, None], ["plan", 1, 1, HEADER, None], ["register", "table"]])
+        self.assertEqual(lost, [["plan", 0, 1, HEADER, None], ["register", "table"]])
 
     def test_a_base_that_cannot_be_read_raises(self):
         with self.assertRaises(Unreadable):
@@ -207,6 +222,28 @@ class RegisterTests(unittest.TestCase):
         moved = changed("| Status | `vadgr`", "| State | `vadgr`")
         for head in (moved.replace("# Plan\n", "# Plan\n\n" + other), moved + "\n## Notes\n\n" + other):
             self.assertEqual(plan(head), ([["register", "table"]], []))
+
+
+class RegisterReadingTests(unittest.TestCase):
+    def test_a_cell_beyond_the_header_is_lost(self):
+        self.assertEqual(plan(changed("| Phase | 1 | 1 | - |", "| Phase | 1 | 1 | - | 9 |")), ([["register", "Phase"]], []))
+
+    def test_a_heading_or_an_end_inside_a_fence_is_not_read(self):
+        fenced = "```\n## Where each repo is now\n\n| Status | x |\n|---|---|\n| Released | `9.9.9` |\n```\n"
+        self.assertEqual(plan(changed("# Plan\n", "# Plan\n\n" + fenced)), ([], []))
+        self.assertEqual(plan(changed("## Where each repo is now\n", "## Where each repo is now\n\n```\n## not an end\n```\n")), ([], []))
+        self.assertEqual(plan(changed("## Where each repo is now\n", "## Where each repo is now\n\n# Part\n")),
+                         ([["register", "table"]], []))
+
+    def test_two_released_rows_in_the_head_are_compared_as_rows(self):
+        head = changed("| Released | `0.4.9` | - | n/a |", "| Released | `0.4.9` | - | n/a |\n| Released | `0.4.10` | - | n/a |")
+        self.assertEqual(plan(head), ([["register", "Released"]], []))
+
+    def test_a_wider_header_is_lost_and_its_new_column_read(self):
+        head = changed("| Status | `vadgr` | `vadgr-mobile` | `vadgr-cloud` |", "| Status | `vadgr` | `vadgr-mobile` | `vadgr-cloud` | `x` |")
+        head = head.replace("| Released | `0.4.9` | - | n/a |", "| Released | `0.4.9` | - | n/a | `1.0.0` |")
+        self.assertEqual(plan(head), ([["register", "header"]],
+                                      [("PLANS.md", "the version register names `1.0.0` for x, and its newest release is none")]))
 
 
 PROGRESS = """# Progress
@@ -296,6 +333,34 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(progress(head), [("PROGRESS.md", "line 16: vadgr 0.5.0 is not released")])
         head = PROGRESS + "\n| # | iteration | `vadgr` | how it ends |\n|---|---|---|---|\n| 2 | b | `0.5.0` | done |\n"
         self.assertEqual(progress(head), [])
+
+    def test_a_changed_header_reads_its_old_rows_as_new(self):
+        base = PROGRESS + "\n| repo | planned |\n|---|---|\n| vadgr | `0.5.0` |\n"
+        head = base.replace("| repo | planned |", "| repo | released |")
+        got = compare_progress("PROGRESS.md", base, head, facts(pulls={"vadgr": PULLED}), REPOS)
+        self.assertEqual(got, [("PROGRESS.md", "line 17: vadgr 0.5.0 is not released")])
+
+    def test_headers_in_bold_or_backquotes_are_read(self):
+        head = PROGRESS + "\n| **Repo** | **Released** |\n|---|---|\n| `vadgr` | `0.5.0` |\n"
+        self.assertEqual(progress(head), [("PROGRESS.md", "line 16: vadgr 0.5.0 is not released")])
+        head = PROGRESS + "\n| # | iteration | **`vadgr`** | state |\n|---|---|---|---|\n| 2 | b | `0.5.0` | ** done** |\n"
+        self.assertEqual(progress(head), [("PROGRESS.md", "line 16: vadgr 0.5.0 is not released")])
+
+    def test_a_new_tracker_is_read_in_full(self):
+        head = PROGRESS.replace("| vadgr | `0.4.9` | x |", "| vadgr | `0.5.0` | x |")
+        got = compare_progress("PROGRESS.md", None, head, facts(pulls={"vadgr": PULLED}), REPOS)
+        self.assertEqual(got, [("PROGRESS.md", "line 5: vadgr 0.5.0 is not released"),
+                               ("PROGRESS.md", "line 12: https://github.com/o/vadgr/pull/11 is not merged")])
+
+    def test_every_fault_of_a_line_is_refused(self):
+        url = "https://github.com/o/vadgr/pull/"
+        self.assertEqual(progress(added(f"See {url}11 and {url}13.")),
+                         [("PROGRESS.md", f"line 6: {url}11 is not merged"), ("PROGRESS.md", f"line 6: {url}13 is not merged")])
+        self.assertEqual(progress(added(f"| vadgr | `0.5.0` | {url}11 |")),
+                         [("PROGRESS.md", "line 6: vadgr 0.5.0 is not released"), ("PROGRESS.md", f"line 6: {url}11 is not merged")])
+        head = PROGRESS + "\n| # | iteration | `vadgr` | `vadgr-mobile` | state |\n|---|---|---|---|---|\n| 2 | b | `0.5.0` | `0.1.0` | done |\n"
+        self.assertEqual(progress(head), [("PROGRESS.md", "line 16: vadgr 0.5.0 is not released"),
+                                          ("PROGRESS.md", "line 16: vadgr-mobile 0.1.0 is not released")])
 
     def test_a_cut_release_list_refuses_what_it_cannot_decide(self):
         full = {at("repos/o/vadgr/releases?", p): ok([release(f"0.{p}.{k}") for k in range(PAGE)]) for p in range(1, PAGES + 1)}

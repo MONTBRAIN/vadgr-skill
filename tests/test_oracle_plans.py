@@ -32,11 +32,11 @@ class PlansTests(unittest.TestCase):
         header = ("#", "iteration", "`vadgr`", "`vadgr-mobile`", "`vadgr-computer-use`", "how it ends")
         delimiter = ("---",) * 6
         self.assertEqual(P.rows(PLANS), [
-            P.Row(0, header), P.Row(0, delimiter),
-            P.Row(0, ("1", "first", "`1.1.0`", "`1.2.0`", "frozen", "x")),
-            P.Row(0, ("2", "second", "`1.3.0` (first), then `1.3.1` (fix)", "-", "-", "y")),
-            P.Row(1, header), P.Row(1, delimiter),
-            P.Row(1, ("1", "third", "`2.1.0`", "`2.2.0`", "`2.3.0`", "v")),
+            P.Row(0, 1, header), P.Row(0, 1, delimiter),
+            P.Row(0, 1, ("1", "first", "`1.1.0`", "`1.2.0`", "frozen", "x")),
+            P.Row(0, 1, ("2", "second", "`1.3.0` (first), then `1.3.1` (fix)", "-", "-", "y")),
+            P.Row(1, 2, header), P.Row(1, 2, delimiter),
+            P.Row(1, 2, ("1", "third", "`2.1.0`", "`2.2.0`", "`2.3.0`", "v")),
         ])
         self.assertEqual(P.rows("# Plan\n"), [])
         self.assertEqual(P.rows("## Notes\n\n### The iterations in this phase\n\n| # | x |\n|---|---|\n"), [])
@@ -46,10 +46,29 @@ class PlansTests(unittest.TestCase):
         self.assertEqual([i.name for i in P.iterations(plan)], [i.name for i in P.iterations(PLANS)])
 
     def test_the_iterations_are_read_from_the_rows(self):
-        given = [P.Row(2, ("#", "iteration", "`vadgr`")), P.Row(2, ("4", "x", "`3.0.0`"))]
+        given = [P.Row(2, 1, ("#", "iteration", "`vadgr`")), P.Row(2, 1, ("4", "x", "`3.0.0`"))]
         with mock.patch.object(P, "rows", return_value=given):
             got = P.iterations("ignored")
         self.assertEqual([(i.phase, i.number, i.versions) for i in got], [(2, 4, {"vadgr": ("3.0.0",)})])
+
+    def test_a_second_section_of_a_phase_reads_its_own_header(self):
+        second = "\n### Notes\n\n### The iterations in this phase\n\n| 3 | b | `1.4.0` | - | - | y |\n"
+        plan = PLANS.replace("\n## Phase 1: Second", second + "\n## Phase 1: Second")
+        self.assertEqual([i.name for i in P.iterations(plan)], ["0.1", "0.2", "1.1"])
+        self.assertEqual({r.section for r in P.rows(plan) if r.phase == 0}, {1, 2})
+
+    def test_fences_as_every_document_finds_them(self):
+        indented = PLANS.replace("```\n| 9 |", " ```\n| 9 |").replace("| z |\n```", "| z |\n   ```")
+        self.assertEqual(P.rows(indented), P.rows(PLANS))
+        unclosed = PLANS.replace("### The iterations in this phase\n\n| # | iteration | `vadgr` | `vadgr-mobile` | `vadgr-computer-use` | how it ends |\n|---|---|---|---|---|---|\n| 1 | third",
+                                 "```\n### The iterations in this phase\n\n| # | iteration | `vadgr` | `vadgr-mobile` | `vadgr-computer-use` | how it ends |\n|---|---|---|---|---|---|\n| 1 | third")
+        self.assertEqual({r.phase for r in P.rows(unclosed)}, {0})
+
+    def test_an_indented_line_and_a_deeper_heading_end_nothing_and_are_not_rows(self):
+        plan = PLANS.replace("| 2 | second |", "  | 2 | second |").replace("| 1 | third |", "#### deeper\n| 1 | third |")
+        got = P.rows(plan)
+        self.assertNotIn("second", [r.cells[1] for r in got])
+        self.assertNotIn("third", [r.cells[1] for r in got])
 
     def test_the_gates_read_the_plan_with_the_same_objects(self):
         self.assertIs(M.iterations, P.iterations)
