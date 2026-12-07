@@ -204,7 +204,7 @@ class ShapeTests(unittest.TestCase):
 
     def test_a_tag_with_more_than_a_version_is_no_version(self):
         got = facts({**one_page(RELEASES, [release("1.0.0-rc1"), release("0.9.0")]),
-                     **one_page(TAGS, [tag("1.0.0-rc1"), tag("0.9.0")])})
+                     **one_page(TAGS, [tag("1.0.0-rc1"), tag("1.0.0"), tag("0.9.0")])})
         self.assertEqual(got.newest("vadgr"), "0.9.0")
         self.assertFalse(got.released("vadgr", "1.0.0-rc1"))
 
