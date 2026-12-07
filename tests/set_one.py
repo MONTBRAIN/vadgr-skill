@@ -23,7 +23,7 @@ SET_ONE = {
     "policy_documents": {"vadgr-docs": ["general/ENGINEERING.md", "AGENTS.md"]},
     "workflow_migration": {},
     "gate_repository": "vadgr-skill",
-    "decision_register": {"repo": "vadgr-docs", "path": "PLANS.md", "heading": "# Part 2: the decision register"},
+    "decision_register": {"repo": "vadgr-docs", "path": "PLANS.md", "heading": "# Decisions"},
     "plan": {"repo": "vadgr-docs", "plans": "PLANS.md", "progress": "PROGRESS.md"},
 }
 

@@ -99,26 +99,26 @@ class SetOneConstantsTests(unittest.TestCase):
         problems = self._problems(key, value)
         self.assertTrue(any(key in p for p in problems), (key, value, problems))
 
-    def test_the_timing_defaults_alone_lack_every_set_one_key(self):
+    def test_set_one_constants_the_timing_defaults_alone_lack_every_set_one_key(self):
         problems = validate_constants(copy.deepcopy(DEFAULT_CONSTANTS))
         for key in SET_ONE:
             with self.subTest(key=key):
                 self.assertTrue(any(key in p and "missing" in p for p in problems))
 
-    def test_each_set_one_key_missing_is_a_problem(self):
+    def test_set_one_constants_each_set_one_key_missing_is_a_problem(self):
         for key in SET_ONE:
             with self.subTest(key=key):
                 c = copy.deepcopy(full_constants())
                 del c[key]
                 self.assertTrue(any(key in p and "missing" in p for p in validate_constants(c)))
 
-    def test_python_is_major_dot_minor_as_a_string(self):
+    def test_set_one_constants_python_is_major_dot_minor_as_a_string(self):
         for bad in ("3", "3.12.1", 3.12, "3.x", " 3.12", "3..12", "", True, None):
             with self.subTest(bad=bad):
                 self.assertProblem("python", bad)
         self.assertEqual(self._problems("python", "3.13"), [])
 
-    def test_lists_of_distinct_non_empty_strings(self):
+    def test_set_one_constants_lists_of_distinct_non_empty_strings(self):
         for key in ("expression_allow", "set_two_environments", "script_tools", "script_modules",
                     "script_expressions", "script_env"):
             for bad in ([""], ["a", "a"], [1], "a", None, {"a": 1}, [True]):
@@ -127,22 +127,23 @@ class SetOneConstantsTests(unittest.TestCase):
             with self.subTest(key=key, good=True):
                 self.assertEqual(self._problems(key, ["a", "b"]), [])
 
-    def test_action_pins_are_forty_lower_case_hex_characters(self):
+    def test_set_one_constants_action_pins_are_forty_lower_case_hex_characters(self):
         for bad in ({"actions/checkout": "0" * 39}, {"actions/checkout": "A" * 40},
                     {"actions/checkout": "g" * 40}, {"actions/checkout": "0" * 41},
                     {"checkout": "0" * 40}, {"actions/checkout": None}, ["actions/checkout"], {"": "0" * 40},
-                    {"a/b/c": "0" * 40}):
+                    {"a/b/c": "0" * 40}, {"actions/": "0" * 40}, {"/checkout": "0" * 40}):
             with self.subTest(bad=bad):
                 self.assertProblem("action_allow", bad)
         self.assertEqual(self._problems("action_allow", {"actions/setup-python": "ab" * 20}), [])
 
-    def test_repositories_is_a_non_empty_map_of_owner_and_name(self):
+    def test_set_one_constants_repositories_is_a_non_empty_map_of_owner_and_name(self):
         for bad in ({}, {"vadgr-skill": "vadgr-skill"}, {"vadgr-skill": "a/b/c"}, {"vadgr-skill": 1},
-                    ["MONTBRAIN/vadgr-skill"], {"": "MONTBRAIN/x"}, {"a/b": "MONTBRAIN/x"}):
+                    ["MONTBRAIN/vadgr-skill"], {"": "MONTBRAIN/x"}, {"a/b": "MONTBRAIN/x"},
+                    {"vadgr-skill": "MONTBRAIN/"}, {"vadgr-skill": "/vadgr-skill"}):
             with self.subTest(bad=bad):
                 self.assertProblem("repositories", bad)
 
-    def test_path_maps_name_held_repositories_and_relative_paths(self):
+    def test_set_one_constants_path_maps_name_held_repositories_and_relative_paths(self):
         for key in ("set_one_workflows", "set_one_code", "policy_documents", "workflow_migration"):
             for bad in ({"vadgr-mobile": ["x"]}, {"vadgr-skill": ["/x"]}, {"vadgr-skill": ["a\\b"]},
                         {"vadgr-skill": ["a/../b"]}, {"vadgr-skill": ["./a"]}, {"vadgr-skill": ["a//b"]},
@@ -153,18 +154,18 @@ class SetOneConstantsTests(unittest.TestCase):
             with self.subTest(key=key, good=True):
                 self.assertEqual(self._problems(key, {"vadgr-skill": ["a/b.py", "c"]}), [])
 
-    def test_only_set_one_code_takes_a_folder(self):
+    def test_set_one_constants_only_set_one_code_takes_a_folder(self):
         self.assertEqual(self._problems("set_one_code", {"vadgr-skill": ["verify/", "a/b.py"]}), [])
         for key in ("set_one_workflows", "policy_documents", "workflow_migration"):
             with self.subTest(key=key):
                 self.assertProblem(key, {"vadgr-skill": ["verify/"]})
 
-    def test_gate_repository_is_a_held_name(self):
+    def test_set_one_constants_gate_repository_is_a_held_name(self):
         for bad in ("vadgr-mobile", "", 1, None, ["vadgr-skill"]):
             with self.subTest(bad=bad):
                 self.assertProblem("gate_repository", bad)
 
-    def test_decision_register_shape(self):
+    def test_set_one_constants_decision_register_shape(self):
         good = {"repo": "vadgr-docs", "path": "PLANS.md", "heading": "# Part 2: the decision register"}
         self.assertEqual(self._problems("decision_register", dict(good, heading=None)), [])
         for bad in (dict(good, path=None), dict(good, extra=1), {"repo": "vadgr-docs", "path": "PLANS.md"},
@@ -173,14 +174,14 @@ class SetOneConstantsTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.assertProblem("decision_register", bad)
 
-    def test_plan_shape(self):
+    def test_set_one_constants_plan_shape(self):
         good = {"repo": "vadgr-docs", "plans": "PLANS.md", "progress": "PROGRESS.md"}
         for bad in ({"repo": "vadgr-docs", "plans": "PLANS.md"}, dict(good, extra="x"), dict(good, plans=True),
                     dict(good, repo="vadgr-mobile"), dict(good, progress="a/../PROGRESS.md"), None):
             with self.subTest(bad=bad):
                 self.assertProblem("plan", bad)
 
-    def test_the_keys_with_no_reader_are_gone(self):
+    def test_set_one_constants_the_keys_with_no_reader_are_gone(self):
         for key in ("canary_soak_s", "streak_length"):
             with self.subTest(key=key):
                 self.assertNotIn(key, DEFAULT_CONSTANTS)
@@ -188,7 +189,7 @@ class SetOneConstantsTests(unittest.TestCase):
                 c[key] = 1
                 self.assertTrue(any(key in p and "unknown" in p for p in validate_constants(c)))
 
-    def test_every_key_the_verifying_modules_read_is_a_key_of_the_file(self):
+    def test_set_one_constants_every_key_the_verifying_modules_read_is_a_key_of_the_file(self):
         import re
         read = set()
         for path in sorted((SKILL_ROOT / "verify").glob("*.py")):
@@ -198,20 +199,45 @@ class SetOneConstantsTests(unittest.TestCase):
         self.assertTrue(read)
         self.assertEqual(read - set(full_constants()), set())
 
-    def test_one_accepted_file_feeds_the_verifying_modules(self):
-        from verify import closure, workflows
+    def test_set_one_constants_every_set_one_key_is_read_by_a_verifying_module(self):
+        from ledger.control import SET_ONE_KEYS
+        text = "".join(p.read_text(encoding="utf-8") for p in sorted((SKILL_ROOT / "verify").glob("*.py")))
+        self.assertEqual([k for k in SET_ONE_KEYS if f'"{k}"' not in text], [])
+
+    def test_set_one_constants_feed_the_verifying_modules(self):
+        from verify import closure, compare, workflows
+
+        class Facts:
+            def required(self, repo, branch): return []
+            def ran(self, repo, sha): return set()
+            def released(self, repo, version): return False
+            def newest(self, repo): return None
+            def merged(self, full, number): return False
+
         c = copy.deepcopy(full_constants())
         self.assertEqual(validate_constants(c), [])
         workflows.Rules.of(c)
         closure.Allow.of(c)
         pin, _, _, code = closure._settings(c, "vadgr-skill")
         self.assertEqual((pin, code), ("3.12", ["verify/", "oracle/"]))
+        for repo in c["repositories"]:
+            with self.subTest(repo=repo):
+                compare.compare(repo, {}, {}, Facts(), "main", "abc", c, "owner", None)
 
-    def test_a_wrong_shape_is_a_problem_never_an_error(self):
+    def test_set_one_constants_a_wrong_shape_is_a_problem_never_an_error(self):
         for key in SET_ONE:
             for bad in (True, 1, None, [], {}, "x", [[]], {"x": {}}):
                 with self.subTest(key=key, bad=bad):
                     self.assertIsInstance(self._problems(key, bad), list)
+
+    def test_set_one_constants_a_wrong_shape_inside_the_register_or_the_plan_is_a_problem_never_an_error(self):
+        for key in ("decision_register", "plan"):
+            for field in SET_ONE[key]:
+                for bad in ([], {}, None, 1, True, [[]], {"x": {}}):
+                    if field == "heading" and bad is None:
+                        continue  # a heading of null names the whole file
+                    with self.subTest(key=key, field=field, bad=bad):
+                        self.assertProblem(key, dict(SET_ONE[key], **{field: bad}))
 
 
 class HostMapValidationTests(unittest.TestCase):
