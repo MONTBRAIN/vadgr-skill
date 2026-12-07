@@ -36,35 +36,6 @@ KNOWN_TEST_VALUES = (b"sk-ant-oat01-" + b"VERYSECRETTOKEN",)
 # file it was given, whatever the real DACL was. The environment also keeps a
 # path containing spaces or quotes out of the parser.
 WINDOWS_ACL_TARGET_VAR = "VADGR_ACL_TARGET"
-WINDOWS_ACL_CHECK = r"""
-$ErrorActionPreference = "Stop"
-try {
-    $target = $env:VADGR_ACL_TARGET
-    if (-not $target) { exit 1 }
-    $acl = Get-Acl -LiteralPath $target
-    # Accept the token's user or the owner Windows would assign to anything this
-    # token creates. On an admin account the honest answer is the Administrators
-    # group, so comparing against the user alone refuses a file the owner
-    # protected correctly. The confidentiality guarantee is carried by the broad
-    # SID check below, which is unchanged and does not list Administrators. This
-    # mirrors what the daemon's own credential store already accepts.
-    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
-    $accepted = @($identity.User.Value, $identity.Owner.Value)
-    $owner = (New-Object System.Security.Principal.NTAccount($acl.Owner)).Translate(
-        [System.Security.Principal.SecurityIdentifier]
-    ).Value
-    if ($accepted -notcontains $owner) { exit 1 }
-    $broad = @("S-1-1-0", "S-1-5-11", "S-1-5-32-545")
-    foreach ($rule in $acl.Access) {
-        if ($rule.AccessControlType -ne "Allow") { continue }
-        $sid = $rule.IdentityReference.Translate(
-            [System.Security.Principal.SecurityIdentifier]
-        ).Value
-        if ($broad -contains $sid) { exit 1 }
-    }
-} catch { exit 1 }
-exit 0
-"""
 
 
 def git(*args: str, check: bool = True) -> subprocess.CompletedProcess[bytes]:
@@ -139,19 +110,53 @@ def worktree_pattern_paths(pattern: re.Pattern[bytes]) -> list[str]:
     return paths
 
 
+def windows_acl_ok(path) -> bool:
+    """Whether the file's DACL is owner-only, read by PowerShell.
+
+    The script and the variable name are written into the call itself, so a reader of the call
+    sees the whole command it runs and the one variable it sets."""
+    return subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", r"""
+$ErrorActionPreference = "Stop"
+try {
+    $target = $env:VADGR_ACL_TARGET
+    if (-not $target) { exit 1 }
+    $acl = Get-Acl -LiteralPath $target
+    # Accept the token's user or the owner Windows would assign to anything this
+    # token creates. On an admin account the honest answer is the Administrators
+    # group, so comparing against the user alone refuses a file the owner
+    # protected correctly. The confidentiality guarantee is carried by the broad
+    # SID check below, which is unchanged and does not list Administrators. This
+    # mirrors what the daemon's own credential store already accepts.
+    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    $accepted = @($identity.User.Value, $identity.Owner.Value)
+    $owner = (New-Object System.Security.Principal.NTAccount($acl.Owner)).Translate(
+        [System.Security.Principal.SecurityIdentifier]
+    ).Value
+    if ($accepted -notcontains $owner) { exit 1 }
+    $broad = @("S-1-1-0", "S-1-5-11", "S-1-5-32-545")
+    foreach ($rule in $acl.Access) {
+        if ($rule.AccessControlType -ne "Allow") { continue }
+        $sid = $rule.IdentityReference.Translate(
+            [System.Security.Principal.SecurityIdentifier]
+        ).Value
+        if ($broad -contains $sid) { exit 1 }
+    }
+} catch { exit 1 }
+exit 0
+"""],
+        env={**os.environ, "VADGR_ACL_TARGET": str(path)},
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ).returncode == 0
+
+
 def load_local_secrets(path: pathlib.Path) -> list[bytes]:
     if path.is_symlink():
         raise RuntimeError("the local environment file must not be a symlink")
     info = path.stat()
     if os.name == "nt":
-        acl_check = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_ACL_CHECK],
-            # The key is written out, not named, so a reader of this call sees the one variable it sets.
-            env={**os.environ, "VADGR_ACL_TARGET": str(path)},
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        if acl_check.returncode != 0:
+        if not windows_acl_ok(path):
             raise RuntimeError("the local environment file must have an owner-only Windows DACL")
     else:
         if info.st_uid != os.getuid():
