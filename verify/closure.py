@@ -1290,6 +1290,44 @@ def _manifest(path: Path, store: Path) -> dict:
     return out
 
 
+def _settings(constants: dict, repo: str) -> tuple:
+    """The pinned interpreter, the workflow rules, what the owner allows and the set one code of the
+    repository, from the constants; ValueError, KeyError or TypeError when they cannot be read."""
+    code = constants.get("set_one_code") or {}
+    if not isinstance(code, dict) or not isinstance(code.get(repo, []), list):
+        raise ValueError("set_one_code is neither a mapping of repositories nor of lists")
+    return constants["python"], Rules.of(constants), Allow.of(constants), code.get(repo, [])
+
+
+def check(repo: str, head: dict, base: dict, constants: dict, login: str, errors: list | None) -> tuple:
+    """What the command prints, as values: the head's closure and every refusal of either side, the
+    base's code owners errors among them. Another command reads a side with exactly these rules."""
+    pin, rules, allow, code = _settings(constants, repo)
+    folder = ".github/workflows/"
+    texts = {p: f.data for p, f in head.items() if p.startswith(folder) and p.endswith((".yml", ".yaml"))}
+    bases = {p: f.data for p, f in base.items() if p.startswith(folder) and p.endswith((".yml", ".yaml"))}
+    workflows = workflow_tree(repo, texts, bases, rules)
+    docs = {}
+    for w in workflows:
+        if w.set == 1:
+            try:
+                docs[w.path] = load(texts[w.path].decode("utf-8"))
+            except (Refused, UnicodeDecodeError):
+                pass
+    found_roots, refusals = roots(head, workflows, code)
+    found = closure(head, found_roots, docs, pin, allow)
+    paths = [*found.files, *(w.path for w in workflows if w.set == 1)]
+    for side, files, side_errors in (("base", base, errors), ("head", head, None)):
+        kept = {}
+        for p in PLACES:
+            if p in files and files[p].mode in (_LINK, _SUBMODULE):
+                refusals.append((p, f"a link or a submodule on the {side}"))
+            elif p in files:
+                kept[p] = files[p].data
+        refusals += covered(paths, Owners.read(kept), side_errors, login, side)
+    return found, refusals
+
+
 def main(argv: list | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m verify.closure")
     for flag in ("--repo", "--manifest", "--store", "--base-manifest", "--constants", "--login", "--base-errors"):
@@ -1301,11 +1339,7 @@ def main(argv: list | None = None) -> int:
         if f"{sys.version_info[0]}.{sys.version_info[1]}" != pin:
             print(f"the interpreter is {sys.version_info[0]}.{sys.version_info[1]}, not the pinned {pin}", file=sys.stderr)
             return 2
-        rules = Rules.of(constants)
-        allow = Allow.of(constants)
-        code = constants.get("set_one_code") or {}
-        if not isinstance(code, dict) or not isinstance(code.get(args.repo, []), list):
-            raise ValueError("set_one_code is neither a mapping of repositories nor of lists")
+        _settings(constants, args.repo)
         head = _manifest(Path(args.manifest), Path(args.store))
         base = _manifest(Path(args.base_manifest), Path(args.store))
         errors = json.loads(Path(args.base_errors).read_text(encoding="utf-8"))
@@ -1316,30 +1350,7 @@ def main(argv: list | None = None) -> int:
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         print(f"an input cannot be read: {exc}", file=sys.stderr)
         return 2
-    folder = ".github/workflows/"
-    texts = {p: f.data for p, f in head.items() if p.startswith(folder) and p.endswith((".yml", ".yaml"))}
-    bases = {p: f.data for p, f in base.items() if p.startswith(folder) and p.endswith((".yml", ".yaml"))}
-    workflows = workflow_tree(args.repo, texts, bases, rules)
-    docs = {}
-    for w in workflows:
-        if w.set == 1:
-            try:
-                docs[w.path] = load(texts[w.path].decode("utf-8"))
-            except (Refused, UnicodeDecodeError):
-                pass
-    code = code.get(args.repo, [])
-    found_roots, refused = roots(head, workflows, code)
-    found = closure(head, found_roots, docs, pin, allow)
-    paths = [*found.files, *(w.path for w in workflows if w.set == 1)]
-    refusals = refused
-    for side, files, side_errors in (("base", base, errors), ("head", head, None)):
-        kept = {}
-        for p in PLACES:
-            if p in files and files[p].mode in (_LINK, _SUBMODULE):
-                refusals.append((p, f"a link or a submodule on the {side}"))
-            elif p in files:
-                kept[p] = files[p].data
-        refusals += covered(paths, Owners.read(kept), side_errors, args.login, side)
+    found, refusals = check(args.repo, head, base, constants, args.login, errors)
     for line in lines(found, refusals):
         print(line)
     return 1 if found.refused or refusals else 0
