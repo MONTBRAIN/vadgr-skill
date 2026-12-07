@@ -414,6 +414,9 @@ class _Walk:
             if len(tokens) // 2 + 1 > _MOST_PIECES:
                 self._unread.append((path, f"a path of more than {_MOST_PIECES} pieces, which the rule does not read"))
                 continue
+            if "\\" in path:
+                self._unread.append((path, "a name with a backslash, which a Windows runner reads as a folder"))
+                continue
             if any(len(name) > _LONGEST_FILE_NAME for name in path.split("/")):
                 self._unread.append((path, f"a name longer than {_LONGEST_FILE_NAME} characters, which no runner holds"))
                 continue
@@ -831,7 +834,8 @@ class _Walk:
             for i in starts:
                 found += self._from(folder, tokens, i, extensions)
         for k in range(0, len(parts), 2):
-            for form in _options(_signed(parts, k), self.longest_piece):
+            # A form's first piece is measured as it is read, its trailing dots and spaces dropped.
+            for form in _options(_signed(parts, k), self.longest_piece, lambda piece: len(piece.rstrip(". "))):
                 # The form's pieces, then as many of the word's next ones as a walk can follow.
                 later = k // 2 + 1
                 rest = tokens[starts[later] - 1:starts[later] - 1 + 2 * _MOST_PIECES] if later < len(starts) else []
@@ -851,7 +855,9 @@ class _Walk:
         With `whole`, a run counts only where a value ends, at the end or before a character other than `/`."""
         found, node = [], self.trie if node is None else node
         for k in range(i, len(tokens), 2):
-            ends = not whole or k + 1 == len(tokens) or tokens[k + 1] != "/"
+            # A value ends at the end, before a character other than `/`, or before a `/` that ends it.
+            ends = (not whole or k + 1 == len(tokens) or tokens[k + 1] != "/"
+                    or (tokens[k + 2] == "" and (k + 3 == len(tokens) or tokens[k + 3] != "/")))
             if ends:
                 for e in extensions:
                     found += node.get(tokens[k] + e, ((),))[0]

@@ -1651,7 +1651,7 @@ class PieceTests(Text):
 
     def test_a_tree_name_with_a_backslash_is_refused(self):
         refused = flow(step("tool ok"), {"t\\x.sh": "x", "t/y.sh": "x"}, allow=TOOLS)[1]
-        self.assertIn("\\", refused.get("t\\x.sh", ""))
+        self.assertIn("a name with a backslash", refused.get("t\\x.sh", ""))
         self.assertNotIn("t/y.sh", refused)
 
     def test_a_tree_at_the_limits_is_read_in_a_moment(self):
