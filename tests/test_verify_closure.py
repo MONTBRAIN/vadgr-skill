@@ -1486,9 +1486,10 @@ class ReachTests(Text):
         self.unfit("tool a%b\\run.sh", shell="pwsh", more={"a%b/run.sh": "echo ok\n"}, allow=self.TOOLS)
 
     def test_a_tree_name_spelled_like_a_variable(self):
-        # The shell puts a value in place of the variable, so the word cannot reach the literal name.
-        self.fits("tool $A/t/$B/run.sh", more={"t/$B/run.sh": "echo ok\n"}, allow=self.TOOLS)
-        self.fits("tool %DIR%\\run.sh", shell="cmd", more={"%DIR%/run.sh": "echo ok\n"}, allow=self.TOOLS)
+        # In a single-quoted part, and in cmd text where no pair closes, the sign is a plain character,
+        # and the rule cannot tell those from a variable, so a piece written as the tree's is matched.
+        self.unfit("tool $A/t/$B/run.sh", more={"t/$B/run.sh": "echo ok\n"}, allow=self.TOOLS)
+        self.unfit("tool %DIR%\\run.sh", shell="cmd", more={"%DIR%/run.sh": "echo ok\n"}, allow=self.TOOLS)
 
 
 class ReachSizeTests(Text):
@@ -1507,6 +1508,308 @@ class ReachSizeTests(Text):
 
     def test_two_leading_parent_names(self):
         self.unfit("echo x > ../../t/run.sh", more={"t/run.sh": "echo ok\n"}, allow=Allow(tools=frozenset({"echo"})))
+
+
+
+class PieceTests(Text):
+    """A word reaches the tree by any run of its pieces, cut at `/`, `=`, `,`, `:`, `@` and `+`, and by a
+    short option's joined value, so a path joined to an option is read as it is alone."""
+    MORE = {"t/x.sh": "echo ok\n", "t/data": "x"}
+
+    def test_a_path_joined_to_an_option_or_in_a_list(self):
+        for text in ("tool --exec=t/x.sh", "tool x=t/x.sh", "tool --files=t/y,t/x.sh", "tool a:t/x.sh",
+                     "tool @t/x.sh", "tool +t/x.sh", "tool -et/x.sh", "tool -xet/x.sh", "tool --exec=t/x.sh,more",
+                     "tool --exec=/w/T/X.SH", "tool --exec=a/../t/x.sh", "tool --exec=../t/x.sh", "tool -e./t/x.sh"):
+            with self.subTest(text=text):
+                self.unfit(text, more=self.MORE)
+
+    def test_a_target_and_a_sourced_word_in_pieces(self):
+        self.unfit("echo x > --o=t/data", more=self.MORE)
+        self.unfit("tool . --x=t/data", more=self.MORE)
+
+    def test_a_path_joined_in_a_quoted_part(self):
+        self.unfit("tool 'a --exec=t/x.sh'", more=self.MORE)
+
+    def test_a_joined_word_with_an_added_extension(self):
+        self.unfit("tool --run=t/go", shell="pwsh", more={"t/go.ps1": "x"})
+
+    def test_a_plain_file_or_no_file_passes(self):
+        self.fits("tool --exec=t/data", more=self.MORE)
+        self.fits("tool --a=b", more=self.MORE)
+        self.fits("tool -e", more=self.MORE)
+        self.fits("tool --x=t/$b.sh", more=self.MORE)
+
+    def test_a_dollar_in_a_tree_name_is_matched_as_written(self):
+        more = {"t/a$b.sh": "echo ok\n", "t/x.sh": "echo ok\n"}
+        self.unfit("tool 't/a$b.sh'", more=more)
+        self.unfit("tool t/a$b.sh", more=more)
+        self.unfit("tool --x=t/a$b.sh", more=more)
+        self.fits("tool t/$b.sh", more=more)
+        self.unfit("tool $A/t/$B/x.sh", more={"x.sh": "echo ok\n"})
+        self.fits("tool $A/t/$B/x.sh", more={"t/x.sh": "echo ok\n"})
+
+    def test_each_value_is_read_as_a_path_alone(self):
+        # A `..` or a trailing dot is read within its own value, so it cannot hide a path listed before it.
+        for text in ("tool --files=t/x.sh,u/../v", "tool t/x.sh:u/..", "tool t/x.sh.,y", "tool --files=t/x.sh,t/y",
+                     "tool t/x.sh:12", "tool t/x.sh/..data"):
+            with self.subTest(text=text):
+                self.unfit(text, more=self.MORE)
+
+    def test_empty_pieces_of_a_tree_path(self):
+        self.unfit("tool c++/x.sh", more={"c++/x.sh": "echo ok\n"})
+        self.unfit("tool --x=c++/x.sh", more={"c++/x.sh": "echo ok\n"})
+
+    def test_an_option_form_after_a_cut_or_with_a_digit_or_a_slash(self):
+        for text, shell in (("tool -9t/x.sh", "bash"), ("tool -Wl,-et/x.sh", "bash"), ("tool --opt=-et/x.sh", "bash"),
+                            ("tool /Ft\\x.sh", "pwsh"), ("tool -t/x.sh", "bash")):
+            with self.subTest(text=text):
+                self.unfit(text, shell=shell, more=self.MORE)
+
+    def test_a_joined_value_is_read_from_the_working_folder(self):
+        more = {"scripts/deploy.sh": "echo ok\n", "s/x.sh": "echo ok\n", "scripts/a$b.sh": "echo ok\n"}
+        for text, folder in (("tool --exec=deploy.sh", "scripts"), ("tool -edeploy.sh", "scripts"),
+                             ("tool --exec=../scripts/deploy.sh", "scripts"), ("tool --exec=../x.sh", "s/u"),
+                             ("tool 'a$b.sh'", "scripts"), ("echo x > --o=deploy.sh", "scripts")):
+            with self.subTest(text=text):
+                refused = flow(step(text, working_directory=folder), more, allow=TOOLS)[1].get(WF, "")
+                self.assertIn("line 1:", refused)
+
+    def test_a_name_joined_to_an_option_is_read_as_it_is_alone(self):
+        more = {"t/x.txt": "x"}
+        for text in ("tool --exec=bash t/x.txt", "tool -ebash t/x.txt", "tool --run=pytest", "tool --x=eval",
+                     "tool -Wl,-ebash", "tool --py=python3.12", "tool --x=npm test", "tool x,.,t/x.txt",
+                     "tool --c=. t/x.txt", "tool /ebash", "tool -9bash"):
+            with self.subTest(text=text):
+                self.unfit(text, more=more, why="")
+                self.assertNotEqual(self.read(text, more=more)[1], {}, text)
+
+    def test_options_that_name_nothing_still_fit(self):
+        for text in ("tool -la", "tool --no-deps", "tool -e", "tool --level=3", "tool -o out.txt"):
+            with self.subTest(text=text):
+                self.fits(text, more=self.MORE)
+
+    def test_a_tree_path_is_read_as_a_word_is(self):
+        # A trailing dot of a value is dropped on both sides, so the word that spells a tree path reaches it.
+        for name in ("t/a.+b.sh", "t/a.,b.sh", "t/run.", "t/v1.=x"):
+            with self.subTest(name=name):
+                more = {name: File("100755", b"x")}
+                self.unfit(f"tool {name}", more=more)
+                self.unfit(f"tool --x={name}", more=more)
+
+    def test_a_tree_path_of_more_than_32_pieces_is_refused(self):
+        deep, ok = "/".join(["d"] * 32) + "/x.sh", "/".join(["d"] * 31) + "/y.sh"
+        refused = flow(step("tool ok"), {deep: "x", ok: "x"}, allow=TOOLS)[1]
+        self.assertIn("more than 32 pieces", refused.get(deep, ""))
+        self.assertNotIn(ok, refused)
+        refused = flow(step("tool ok"), {"=".join(["d"] * 33): "x"}, allow=TOOLS)[1]
+        self.assertIn("more than 32 pieces", refused.get("=".join(["d"] * 33), ""))
+
+    def test_a_name_longer_than_a_file_system_holds_is_refused(self):
+        long, ok = "t/" + "n" * 256 + ".sh", "t/" + "n" * 255
+        refused = flow(step("tool ok"), {long: "x", ok: "x"}, allow=TOOLS)[1]
+        self.assertIn("longer than 255 bytes", refused.get(long, ""))
+        self.assertNotIn(ok, refused)
+
+    def test_a_deep_tree_is_read_in_a_moment(self):
+        import time
+        files = {"/".join(["a"] * k) + "/x": "x" for k in range(1, 32)}
+        files.update({"=".join(["a"] * k) + "=y": "x" for k in range(1, 32)})
+        for word in ("/".join(["a"] * 20000) + "/zz", "=".join(["a"] * 20000) + "=zz", "-" + "a" * 20000 + "/zz"):
+            for keys in ({}, {"working_directory": "w"}):
+                with self.subTest(word=word[:8], keys=keys):
+                    began = time.monotonic()
+                    flow(step(f"tool {word}", **keys), files, allow=TOOLS)
+                    self.assertLess(time.monotonic() - began, 2.0)
+
+    def test_a_name_with_a_long_version_after_an_option_sign(self):
+        self.unfit("tool -xpython3.12.13.11.exe", more=self.MORE, why="")
+        self.assertNotEqual(self.read("tool -xpython3.12.13.11.exe", more=self.MORE)[1], {})
+
+    def test_a_dot_in_an_option_form_sources_nothing(self):
+        self.fits("tool -I. t/data", more=self.MORE)
+        self.unfit("tool --dir=. t/data", more=self.MORE)
+
+    def test_a_plus_option_form(self):
+        self.unfit("tool +et/x.sh", more=self.MORE)
+        self.assertNotEqual(self.read("tool +ebash", more=self.MORE)[1], {})
+
+    def test_trailing_dots_after_an_option_form(self):
+        more = {"x.sh": "echo ok\n"}
+        for text in ("tool -ex.sh" + "." * 40, "tool +ex.sh" + "." * 40, "tool --o=-ex.sh" + ". " * 2 + "x"):
+            with self.subTest(text=text[:16]):
+                self.assertNotEqual(self.read(text, more=more)[1], {}, text)
+        refused = flow(step("tool -edeploy.sh" + "." * 40, working_directory="scripts"),
+                       {"scripts/deploy.sh": "echo ok\n"}, allow=TOOLS)[1]
+        self.assertIn("line 1:", refused.get(WF, ""))
+
+    def test_a_trailing_slash_on_a_value_from_the_working_folder(self):
+        for text in ("tool deploy.sh/", "tool --exec=deploy.sh/", "tool --exec=deploy.sh/,x"):
+            with self.subTest(text=text):
+                refused = flow(step(text, working_directory="scripts"), {"scripts/deploy.sh": "echo ok\n"},
+                               allow=TOOLS)[1]
+                self.assertIn("line 1:", refused.get(WF, ""))
+
+    def test_a_tree_name_with_a_backslash_is_refused(self):
+        refused = flow(step("tool ok"), {"t\\x.sh": "x", "t/y.sh": "x"}, allow=TOOLS)[1]
+        self.assertIn("a name with a backslash", refused.get("t\\x.sh", ""))
+        self.assertNotIn("t/y.sh", refused)
+
+    def test_a_tree_at_the_limits_is_read_in_a_moment(self):
+        import time
+        files = {"+".join(["a"] * 32): "x", "/".join(["a"] * 32): "x", "=".join(["a"] * 32): "x"}
+        for word in ("+".join(["a"] * 20000) + "+zz", "/".join(["a"] * 20000) + "/zz", "=".join(["a"] * 20000) + "=zz"):
+            for keys in ({}, {"working_directory": "w"}):
+                with self.subTest(word=word[:4], keys=keys):
+                    began = time.monotonic()
+                    flow(step(f"tool {word}", **keys), files, allow=TOOLS)
+                    self.assertLess(time.monotonic() - began, 3.0)
+
+    def test_a_dot_dot_acts_only_within_its_value_at_each_cut(self):
+        for text in ("tool t/x.sh@u/..", "tool t/x.sh+u/..", "tool t/x.sh=u/.."):
+            with self.subTest(text=text):
+                self.unfit(text, more=self.MORE)
+
+    def test_a_slash_at_a_value_edge_is_kept(self):
+        # The tree is read the same way, so a word without the slash does not reach a path with it.
+        self.fits("tool c++x.sh", more={"c++/x.sh": "echo ok\n"})
+        self.fits("tool t+x.sh", more={"t/+x.sh": "echo ok\n"})
+
+    def test_an_option_form_of_every_count(self):
+        self.unfit("tool -e_x.sh", more={"_x.sh": "echo ok\n"})
+
+    def test_an_option_form_walks_on_past_a_cut(self):
+        self.unfit("tool -ec++/x.sh", more={"c++/x.sh": "echo ok\n"})
+
+    def test_an_option_form_is_read_as_a_value(self):
+        self.unfit("tool -et/./x.sh", more=self.MORE)
+
+    def test_a_folder_run_ends_where_a_value_ends(self):
+        # `scripts/a` runs, so reaching it would refuse the step.
+        found, refused = flow(step("tool a/b", working_directory="scripts"), {"scripts/a": File("100755", b"x")},
+                              allow=TOOLS)
+        self.assertEqual(refused, {})
+
+    def test_the_character_between_pieces_must_match(self):
+        self.fits("tool t/x.sh", more={"t=x.sh": "echo ok\n"})
+        self.fits("tool t=x.sh", more={"t/x.sh": "echo ok\n"})
+
+    def test_npm_joined_to_an_option_with_no_install_after(self):
+        self.assertNotEqual(self.read("tool --x=npm xyz", more=self.MORE)[1], {})
+
+    def test_a_dot_dot_across_a_cut_is_read_as_the_whole_path_too(self):
+        run = File("100755", b"#!/bin/sh\n")
+        for text, more, shell in (
+                ("tool src/c++/../run.sh", {"src/c++/main.cc": "x", "src/run.sh": run}, "bash"),
+                ("tool t/a+b/../x.sh", {"t/x.sh": run}, "bash"),
+                ("tool t/a=b/../a=b/x.sh", {"t/a=b/x.sh": run}, "bash"),
+                ("tool node_modules/@s/../@s/run.sh", {"node_modules/@s/run.sh": run}, "bash"),
+                ("tool -et/a+b/../x.sh", {"t/x.sh": run}, "bash"),
+                ("tool c++./build.sh", {"c++/build.sh": run}, "pwsh"),
+                ("tool 'c++ /build.sh'", {"c++/build.sh": run}, "pwsh"),
+                ("tool t/g++..", {"t/g++": run}, "pwsh")):
+            with self.subTest(text=text):
+                self.assertNotEqual(self.read(text, shell=shell, more=more)[1], {}, text)
+
+    def test_a_value_after_a_plus_keeps_its_own_sign(self):
+        self.assertNotEqual(self.read("tool x+-et/x.sh", more=self.MORE)[1], {})
+        self.assertNotEqual(self.read("tool --x=a+-ebash", more=self.MORE)[1], {})
+        refused = flow(step("tool a+/Fx.sh", shell="pwsh", working_directory="t"), self.MORE, allow=TOOLS)[1]
+        self.assertIn("line 1:", refused.get(WF, ""))
+
+    def test_an_absolute_word_is_read_from_the_working_folder_as_before(self):
+        refused = flow(step("tool /x.sh", working_directory="t"), self.MORE, allow=TOOLS)[1]
+        self.assertIn("line 1:", refused.get(WF, ""))
+
+    def test_a_name_longer_than_255_bytes_is_refused(self):
+        name = "t/" + "é" * 128
+        refused = flow(step("tool ok"), {name: "x"}, allow=TOOLS)[1]
+        self.assertIn("longer than 255 bytes", refused.get(name, ""))
+
+    def test_names_and_option_forms_are_read_in_a_moment(self):
+        import time
+        variants = {"t/x.sh" + "." * k: "echo ok\n" for k in range(1, 200)}
+        variants["t/x.sh"] = "echo ok\n"
+        for text, more, shell in (("tool -a" + "1" * 40000, self.MORE, "bash"),
+                                  ("tool -" + "a" * 20000 + "\\x", self.MORE, "pwsh"),
+                                  ("tool -" + "b" * 255 + "/a" * 50000, self.MORE, "bash"),
+                                  ("tool " + ",".join(["t/x.sh"] * 500), variants, "bash")):
+            with self.subTest(text=text[:12]):
+                began = time.monotonic()
+                self.read(text, shell=shell, more=more)
+                self.assertLess(time.monotonic() - began, 2.0)
+
+    def test_a_word_that_needs_two_readings_at_once(self):
+        run = File("100755", b"#!/bin/sh\n")
+        src = {"src/c++/main.cc": "x", "src/run.sh": run}
+        for text, more, shell, folder in (
+                ("tool src/c++/../run.sh,v/..", src, "bash", None),
+                ("tool --files=src/c++/../run.sh,v/..", src, "bash", None),
+                ("tool src/c++/../run.sh:v/..", src, "bash", None),
+                ("tool --x=../src/c++/../run.sh", {"t/src/run.sh": run, "t/src/c++/m": "x"}, "bash", "t/u"),
+                ("tool -e../src/c++/../run.sh", {"t/src/run.sh": run, "t/src/c++/m": "x"}, "bash", "t/u"),
+                ("tool t/g++..,x", {"t/g++": run}, "pwsh", None),
+                ("tool t/g++..:12", {"t/g++": run}, "pwsh", None),
+                ("tool 'c++ /build.sh ,x'", {"c++/build.sh": run}, "pwsh", None),
+                ("tool c++./build.sh.,x", {"c++/build.sh": run}, "pwsh", None),
+                ("tool x=../c++./build.sh", {"t/c++/build.sh": run}, "pwsh", "t/u")):
+            with self.subTest(text=text):
+                keys = {"working_directory": folder} if folder else {}
+                refused = flow(step(text, shell=shell, **keys), more, allow=TOOLS)[1]
+                self.assertIn("line 1:", refused.get(WF, ""), text)
+
+    def test_a_piece_of_dots_only_does_not_fit(self):
+        for text in ("tool ../x", "tool a,..", "tool x/...", "echo x > ../out", "tool . --x=.."):
+            with self.subTest(text=text):
+                self.unfit(text, more=self.MORE, why="dots")
+
+    def test_dots_inside_a_piece_still_fit(self):
+        for text in ("tool v1..v2", "tool main...HEAD", 'echo "Wait..."', "tool ./out.txt", "tool --x=./y"):
+            with self.subTest(text=text):
+                self.fits(text, more=self.MORE)
+
+    def test_an_empty_or_dot_segment_names_nothing(self):
+        for text in ("tool t//x.sh", "tool t/./x.sh", "tool --x=t/./x.sh", "tool ./t/x.sh"):
+            with self.subTest(text=text):
+                self.unfit(text, more=self.MORE)
+
+    def test_dots_left_in_an_option_form_do_not_fit(self):
+        more = {"t/x.sh": File("100755", b"#!/bin/sh\n"), "t/u/y": "x"}
+        for text, shell in (("tool -e../x.sh", "bash"), ("tool --o=-e../x.sh", "bash"), ("tool +e../x.sh", "bash"),
+                            ("tool -9../x.sh", "bash"), ("tool /F..\\x.sh", "pwsh"), ("echo x > -e../x.sh", "bash"),
+                            ("tool -e...", "bash"), ("tool //F../x.sh", "bash"), ("tool x=//F../x.sh", "bash"),
+                            ("tool /./F../x.sh", "bash"), ("tool \\\\F..\\x.sh", "pwsh"), ("tool ./v1../x", "bash")):
+            with self.subTest(text=text):
+                refused = flow(step(text, shell=shell, working_directory="t/u"), more, allow=TOOLS)[1]
+                self.assertIn("dots", refused.get(WF, ""), text)
+
+    def test_dots_after_letters_that_are_not_an_option_still_fit(self):
+        for text in ("tool e..", "tool --e..", "tool -e.x", "tool x+e.y"):
+            with self.subTest(text=text):
+                self.fits(text, more=self.MORE)
+
+    def test_a_folder_run_starts_only_where_a_value_starts(self):
+        refused = flow(step("tool a/x.sh", working_directory="scripts"), {"scripts/x.sh": File("100755", b"x")},
+                       allow=TOOLS)[1]
+        self.assertEqual(refused, {})
+
+    def test_an_absolute_word_with_no_option_form_from_the_working_folder(self):
+        refused = flow(step("tool /_x.sh", working_directory="t"), {"t/_x.sh": File("100755", b"x")}, allow=TOOLS)[1]
+        self.assertIn("line 1:", refused.get(WF, ""))
+
+    def test_source_is_not_read_in_an_option_form(self):
+        self.fits("tool -xsource t/data", more=self.MORE)
+
+    def test_many_pieces_are_read_in_a_moment(self):
+        import time
+        # Sizes where a reading quadratic in the word would take minutes.
+        for word in ("=".join(["a"] * 20000) + "=t/x.sh", "-" + "e" * 100000 + "t/x.sh",
+                     ",".join(["a/b"] * 20000) + ",t/x.sh", "-" + "e" * 100000, "=".join(["-e"] * 20000) + "=t/x.sh",
+                     "=".join(["-t"] * 20000) + "=t/x.sh", "=".join(["-" + "e" * 1000] * 100) + "=t/x.sh"):
+            with self.subTest(word=word[:12]):
+                began = time.monotonic()
+                refused = self.read(f"tool {word}", more=self.MORE)[1]
+                self.assertLess(time.monotonic() - began, 1.0)
+                self.assertEqual(bool(refused), word.endswith("x.sh"))
 
 
 class ScriptWordLookupTests(Text):
