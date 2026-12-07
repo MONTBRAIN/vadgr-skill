@@ -219,6 +219,10 @@ class ShapeTests(unittest.TestCase):
                      {"context": "b", "integration_id": 2}, {"context": "a"}, {"context": "b"}]}}]
         got = facts({ChecksTests.RULES: ok(rules)}).required("vadgr", "master")
         self.assertEqual(got, [("a", None), ("b", None), ("b", 2), ("b", 9)])
+        many = [{"type": "required_status_checks", "parameters": {"required_status_checks": [
+            {"context": "c", "integration_id": n} for n in range(30, 0, -1)]}}]
+        got = facts({ChecksTests.RULES: ok(many)}).required("vadgr", "master")
+        self.assertEqual(got, [("c", n) for n in range(1, 31)])
 
 class WantedTests(unittest.TestCase):
     def test_a_pull_request_of_a_product(self):
