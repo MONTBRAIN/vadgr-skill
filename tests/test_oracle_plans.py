@@ -1,6 +1,7 @@
 """The iterations of the plan, read by the oracle and by the gates with one reader."""
 
 import unittest
+from unittest import mock
 
 from tests.test_mode import PLANS
 
@@ -26,6 +27,24 @@ class PlansTests(unittest.TestCase):
         plan = PLANS.replace("### Not the table\n\n", "### Not the table\n\n" + header)
         self.assertNotEqual(plan, PLANS)
         self.assertEqual([i.versions for i in P.iterations(plan)], [i.versions for i in P.iterations(PLANS)])
+
+    def test_the_rows_of_each_iteration_table_with_its_phase(self):
+        header = ("#", "iteration", "`vadgr`", "`vadgr-mobile`", "`vadgr-computer-use`", "how it ends")
+        delimiter = ("---",) * 6
+        self.assertEqual(P.rows(PLANS), [
+            P.Row(0, header), P.Row(0, delimiter),
+            P.Row(0, ("1", "first", "`1.1.0`", "`1.2.0`", "frozen", "x")),
+            P.Row(0, ("2", "second", "`1.3.0` (first), then `1.3.1` (fix)", "-", "-", "y")),
+            P.Row(1, header), P.Row(1, delimiter),
+            P.Row(1, ("1", "third", "`2.1.0`", "`2.2.0`", "`2.3.0`", "v")),
+        ])
+        self.assertEqual(P.rows("# Plan\n"), [])
+
+    def test_the_iterations_are_read_from_the_rows(self):
+        given = [P.Row(2, ("#", "iteration", "`vadgr`")), P.Row(2, ("4", "x", "`3.0.0`"))]
+        with mock.patch.object(P, "rows", return_value=given):
+            got = P.iterations("ignored")
+        self.assertEqual([(i.phase, i.number, i.versions) for i in got], [(2, 4, {"vadgr": ("3.0.0",)})])
 
     def test_the_gates_read_the_plan_with_the_same_objects(self):
         self.assertIs(M.iterations, P.iterations)
