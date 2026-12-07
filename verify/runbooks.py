@@ -104,7 +104,7 @@ def _label(line: str) -> str | None:
 
 
 def _required(value: str) -> bool:
-    return not value.replace("*", "").replace("`", "").lstrip().startswith("Not-Needed")
+    return not value.replace("*", "").replace("`", "").lstrip(" ").startswith("Not-Needed")
 
 
 def _flat(parts: list[str]) -> str:

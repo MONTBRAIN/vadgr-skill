@@ -74,7 +74,7 @@ def tables(lines: list[str], fence: list[bool]) -> list[Table]:
             end += 1
         header = cells(lines[k])
         delimiter = cells(lines[k + 1]) if end - k >= 2 else []
-        if header and delimiter and all(_DELIMITER.fullmatch(c) for c in delimiter):
+        if header and len(delimiter) == len(header) and all(_DELIMITER.fullmatch(c) for c in delimiter):
             rows = [(n, _fitted(cells(lines[n]), len(header))) for n in range(k + 2, end)]
             found.append(Table(k, header, _names(header), rows, end))
         k = end
@@ -86,11 +86,18 @@ def _fitted(row: list[str], width: int) -> list[str]:
 
 
 def _names(header: list[str]) -> list[str]:
-    seen: dict[str, int] = {}
+    """Each column's name: its header, or with the smallest free count from 2 when that is taken."""
+    used: set[str] = set()
+    count: dict[str, int] = {}
     out = []
     for h in header:
-        seen[h] = seen.get(h, 0) + 1
-        out.append(h if seen[h] == 1 else f"{h} ({seen[h]})")
+        name, n = h, count.get(h, 1)
+        while name in used:
+            n += 1
+            name = f"{h} ({n})".lstrip(" ")
+        count[h] = n
+        used.add(name)
+        out.append(name)
     return out
 
 
