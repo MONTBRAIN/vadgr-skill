@@ -146,7 +146,8 @@ def load_local_secrets(path: pathlib.Path) -> list[bytes]:
     if os.name == "nt":
         acl_check = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_ACL_CHECK],
-            env={**os.environ, WINDOWS_ACL_TARGET_VAR: str(path)},
+            # The key is written out, not named, so a reader of this call sees the one variable it sets.
+            env={**os.environ, "VADGR_ACL_TARGET": str(path)},
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
