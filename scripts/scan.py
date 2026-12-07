@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 import check_no_ai_attribution
-import check_no_secrets
+import secret_patterns
 
 COMMIT = re.compile(r"[0-9a-f]{40}")
 NO_COMMIT = "0" * 40
@@ -75,7 +75,7 @@ def main() -> int:
     head = commit(os.environ.get("GITHUB_SHA", ""))
     window = scan_range(kind, event, head)
     args = ["--event-file", path] + (["--git-range", window] if window else [])
-    results = [gate(check_no_secrets, args), gate(check_no_ai_attribution, args)]
+    results = [gate(secret_patterns, args), gate(check_no_ai_attribution, args)]
     return max(results)
 
 

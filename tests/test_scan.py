@@ -22,7 +22,7 @@ class ScanTests(unittest.TestCase):
         self.addCleanup(self.folder.cleanup)
         self.seen = []
         self.present = True
-        self.codes = {"check_no_secrets": 0, "check_no_ai_attribution": 0}
+        self.codes = {"secret_patterns": 0, "check_no_ai_attribution": 0}
         for name, value in (("exists", lambda sha: self.present), ("gate", self.record),
                             ("default_tip", self.tip)):
             patcher = mock.patch.object(scan, name, value)
@@ -56,7 +56,7 @@ class ScanTests(unittest.TestCase):
     def test_both_gates_scan_a_pull_request_from_its_base(self):
         code, path = self.run_with("pull_request", self.opened())
         args = ("--event-file", path, "--git-range", f"{OLD}..{RUN}")
-        self.assertEqual((code, self.seen), (0, [("check_no_secrets", *args), ("check_no_ai_attribution", *args)]))
+        self.assertEqual((code, self.seen), (0, [("secret_patterns", *args), ("check_no_ai_attribution", *args)]))
 
     def test_a_push_scans_from_its_old_tip(self):
         code, _ = self.run_with("push", self.pushed())
@@ -70,7 +70,7 @@ class ScanTests(unittest.TestCase):
 
     def test_no_range_when_the_start_is_the_run_commit(self):
         _, path = self.run_with("push", self.pushed(before=RUN))
-        self.assertEqual(self.seen[0], ("check_no_secrets", "--event-file", path))
+        self.assertEqual(self.seen[0], ("secret_patterns", "--event-file", path))
 
     def test_any_other_event_scans_only_its_own_text(self):
         _, path = self.run_with("workflow_dispatch", {})
@@ -93,7 +93,7 @@ class ScanTests(unittest.TestCase):
     def test_the_exit_code_is_the_larger_gate_code_and_both_gates_always_run(self):
         for secrets, attribution, want in ((1, 0, 1), (0, 1, 1), (2, 1, 2), (0, 0, 0)):
             self.seen.clear()
-            self.codes.update(check_no_secrets=secrets, check_no_ai_attribution=attribution)
+            self.codes.update(secret_patterns=secrets, check_no_ai_attribution=attribution)
             with self.subTest(secrets=secrets, attribution=attribution):
                 self.assertEqual(self.run_with("push", self.pushed())[0], want)
                 self.assertEqual(len(self.seen), 2)

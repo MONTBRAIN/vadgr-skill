@@ -74,7 +74,7 @@ class CoverTests(unittest.TestCase):
 
 SCAN = ".github/workflows/secret-scan.yml"
 UNDER = ["oracle/a.py", "verify/b.py"]
-SCRIPTS = ["scripts/check_no_ai_attribution.py", "scripts/check_no_secrets.py", "scripts/scan.py"]
+SCRIPTS = ["scripts/check_no_ai_attribution.py", "scripts/scan.py", "scripts/secret_patterns.py"]
 
 
 class SkillCellTests(unittest.TestCase):

@@ -71,10 +71,10 @@ DATA: dict[str, dict[str, str]] = {
 # file is on the default branch, that holds only with `--skill-at` at a commit that has it.
 PATTERNS = ("/verify/", "oracle/", "/.github/", "/CODEOWNERS", "/docs/CODEOWNERS", "scripts/candidate/", "**/tests",
             "/packaging/**", "/lib/**/widgets", "extension", "/scripts/signing", "README.md", "/.github/*/secret-scan.yml",
-            "/supervisor/oracle_reading.py", "/scripts/scan.py", "/scripts/check_no_secrets.py",
+            "/supervisor/oracle_reading.py", "/scripts/scan.py", "/scripts/secret_patterns.py",
             "/scripts/check_no_ai_attribution.py")
 # The files the skill repository's own secret-scan.yml runs, outside the folders its code owners give.
-SCAN_SCRIPTS = ("scripts/check_no_ai_attribution.py", "scripts/check_no_secrets.py", "scripts/scan.py")
+SCAN_SCRIPTS = ("scripts/check_no_ai_attribution.py", "scripts/scan.py", "scripts/secret_patterns.py")
 OWNERS_FIXTURE = "".join(f"{p} @{LOGIN}\n" for p in PATTERNS)
 
 
@@ -151,11 +151,10 @@ def main(evidence: Path, cache: Path | None = None, skill_at: str | None = None)
         constants = {"expression_allow": EXPRESSIONS, "action_allow": pins, "set_two_environments": [],
                      "set_one_workflows": {f.split("/")[1]: [f"{FOLDER}secret-scan.yml"] for f in REPOS},
                      "set_one_code": CODE, "python": PIN,
-                     # The values the control branch's constants hold: the scan scripts run git, the
-                     # documents' branch gate runs gh, and the credential gate's Windows check runs
-                     # powershell.exe with the one variable it sets.
-                     "script_tools": ["gh", "git", "powershell.exe"], "script_modules": [], "script_expressions": [],
-                     "script_env": ["GH_TOKEN", "VADGR_ACL_TARGET"]}
+                     # The values the control branch's constants hold: the scan scripts run git, and
+                     # the documents' branch gate runs gh with the token GitHub gives the job.
+                     "script_tools": ["gh", "git"], "script_modules": [], "script_expressions": [],
+                     "script_env": ["GH_TOKEN"]}
         rules = Rules.of(constants)
         tips, trees, results = {}, {}, {}
         for full in REPOS:
