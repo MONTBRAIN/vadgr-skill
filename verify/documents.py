@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 
 _FENCE = re.compile(r" {0,3}```")
-_DELIMITER = re.compile(r"[-: ]*")
+_DELIMITER = re.compile(r"[: ]*-[-: ]*")
 _SPLIT = re.compile(r"(?<!\\)\|")
 
 
@@ -44,41 +44,54 @@ def fenced(lines: list[str]) -> list[bool]:
 
 def cells(row: str) -> list[str]:
     """A table row split at each | that no \\ precedes, one leading and one trailing | dropped."""
-    parts = _SPLIT.split(row.strip())
+    parts = _SPLIT.split(row.strip(" "))
     if parts and parts[0] == "":
         parts = parts[1:]
     if parts and parts[-1] == "":
         parts = parts[:-1]
-    return [p.strip() for p in parts]
+    return [p.strip(" ") for p in parts]
 
 
 @dataclass(frozen=True)
 class Table:
     start: int                  # the index of its header line
-    header: list[str]
-    rows: list[tuple[int, list[str]]]    # each row's line index and cells, padded to the header
+    header: list[str]           # as written
+    names: list[str]            # each column's name: its header, and its count from 2 when it repeats
+    rows: list[tuple[int, list[str]]]    # each row's line index and cells, padded or cut to the header
+    end: int                    # the index after its last line
 
 
 def tables(lines: list[str], fence: list[bool]) -> list[Table]:
     """Each run of lines that start with | outside a fence and whose second line is a delimiter row."""
     found, k = [], 0
     while k < len(lines):
-        if fence[k] or not lines[k].lstrip().startswith("|"):
+        if fence[k] or not lines[k].lstrip(" ").startswith("|"):
             k += 1
             continue
         end = k
-        while end < len(lines) and lines[end].lstrip().startswith("|"):     # a fence line never does
+        # A run never reaches a fenced line: the line that opens a fence does not start with |.
+        while end < len(lines) and lines[end].lstrip(" ").startswith("|"):
             end += 1
-        if end - k >= 2 and all(_DELIMITER.fullmatch(c) for c in cells(lines[k + 1])) and cells(lines[k + 1]):
-            header = cells(lines[k])
-            rows = [(n, _padded(cells(lines[n]), len(header))) for n in range(k + 2, end)]
-            found.append(Table(k, header, rows))
+        header = cells(lines[k])
+        delimiter = cells(lines[k + 1]) if end - k >= 2 else []
+        if header and delimiter and all(_DELIMITER.fullmatch(c) for c in delimiter):
+            rows = [(n, _fitted(cells(lines[n]), len(header))) for n in range(k + 2, end)]
+            found.append(Table(k, header, _names(header), rows, end))
         k = end
     return found
 
 
-def _padded(row: list[str], width: int) -> list[str]:
-    return row + [""] * (width - len(row))
+def _fitted(row: list[str], width: int) -> list[str]:
+    return (row + [""] * (width - len(row)))[:width]
+
+
+def _names(header: list[str]) -> list[str]:
+    seen: dict[str, int] = {}
+    out = []
+    for h in header:
+        seen[h] = seen.get(h, 0) + 1
+        out.append(h if seen[h] == 1 else f"{h} ({seen[h]})")
+    return out
 
 
 def kept(base: list[str], head: list[str]) -> int | None:

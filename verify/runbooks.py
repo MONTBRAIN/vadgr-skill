@@ -2,6 +2,7 @@
 matrix, read from `E2E/<version>/e2e.md`, and what a change of a runbook loses."""
 
 import re
+from bisect import bisect_right
 from dataclasses import dataclass, field
 
 from verify.documents import Table, fenced, kept, lines, tables
@@ -12,7 +13,7 @@ PLATFORMS = frozenset({"wsl", "linux", "windows", "macos", "android", "ios", "wi
 _HEADING = re.compile(r"(#{1,6}) (.*)")
 _BLOCK = re.compile(r"\*\*Cell ([A-Za-z0-9][A-Za-z0-9._-]*) - ")
 _TITLE = re.compile(r"([A-Za-z][A-Za-z0-9._-]*): ")
-_LABEL = re.compile(r"\s*(\*\*)?([A-Za-z][A-Za-z0-9]*(?: [A-Za-z0-9]+){0,5})(:\*\*|\*\*:|:)")
+_LABEL = re.compile(r" *(\*\*)?([A-Za-z][A-Za-z0-9]*(?: [A-Za-z0-9]+){0,5})(:\*\*|\*\*:|:)")
 _SPACE = re.compile(r"\s+")
 _ORACLE_WORDS = ("Machine", "Oracle", "Verdict")
 
@@ -110,28 +111,47 @@ def _flat(parts: list[str]) -> str:
     return _SPACE.sub(" ", " ".join(parts)).strip()
 
 
-def _paragraph_starts(every: list[str], fence: list[bool], headings: dict, start: int, end: int):
-    """Each line from start to end that is not blank, and whether it opens a paragraph. A heading ends
-    the paragraph before it, and a fenced line never opens a label."""
+def _breaks(every: list[str], fence: list[bool], headings: dict, found: list[Table]) -> set[int]:
+    """The lines after which a paragraph ends though the next line is not blank: a heading, the last
+    line of a table and the line that closes a code fence, as Markdown renders them."""
+    closing = {k for k in range(len(every)) if fence[k] and (k + 1 == len(every) or not fence[k + 1])}
+    return set(headings) | {t.end - 1 for t in found} | closing
+
+
+def _paragraph_starts(every: list[str], fence: list[bool], breaks: set, start: int, end: int):
+    """Each line from start to end that is not blank, and whether it opens a paragraph that may be
+    labelled: a fenced line never opens a label."""
     first = True
     for k in range(start, end):
         if not every[k].strip():
             first = True
             continue
         yield k, first and not fence[k]
-        first = k in headings
+        first = k in breaks
 
 
-def _runs(every: list[str], fence: list[bool], headings: dict, start: int, end: int) -> dict[str, str]:
+def _runs(every: list[str], fence: list[bool], breaks: set, start: int, end: int) -> dict[str, str]:
     """The text of each kind in lines start to end: a kind runs from its labelled paragraph to the next."""
     parts: dict[str, list[str]] = {}
     kind = None
-    for k, opens in _paragraph_starts(every, fence, headings, start, end):
+    for k, opens in _paragraph_starts(every, fence, breaks, start, end):
         if opens and (label := _label(every[k])) is not None:
             kind = label or None
         if kind is not None:
             parts.setdefault(kind, []).append(every[k])
     return {kind: _flat(texts) for kind, texts in parts.items()}
+
+
+def _section_ends(headings: dict, size: int) -> dict[int, int]:
+    """For each heading, the next heading of its level or a higher one, or the end of the file."""
+    ends, later = {}, []        # later: the headings after this one that may still end an earlier one
+    for k in sorted(headings, reverse=True):
+        level = headings[k][0]
+        while later and later[-1][1] > level:
+            later.pop()
+        ends[k] = later[-1][0] if later else size
+        later.append((k, level))
+    return ends
 
 
 def _parse(text: str) -> _Parsed:
@@ -140,6 +160,7 @@ def _parse(text: str) -> _Parsed:
     found = tables(every, fence)
     headings = {k: (len(m.group(1)), m.group(2)) for k, line in enumerate(every)
                 if not fence[k] and (m := _HEADING.fullmatch(line))}
+    breaks = _breaks(every, fence, headings, found)
     cells = []      # (line, form, id, texts), in any order until sorted
     for t in (t for t in found if _cells_table(t)):
         kinds = [_column_kind(h) for h in t.header]
@@ -154,20 +175,21 @@ def _parse(text: str) -> _Parsed:
     # and every heading that starts with an id, cell or not: where a cell ends never depends on what follows.
     starts = sorted([k for t in found if _cells_table(t) for k in (t.start, *(n for n, _ in t.rows))]
                     + [k for k, _ in blocks] + list(titled))
+    heading_lines = sorted(headings)
+    section_end = _section_ends(headings, len(every))
 
-    def end_of(k: int, level: int | None) -> int:
-        nearer = [j for j in starts if j > k] + [j for j, (lv, _) in headings.items()
-                                                 if j > k and (level is None or lv <= level)]
-        return min(nearer, default=len(every))
+    def after(sorted_lines: list[int], k: int) -> int:
+        at = bisect_right(sorted_lines, k)
+        return sorted_lines[at] if at < len(sorted_lines) else len(every)
 
     held = []       # the lines each block and heading cell holds, for the signs
     for k, ident in blocks:
-        end = end_of(k, None)
+        end = min(after(starts, k), after(heading_lines, k))
         held.append((k, end))
-        cells.append((k, "block", ident, _runs(every, fence, headings, k, end)))
+        cells.append((k, "block", ident, _runs(every, fence, breaks, k, end)))
     for k, ident in titled.items():
-        end = end_of(k, headings[k][0])
-        texts = _runs(every, fence, headings, k + 1, end)
+        end = min(after(starts, k), section_end[k])
+        texts = _runs(every, fence, breaks, k + 1, end)
         if texts:
             held.append((k + 1, end))
             cells.append((k, "heading", ident, texts))
@@ -179,35 +201,46 @@ def _parse(text: str) -> _Parsed:
         numbered[line] = seen[ident]
         if form == "row" and not texts:
             record.add((ident, seen[ident]))
-    _matrix(book, len(every), found, headings, numbered)
-    return _Parsed(book, record, _signs(every, fence, found, headings, blocks, held))
+    _matrix(book, len(every), found, headings, section_end, numbered)
+    return _Parsed(book, record, _signs(every, fence, found, breaks, blocks, sorted(held)))
 
 
-def _matrix(book: Runbook, size: int, found: list[Table], headings: dict, numbered: dict) -> None:
-    sections = [(k, min([j for j, (lv, _) in headings.items() if j > k and lv <= level], default=size))
-                for k, (level, title) in headings.items() if "results" in title.lower()]
+def _matrix(book: Runbook, size: int, found: list[Table], headings: dict, section_end: dict, numbered: dict) -> None:
+    inside = [0] * (size + 1)   # how many results sections hold each line, by a difference array
+    for k, (_, title) in headings.items():
+        if "results" in title.lower():
+            inside[k + 1] += 1
+            inside[section_end[k]] -= 1
+    for k in range(1, size + 1):
+        inside[k] += inside[k - 1]
     seen: dict[tuple[str, str], int] = {}
-    for t in (t for t in found if any(a < t.start < b for a, b in sections)):
+    for t in (t for t in found if inside[t.start] and not _cells_table(t)):
         for _, row in t.rows:
             key = (t.header[0], row[0])
             seen[key] = seen.get(key, 0) + 1
             for column in range(1, len(t.header)):
-                book.matrix[(t.header[0], row[0], seen[key], t.header[column])] = row[column]
+                book.matrix[(t.header[0], row[0], seen[key], t.names[column])] = row[column]
     for t in (t for t in found if _cells_table(t)):
-        platforms = [c for c, h in enumerate(t.header) if h.replace("*", "").replace("`", "").strip().lower() in PLATFORMS]
+        platforms = [c for c, h in enumerate(t.header) if h.replace("*", "").replace("`", "").strip(" ").lower() in PLATFORMS]
         for n, row in t.rows:
             for c in platforms:
-                book.matrix[(t.header[0], row[0], numbered[n], t.header[c])] = row[c]
+                book.matrix[(t.header[0], row[0], numbered[n], t.names[c])] = row[c]
 
 
-def _signs(every, fence, found: list[Table], headings: dict, blocks, held) -> list[str]:
+def _signs(every, fence, found: list[Table], breaks: set, blocks, held: list) -> list[str]:
     out = []
     for t in found:
         if not _cells_table(t) and any(_column_kind(h) for h in t.header):
             out.append((t.start, f"line {t.start + 1}: a table of {t.header[0] or 'no first header'} holds an "
                                  "expected or oracle column, and is not a table of cells"))
-    for k, opens in _paragraph_starts(every, fence, headings, 0, len(every)):
-        if opens and _label(every[k]) and not any(a <= k < b for a, b in held):
+    firsts = [a for a, _ in held]
+
+    def in_a_cell(k: int) -> bool:      # the cells' lines do not overlap, so the last that starts before k
+        at = bisect_right(firsts, k) - 1
+        return at >= 0 and k < held[at][1]
+
+    for k, opens in _paragraph_starts(every, fence, breaks, 0, len(every)):
+        if opens and _label(every[k]) and not in_a_cell(k):
             out.append((k, f"line {k + 1}: an expected or oracle paragraph outside every cell"))
     starts = {k for k, _ in blocks}
     out += [(k, f"line {k + 1}: a line that starts **Cell and is not the start of a cell")
