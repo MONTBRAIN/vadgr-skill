@@ -36,7 +36,7 @@ sys.path.insert(0, str(SKILL))
 
 from commands.clones import remove_tree  # noqa: E402
 from tests.pair_world import head  # noqa: E402
-from verify.closure import PLACES, File, closure, covered, lines, roots  # noqa: E402
+from verify.closure import PLACES, Allow, File, closure, covered, lines, roots  # noqa: E402
 from verify.closure import _SHADOWS  # noqa: E402
 from verify.owners import Owners, matches  # noqa: E402
 from verify.workflow_yaml import Refused, load  # noqa: E402
@@ -73,7 +73,7 @@ PATTERNS = ("/verify/", "oracle/", "/.github/", "/CODEOWNERS", "/docs/CODEOWNERS
             "/packaging/**", "/lib/**/widgets", "extension", "/scripts/signing", "README.md", "/.github/*/secret-scan.yml",
             "/supervisor/oracle_reading.py")
 # The files the skill repository's own secret-scan.yml runs, outside the folders its code owners give.
-SCANS = ["scripts/check_no_ai_attribution.py", "scripts/check_no_secrets.py"]
+SCAN_WORKFLOW = ".github/workflows/secret-scan.yml"
 OWNERS_FIXTURE = "".join(f"{p} @{LOGIN}\n" for p in PATTERNS)
 
 
@@ -149,7 +149,9 @@ def main(evidence: Path, cache: Path | None = None, skill_at: str | None = None)
         pins = {a: gh(f"repos/{a}/commits/HEAD")["sha"] for a in ACTIONS}
         constants = {"expression_allow": EXPRESSIONS, "action_allow": pins, "set_two_environments": [],
                      "set_one_workflows": {f.split("/")[1]: [f"{FOLDER}secret-scan.yml"] for f in REPOS},
-                     "set_one_code": CODE, "python": PIN}
+                     "set_one_code": CODE, "python": PIN,
+                     # Empty, as the real repositories have them: the script rule then allows no tool.
+                     "script_tools": [], "script_modules": [], "script_expressions": [], "script_env": []}
         rules = Rules.of(constants)
         tips, trees, results = {}, {}, {}
         for full in REPOS:
@@ -182,42 +184,49 @@ def main(evidence: Path, cache: Path | None = None, skill_at: str | None = None)
                     except (Refused, UnicodeDecodeError):
                         pass
             found_roots, root_refusals = roots(files, workflows, CODE.get(repo, []))
-            found = closure(files, found_roots, docs, PIN)
+            found = closure(files, found_roots, docs, PIN, Allow.of(constants))
             results[repo] = {"workflows": workflows, "docs": docs, "roots": found_roots, "root_refusals": root_refusals,
                              "found": found}
 
-        # CL1: every path that appears in a set one file's executable text is listed, refused or data.
+        # CL1: each appearance of a path in a set one file's executable text is listed, refused, on a
+        # location whose refusal covers it, or data.
         searched = {}
         for repo, r in results.items():
             files, found = trees[repo], r["found"]
-            refused_text = {p for p, _ in found.refused} | {why.split(":", 1)[0] for _, why in found.refused}
-            misses, scripts, script_misses, data_used = [], set(), [], []
+            refused_paths = {p for p, _ in found.refused}
+            misses, scripts, script_misses, data_used, by_location = [], set(), [], [], 0
             for path, doc in r["docs"].items():
-                texts = list(_executable(doc))
-                joined = "\n".join(texts)
-                for word in _SCRIPT.findall(joined):
-                    scripts.add(word)
-                for p in files:
-                    if not re.search(r"(?<![\w./-])(?:\./)?" + re.escape(p) + r"(?![\w./-])", joined, re.I):
-                        continue
-                    if p in found.files or p in refused_text:
-                        continue
-                    if p in DATA.get(repo, {}):
-                        data_used.append(p)
-                        continue
-                    misses.append(f"{path}: {p}")
-            for word in sorted(scripts):
-                norm = word.replace("\\", "/").removeprefix("./")
-                if norm not in found.files and word not in refused_text and norm not in refused_text:
-                    script_misses.append(word)
+                said = [why for p, why in found.refused if p == path]
+                for text, at, line, step, default in _located(doc):
+                    whole = _covered(said, at, step, line, text, default)
+
+                    for word in _SCRIPT.findall(text):
+                        scripts.add(word)
+                        norm = word.replace("\\", "/").removeprefix("./")
+                        if norm not in found.files and norm not in refused_paths and not whole:
+                            script_misses.append(f"{path}: {at}{word}")
+                    for p in files:
+                        if not _appears(p, text):
+                            continue
+                        if p in found.files or p in refused_paths:
+                            continue
+                        if whole:
+                            by_location += 1
+                            continue
+                        if p in DATA.get(repo, {}):
+                            data_used.append(p)
+                            continue
+                        misses.append(f"{path}: {at}{p}")
             set_one = sorted(w.path for w in r["workflows"] if w.set == 1)
             searched[repo] = {"set_one_files": sorted(r["docs"]), "set_one_loaded": sorted(r["docs"]) == set_one,
                               "scripts": len(scripts), "closure": len(found.files),
-                              "refused": len(found.refused), "misses": misses, "script_misses": script_misses,
-                              "data": sorted(set(data_used))}
+                              "refused": len(found.refused), "covered_by_location": by_location,
+                              "misses": misses, "script_misses": script_misses, "data": sorted(set(data_used))}
         cell("E2E-CL1 the scripts of the real set one files",
-             "each tree path a real set one file's executable text mentions, compared without case, is listed, refused, or "
-             "named in the data table above; each word that looks like a script is listed or refused",
+             "each appearance of a tree path in a real set one file's executable text, compared without case, is listed, "
+             "refused, on a line the script rule refuses as a whole or a refused shell value or script, known by the job, "
+             "the step and the line its refusal names, or named in the data table above; each word that looks like a "
+             "script is covered the same way",
              {"tips": tips, "repos": searched, "data_table": DATA},
              all(not s["misses"] and not s["script_misses"] and s["set_one_loaded"] for s in searched.values())
              and sum(s["scripts"] for s in searched.values()) >= 33)
@@ -284,19 +293,15 @@ def main(evidence: Path, cache: Path | None = None, skill_at: str | None = None)
         r = results["vadgr-skill"]
         files, found = trees["vadgr-skill"], r["found"]
         under = sorted(p for p in files if p.startswith(("verify/", "oracle/")))
-        skill_owners = Owners.read({".github/CODEOWNERS": OWNERS_FIXTURE.encode("utf-8")})
-        refusals = covered(list(found.files), skill_owners, None, LOGIN, "head")
         outside = sorted(p for p in found.files if not p.startswith(("verify/", "oracle/", ".github/")))
-        refused_outside = sorted(p for p, why in refusals if p in outside and "not the owner's" in why)
         refused_under = sorted({p for p, why in found.refused if p.startswith(("verify/", "oracle/"))})
         cell("E2E-CL4 the skill repository's own set one code",
-             "verify/ and oracle/ as roots, owned by the fixture: all their files are listed, the closure refuses none of them, "
-             "and the only files reached outside the owned folders are the two scan scripts the repository's secret-scan.yml "
-             "runs, each refused as not the owner's",
+             "verify/ and oracle/ as roots: all their files are listed, the closure refuses none of them, lists no file "
+             "outside verify/, oracle/ and .github/, and its only refusals are lines of the repository's secret-scan.yml "
+             "refused as whole lines, so the scan scripts those lines run are not reached",
              {"tree": tips["vadgr-skill"], "under": len(under), "listed_under": sum(p in found.files for p in under),
-              "outside": outside, "refused_outside": refused_outside, "refused_under": refused_under,
-              "closure_refusals": found.refused},
-             all(p in found.files for p in under) and outside == SCANS and refused_outside == outside and not refused_under)
+              "outside": outside, "refused_under": refused_under, "closure_refusals": found.refused},
+             _cl4_passes(under, list(found.files), outside, refused_under, found.refused))
 
         # CL5: the command over each repository's manifest prints the library's lines.
         commands = {}
@@ -323,7 +328,7 @@ def main(evidence: Path, cache: Path | None = None, skill_at: str | None = None)
                     except (Refused, UnicodeDecodeError):
                         pass
             rts, rrefused = roots(sub, wfs, CODE.get(repo, []))
-            lib = closure(sub, rts, docs, PIN)
+            lib = closure(sub, rts, docs, PIN, Allow.of(constants))
             paths = [*lib.files, *(w.path for w in wfs if w.set == 1)]
             own = Owners.read({p: f.data for p, f in sub.items() if p in PLACES})
             refusals = rrefused + covered(paths, own, None, LOGIN, "base") + covered(paths, own, None, LOGIN, "head")
@@ -375,27 +380,85 @@ def _git_blob(data: bytes) -> str:
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
-def _executable(doc: dict):
-    """Every executable text of a workflow: run, shell, with.script and the default shells."""
+def _appears(path: str, text: str) -> bool:
+    """Whether a path of the tree appears in a text as a word, with case ignored and `\\` read as `/`."""
+    return bool(re.search(r"(?<![\w./-])(?:\./)?" + re.escape(path) + r"(?![\w./-])", text.replace("\\", "/"), re.I))
+
+
+# The scan step's refusals E2E-CL4 expects: its env keys, and each line that does not fit with the
+# form the grammar stops at.
+_SCAN_STEP = "job scan: step 2: "
+_SCAN_ENV = ("EVENT", "BASE", "BEFORE", "HEAD_SHA", "DEFAULT")
+_SCAN_LINES = {1: "(", 9: "(", 2: "[", 5: "[", 8: "[", 6: "$(", 11: "${ARGS[@]}", 12: "${ARGS[@]}"}
+
+
+def _cl4_passes(under: list, listed: list, outside: list, refused_under: list, refusals: list) -> bool:
+    """E2E-CL4: every file under the owned folders listed and none refused, no file reached outside
+    them and `.github/`, and as the refusals exactly the scan step's env keys and lines, each once."""
+    if not (set(under) <= set(listed) and not outside and not refused_under):
+        return False
+    if any(path != SCAN_WORKFLOW for path, _ in refusals):
+        return False
+    env = sorted(f"{_SCAN_STEP}env {k}: a name script_env does not name, dynamic" for k in _SCAN_ENV)
+    whys = [why for _, why in refusals]
+    lines = sorted(n for why in whys for n, form in _SCAN_LINES.items()
+                   if why.startswith(f"{_SCAN_STEP}line {n}: {form}") and why.endswith("unresolved"))
+    return (len(whys) == len(env) + len(_SCAN_LINES) and sorted(w for w in whys if w in env) == env
+            and lines == sorted(_SCAN_LINES))
+
+
+_A_LINE = re.compile(r"line \d+: ")
+# The refusals of a step that leave its text unread: of its shell, of its runner's shell, of its working folder.
+_UNREAD = re.compile(r"(?:shell |a run step with no shell|working-directory )")
+
+
+def _covered(said: list, at: str, step: str, line: bool, text: str, default: str | None = None) -> bool:
+    """Whether a refusal of the workflow covers the text at `at`, which is a line of the step `step` when
+    `line`: the line refused as a whole, its one command refused as a runner or a change of folder, or
+    the step refused so that its text is never read, its default shell among it. `default`: where the
+    default shell the step runs under is named, "" when the step names its own, None when not known,
+    so that the job's and the workflow's both count. A shell value or a script is covered by its own
+    refusal."""
+    here = [w for w in said if w.startswith(at)]
+    if not line:
+        return bool(here)
+    one = not re.search(r"[;|&]", text)
+    if any(w.endswith("unresolved") or (one and ("runs repository files" in w or "changes the folder" in w))
+           for w in here):
+        return True
+    job = step[:step.index("step ")]
+    defaults = [f"{job}defaults.run.shell ", "defaults.run.shell "] if default is None else [default] * bool(default)
+    return any((w.startswith(step) and not _A_LINE.match(w[len(step):]) and _UNREAD.match(w[len(step):]))
+               or any(w.startswith(d) for d in defaults) for w in said)
+
+
+def _located(doc: dict):
+    """Every executable text of a workflow with where a refusal of it names it, whether it is a line
+    of a step's `run` text, the step it belongs to, and for a line where the default shell it runs
+    under is named: each line of `run`, a step's `shell` and `with.script`, and the default shells."""
     if not isinstance(doc, dict):
         return
     top = ((doc.get("defaults") or {}).get("run") or {}) if isinstance(doc.get("defaults"), dict) else {}
     if isinstance(top.get("shell"), str):
-        yield top["shell"]
-    for job in (doc.get("jobs") or {}).values():
+        yield top["shell"], "defaults.run.shell", False, "defaults.run.shell", ""
+    for jid, job in (doc.get("jobs") or {}).items():
         if not isinstance(job, dict):
             continue
         mine = ((job.get("defaults") or {}).get("run") or {}) if isinstance(job.get("defaults"), dict) else {}
         if isinstance(mine.get("shell"), str):
-            yield mine["shell"]
-        for s in job.get("steps") or []:
+            yield mine["shell"], f"job {jid}: defaults.run.shell", False, f"job {jid}: defaults.run.shell", ""
+        held = f"job {jid}: defaults.run.shell " if "shell" in mine else "defaults.run.shell " if "shell" in top else ""
+        for number, s in enumerate(job.get("steps") or [], start=1):
             if not isinstance(s, dict):
                 continue
-            for key in ("run", "shell"):
-                if isinstance(s.get(key), str):
-                    yield s[key]
+            at = f"job {jid}: step {number}: "
+            if isinstance(s.get("run"), str):
+                for k, line in enumerate(s["run"].replace("\r\n", "\n").split("\n"), start=1):
+                    yield line, f"{at}line {k}: ", True, at, "" if "shell" in s else held
+            if isinstance(s.get("shell"), str):
+                yield s["shell"], f"{at}shell", False, at, ""
             if isinstance(s.get("with"), dict) and isinstance(s["with"].get("script"), str):
-                yield s["with"]["script"]
+                yield s["with"]["script"], f"{at}with.script", False, at, ""
 
 
 def _places(found, found_roots: dict, docs: dict) -> dict:

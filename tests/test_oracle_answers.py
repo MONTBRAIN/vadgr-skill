@@ -16,7 +16,7 @@ from gates.desk import Unjudged
 from oracle import answers as A
 from oracle.read import Inputs
 from oracle.signals import Repo
-from verify.closure import File, closure, roots
+from verify.closure import Allow, File, closure, roots
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -194,7 +194,7 @@ class PureTests(unittest.TestCase):
         files = self.tracked()
         found_roots, refused = roots(files, [], ["verify/", "oracle/"])
         self.assertEqual(refused, [])
-        found = closure(files, found_roots, {}, f"{sys.version_info[0]}.{sys.version_info[1]}")
+        found = closure(files, found_roots, {}, f"{sys.version_info[0]}.{sys.version_info[1]}", Allow())
         self.assertEqual([p for p in found.files if not p.startswith(("verify/", "oracle/"))], [])
         self.assertEqual(found.refused, [])
 
