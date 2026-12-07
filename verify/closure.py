@@ -170,8 +170,10 @@ def _runner(words: list) -> str | None:
 
 
 _CUT = re.compile(r"([=,:@+])")       # the characters a word's values are cut at
-_PIECE = re.compile(r"[=,:@+/]")       # and its pieces, at those and at /
-_OPTION = re.compile(r"[-/]([A-Za-z0-9]+)")    # a value that may be an option with its own value joined
+_TOKENS = re.compile(r"([=,:@+/])")    # and its pieces, at those and at /, the characters kept
+_OPTION = re.compile(r"[-+/]([A-Za-z0-9]+)")   # a value that may be an option with its own value joined
+_MOST_PIECES = 32                      # a tree path of more pieces is refused, which bounds a word's reading
+_LONGEST_FILE_NAME = 255               # and one with a longer name, which no runner's file system holds
 # The longest name the data rule looks for, so a value's option forms longer than it are not read for names.
 _LONGEST_NAME = len("invoke-expression")
 
@@ -188,29 +190,42 @@ def _value(text: str) -> str:
     return out
 
 
-def _options(value: str, longest: int):
-    """The forms of a value that starts with one `-` or `/` and letters or digits: without the sign and
-    each count of those characters, from none to all, but only those whose first piece is no longer than
-    `longest`, which no longer one could equal."""
+def _read(text: str) -> list:
+    """A word or a tree path as the rule reads it: cut into values, each read as a path, and then into
+    pieces with the characters between them: piece, character, piece, ..., piece."""
+    return _TOKENS.split("".join(_value(v) if k % 2 == 0 else v for k, v in enumerate(_CUT.split(text))))
+
+
+def _options(value: str, longest: int, measure=len):
+    """The forms of a value that starts with one `-`, `+` or `/` and letters or digits: without the sign
+    and each count of those characters, from none to all, but only those whose first piece, by
+    `measure`, is no longer than `longest`, which no longer one could equal."""
     m = _OPTION.match(value)
     if not m:
         return
     body = value[1:]
-    first = len(_PIECE.split(body, maxsplit=1)[0])
+    first = measure(_TOKENS.split(body, maxsplit=1)[0])
     for count in range(max(0, first - longest), len(m.group(1)) + 1):
         yield body[count:]
 
 
-def _readings(word: str) -> list:
-    """A data word, each of its values, and each option form of each value, as the data rule reads them
-    for names: a name joined to an option, as `--exec=bash` or `-ebash`, is read as it is alone."""
+def _readings(word: str, forms: bool = True) -> list:
+    """A data word, each of its values, and with `forms` each option form of each value, as the data rule
+    reads them for names: a name joined to an option, as `--exec=bash` or `-ebash`, is read as it is
+    alone. A name's length is read with its version and `.exe` dropped."""
     parts = _CUT.split(word)
     out = [word]
-    for value in parts[0::2]:
-        if value != word:
-            out.append(value)
-        out.extend(_options(value, _LONGEST_NAME))
+    for k in range(0, len(parts), 2):
+        if parts[k] != word:
+            out.append(parts[k])
+        if forms:
+            out.extend(_options(_signed(parts, k), _LONGEST_NAME, lambda piece: len(_name(piece))))
     return out
+
+
+def _signed(parts: list, k: int) -> str:
+    """Value k of a word cut into values, with the `+` before it, which the cut took, as its sign."""
+    return "+" + parts[k] if k and parts[k - 1] == "+" else parts[k]
 
 
 def _segments(names: list) -> list:
@@ -386,14 +401,30 @@ class _Walk:
         self._refused: set = set()
         self.lower: dict[str, list] = {}
         self.dirs: set = {""}
-        # What bounds the reading of a word's pieces: the most pieces and values a tree path has, its
-        # longest piece, and the lengths of its paths.
-        self.pieces = max((len(_PIECE.split(path)) for path in files), default=0)
-        self.values = max((len(_CUT.split(path)) // 2 + 1 for path in files), default=0)
-        self.longest_piece = max((len(x) for path in files for x in _PIECE.split(path)), default=0)
-        self.lengths = {len(path) for path in files}
-        self.first_pieces = {_PIECE.split(path.lower(), maxsplit=1)[0] for path in files}
-        self.longest = max(self.lengths, default=0)
+        # Each tree path as a word is read, lower case, as a trie of its pieces: each piece maps to the
+        # paths that end there and to the next node by the character after it. A walk follows a word piece
+        # by piece and leaves at the first piece no path continues with. A path of more pieces than the
+        # limit, or with a name longer than a file system holds, is refused below and left out, so no walk
+        # is longer than the limit and no option form is read past the longest piece.
+        self.trie: dict = {}
+        self.longest_piece = 0
+        self._unread = []
+        for path in files:
+            tokens = _read(path.lower())
+            if len(tokens) // 2 + 1 > _MOST_PIECES:
+                self._unread.append((path, f"a path of more than {_MOST_PIECES} pieces, which the rule does not read"))
+                continue
+            if any(len(name) > _LONGEST_FILE_NAME for name in path.split("/")):
+                self._unread.append((path, f"a name longer than {_LONGEST_FILE_NAME} characters, which no runner holds"))
+                continue
+            node = self.trie
+            for k in range(0, len(tokens), 2):
+                self.longest_piece = max(self.longest_piece, len(tokens[k]))
+                entry = node.setdefault(tokens[k], ([], {}))
+                if k + 1 == len(tokens):
+                    entry[0].append(path)
+                else:
+                    node = entry[1].setdefault(tokens[k + 1], {})
         self.base_names = {path.rsplit("/", 1)[-1].lower() for path in files}
         self._runnable: dict[str, bool] = {}
         self.children: dict[str, set] = {}
@@ -405,6 +436,8 @@ class _Walk:
                 self.children.setdefault(folder, set()).add(parts[k])
                 if k:
                     self.dirs.add(folder)
+        for path, why in self._unread:
+            self.refuse(path, why)
         for same in self.lower.values():
             if len(same) > 1:
                 for path in same:
@@ -766,7 +799,7 @@ class _Walk:
                 raise _Unfit(f"{s}: an interpreter as data, which a tool could run")
             if any(r.lower() in _RUNS_TEXT for r in names):
                 raise _Unfit(f"{s}: runs text, as data")
-            if any(r in ("source", ".") for r in names):
+            if any(r in ("source", ".") for r in _readings(s, forms=False)):
                 # The file sourced may follow as the next word, or as a later value of this one.
                 if k + 1 < len(items) and self.reaches(items[k + 1], folder):
                     raise _Unfit(f"{s} {items[k + 1]}: sources a file of the tree, as data")
@@ -779,77 +812,83 @@ class _Walk:
         """The files of the tree a word reaches, as written or with each extension added. The word is cut
         into values at `=`, `,`, `:`, `@` and `+`, each read as a path, and into pieces at those and at
         `/`: any run of its pieces that is a tree path reaches that file, whatever folder it starts from,
-        and so does any run of its values read from the working folder. A value that starts with one `-`
-        or `/` and letters or digits is also read without the sign and each count of them, as an option
-        with its value joined. Case is ignored, and a piece that holds a variable equals only a piece
-        written the same."""
+        and so does any run of its values read from the working folder. A value that starts with one `-`,
+        `+` or `/` and letters or digits is also read without the sign and each count of them, as an
+        option with its value joined, and read as a value again. Case is ignored, a tree path is read as
+        a word is, and a piece that holds a variable equals only a piece written the same."""
         parts = _CUT.split(word.replace("\\", "/"))      # values at even places, the characters between at odd
         values = [_value(v) if k % 2 == 0 else v for k, v in enumerate(parts)]
-        text = "".join(values)
-        found = self._runs(text, len(text) + 1, extensions)
+        tokens = _TOKENS.split("".join(values).lower())
+        # Where each value starts among the tokens.
+        starts, at = [], 0
+        for k in range(0, len(values), 2):
+            starts.append(at)
+            at += len(_TOKENS.split(values[k])) + 1
+        found = []
+        for i in range(0, len(tokens), 2):
+            found += self._walk(tokens, i, extensions)
         if folder:
-            found += self._from(folder, values, range(0, len(values), 2), extensions)
+            for i in starts:
+                found += self._from(folder, tokens, i, extensions)
         for k in range(0, len(parts), 2):
-            for form in _options(parts[k], self.longest_piece):
-                head = _value(form)
-                if self._starts(_PIECE.split(head, maxsplit=1)[0], extensions):
-                    found += self._runs(head + self._head(values, k + 1), len(head) + 1, extensions)
+            for form in _options(_signed(parts, k), self.longest_piece):
+                # The form's pieces, then as many of the word's next ones as a walk can follow.
+                later = k // 2 + 1
+                rest = tokens[starts[later] - 1:starts[later] - 1 + 2 * _MOST_PIECES] if later < len(starts) else []
+                ahead = _TOKENS.split(_value(form).lower()) + rest
+                found += self._walk(ahead, 0, extensions)
                 if folder:
-                    found += self._from(folder, values, (k,), extensions, head)
+                    found += self._from(folder, ahead, 0, extensions)
         out = []
         for path in found:
             if path not in out:
                 out.append(path)
         return out
 
-    def _starts(self, piece: str, extensions: tuple) -> bool:
-        """Whether a run starting with this piece could be a tree path: a run is a whole path, so it starts
-        with a path's first piece, or is a one-piece path with an extension added."""
-        piece = piece.lower()
-        return piece in self.first_pieces or any(piece + e in self.first_pieces for e in extensions)
-
-    def _head(self, values: list, k: int) -> str:
-        """The text of the values from place k, as many pieces as a tree path has, so a run that starts
-        before them is read whole and the rest of the word is not walked again."""
-        text = ""
-        while k < len(values) and len(_PIECE.findall(text)) <= self.pieces:
-            text += values[k]
-            k += 1
-        return text
-
-    def _runs(self, text: str, before: int, extensions: tuple) -> list:
-        """Each tree path that a run of the text's pieces is, the run starting before `before`."""
-        bounds = [-1] + [m.start() for m in _PIECE.finditer(text)] + [len(text)]
-        longest = self.longest + max((len(e) for e in extensions), default=0)
-        found = []
-        for i in range(len(bounds) - 1):
-            start = bounds[i] + 1
-            if start >= before:
+    def _walk(self, tokens: list, i: int, extensions: tuple, node: dict | None = None, whole: bool = False) -> list:
+        """Each tree path that a run of the tokens' pieces from place i is: the trie is followed piece by
+        piece from `node`, its root by default, and an extension is tried on the last piece of each run.
+        With `whole`, a run counts only where a value ends, at the end or before a character other than `/`."""
+        found, node = [], self.trie if node is None else node
+        for k in range(i, len(tokens), 2):
+            ends = not whole or k + 1 == len(tokens) or tokens[k + 1] != "/"
+            if ends:
+                for e in extensions:
+                    found += node.get(tokens[k] + e, ((),))[0]
+            entry = node.get(tokens[k])
+            if entry is None:
                 break
-            if not self._starts(text[start:bounds[i + 1]], extensions):
-                continue
-            for j in range(i + 1, min(i + self.pieces, len(bounds) - 1) + 1):
-                end = bounds[j]
-                if end - start > longest:
-                    break
-                for e in ("", *extensions):
-                    if end - start + len(e) in self.lengths:
-                        found += self.lower.get(text[start:end].lower() + e, ())
+            if ends:
+                found += entry[0]
+            if k + 1 == len(tokens):
+                break
+            node = entry[1].get(tokens[k + 1])
+            if node is None:
+                break
         return found
 
-    def _from(self, folder: str, values: list, starts, extensions: tuple, head: str | None = None) -> list:
-        """Each tree path that a run of the values names from the working folder, a run as long, in values,
-        as a tree path holds, starting at each place of `starts`; `head` stands for the first value."""
-        found = []
-        for k in starts:
-            run = values[k] if head is None else head
-            for j in range(k, min(len(values), k + 2 * self.values - 1), 2):
-                if j > k:
-                    run += values[j - 1] + values[j]
-                path = "/".join(_segments(folder.split("/") + run.split("/")))
-                for e in ("", *extensions):
-                    found += self.lower.get(path.lower() + e, ())
-        return found
+    def _from(self, folder: str, tokens: list, i: int, extensions: tuple) -> list:
+        """Each tree path that a run of values from place i names from the working folder: the value's
+        leading `..` pieces are taken against the folder, the trie is followed through the folder's
+        pieces and then on through the word's, and a path counts only where a value ends."""
+        names = _segments(folder.lower().split("/"))
+        while i + 1 < len(tokens) and tokens[i] == ".." and tokens[i + 1] == "/":
+            if not names:
+                return []
+            names.pop()
+            i += 2
+        if i >= len(tokens) or tokens[i] == "..":
+            return []
+        node = self.trie
+        if names:
+            inside = _read("/".join(names))
+            for k in range(0, len(inside), 2):
+                entry = node.get(inside[k])
+                link = inside[k + 1] if k + 1 < len(inside) else "/"
+                node = entry[1].get(link) if entry is not None else None
+                if node is None:
+                    return []
+        return self._walk(tokens, i, extensions, node, whole=True)
 
     def runnable_file(self, path: str) -> bool:
         """Whether a step could run a file of the tree: a script extension, an executable mode, a link
