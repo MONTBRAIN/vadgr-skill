@@ -1578,7 +1578,7 @@ class PieceTests(Text):
         more = {"t/x.txt": "x"}
         for text in ("tool --exec=bash t/x.txt", "tool -ebash t/x.txt", "tool --run=pytest", "tool --x=eval",
                      "tool -Wl,-ebash", "tool --py=python3.12", "tool --x=npm test", "tool x,.,t/x.txt",
-                     "tool --c=. t/x.txt"):
+                     "tool --c=. t/x.txt", "tool /ebash", "tool -9bash"):
             with self.subTest(text=text):
                 self.unfit(text, more=more, why="")
                 self.assertNotEqual(self.read(text, more=more)[1], {}, text)
