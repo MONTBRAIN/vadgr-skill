@@ -262,6 +262,8 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(progress(iteration("| 2 | b | `0.4.10`, `0.5.0` | - | done, with notes |")),
                          [("PROGRESS.md", "line 10: vadgr 0.5.0 is not released")])
         self.assertEqual(progress(iteration("| 2 | b | `0.5.0` | - | in progress |")), [])
+        self.assertEqual(progress(iteration("| 2 | b | `0.5.0` | - | **Done** |")),
+                         [("PROGRESS.md", "line 10: vadgr 0.5.0 is not released")])
 
     def test_a_new_line_with_a_pull_request(self):
         url = "https://github.com/o/vadgr/pull/"
