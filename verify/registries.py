@@ -49,6 +49,8 @@ def derive(path: str, text: str) -> set[tuple[str, ...]]:
             raise Unreadable("the script holds a star import, which can bind any name")
         bound = _bindings(module)
         parents = {child: node for node in ast.walk(module) for child in ast.iter_child_nodes(node)}
+        if any(shape == "pattern" for _, shape in wanted):
+            _uses_of_re(module, bound, parents)
         values = {name: _registry(module, bound, parents, name, shape) for name, shape in wanted}
         return {("gate", path, *i) for i in _DERIVE[path](values)}
     except (RecursionError, MemoryError):
@@ -118,7 +120,7 @@ def _registry(module: ast.Module, bound: dict[str, list[ast.AST]], parents: dict
                                                      for k in node.keys):
             raise Unreadable(f"{name} is not a mapping display of plain strings")
         return tuple(k.value for k in node.keys)
-    return _pattern(module, bound, parents, name, node)
+    return _pattern(name, node)
 
 
 def _is(node: ast.AST, name: str) -> bool:
@@ -140,15 +142,18 @@ def _plain(node: ast.AST, top: bool) -> bool:
     return False
 
 
-def _pattern(module: ast.Module, bound: dict[str, list[ast.AST]], parents: dict, name: str,
-             node: ast.expr) -> tuple[str, str]:
+def _uses_of_re(module: ast.Module, bound: dict[str, list[ast.AST]], parents: dict) -> None:
+    """In a module with a pattern registry: re is bound only by one top level import, and only read."""
     imports = [a for stmt in module.body if isinstance(stmt, ast.Import) for a in stmt.names
                if a.name == "re" and a.asname is None]
     if len(imports) != 1 or bound.get("re") != imports:
-        raise Unreadable(f"{name} needs the name re bound only by one top level import re")
+        raise Unreadable("the name re must be bound only by one top level import re")
     for use in ast.walk(module):
         if _is(use, "re") and not _reads_re(use, parents):
             raise Unreadable(f"the name re is used other than to read one of {', '.join(sorted(RE_NAMES))}")
+
+
+def _pattern(name: str, node: ast.expr) -> tuple[str, str]:
     if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "compile"
             and _is(node.func.value, "re") and not node.keywords and 1 <= len(node.args) <= 2
             and isinstance(node.args[0], ast.Constant) and type(node.args[0].value) is str):
