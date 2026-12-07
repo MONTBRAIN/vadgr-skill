@@ -100,7 +100,7 @@ class PlanTests(unittest.TestCase):
     def test_each_change_of_a_row_is_lost_at_its_first_position(self):
         r1, r2 = "| 1 | a | `0.4.8` | x |\n", "| 2 | b | `0.4.9` | y |\n"
         cases = {
-            "added": (changed(r2, r2 + "| 3 | d | `0.5.1` | w |\n"), [5, None, ["3", "d", "`0.5.1`", "w"]]),
+            "added": (changed(r2, r2 + "| 3 | d | `0.5.1` | w |\n"), [5, HEADER, ["3", "d", "`0.5.1`", "w"]]),
             "removed": (changed(r1, ""), [3, ROW1, ROW2]),
             "split": (changed(r2, "| 2 | b | `0.4.9` | y1 |\n| 2b | b | - | y2 |\n"), [4, ROW2, ["2", "b", "`0.4.9`", "y1"]]),
             "merged": (changed(r1 + r2, "| 1 | a and b | `0.4.8`, `0.4.9` | x |\n"), [3, ROW1, ["1", "a and b", "`0.4.8`, `0.4.9`", "x"]]),
@@ -126,7 +126,7 @@ class PlanTests(unittest.TestCase):
     def test_a_row_moved_to_another_phase_and_phases_reordered_are_lost(self):
         r2 = "| 2 | b | `0.4.9` | y |\n"
         moved = changed(r2, "") + "\n## Phase 0: First, continued\n\n### The iterations in this phase\n\n" + r2
-        self.assertEqual(plan(moved)[0][0][:3], ["plan", 0, 4])
+        self.assertEqual(plan(moved)[0][0][:3], ["plan", 1, 4])
         zero = PLAN[PLAN.index("## Phase 0"):PLAN.index("## Phase 1")]
         one = PLAN[PLAN.index("## Phase 1"):]
         swapped = PLAN[:PLAN.index("## Phase 0")] + one + "\n" + zero
@@ -134,7 +134,7 @@ class PlanTests(unittest.TestCase):
 
     def test_a_second_iterations_section_is_lost(self):
         head = changed("Prose about the phase.\n", "Prose about the phase.\n\n### The iterations in this phase\n\n| 3 | d | - | w |\n")
-        self.assertEqual(plan(head)[0], [["plan", 0, 5, None, ["3", "d", "-", "w"]]])
+        self.assertEqual(plan(head)[0], [["plan", 0, 5, HEADER, ["3", "d", "-", "w"]]])
 
     def test_the_example_in_a_fence_and_prose_change_with_no_loss(self):
         head = changed("| 9 | example | `9.9.9` | z |", "| 8 | another | - | q |").replace("Prose about", "Other prose on")
@@ -240,7 +240,7 @@ class RegisterReadingTests(unittest.TestCase):
         self.assertEqual(plan(head), ([["register", "Released"]], []))
 
     def test_a_wider_header_is_lost_and_its_new_column_read(self):
-        head = changed("| Status | `vadgr` | `vadgr-mobile` | `vadgr-cloud` |", "| Status | `vadgr` | `vadgr-mobile` | `vadgr-cloud` | `x` |")
+        head = changed("| Status | `vadgr` | `vadgr-mobile` | `vadgr-cloud` |", "| Status | `vadgr` | `vadgr-mobile` | `vadgr-cloud` | `x` |").replace("|---|---|---|---|", "|---|---|---|---|---|", 1)
         head = head.replace("| Released | `0.4.9` | - | n/a |", "| Released | `0.4.9` | - | n/a | `1.0.0` |")
         self.assertEqual(plan(head), ([["register", "header"]],
                                       [("PLANS.md", "the version register names `1.0.0` for x, and its newest release is none")]))
@@ -338,7 +338,7 @@ class ProgressTests(unittest.TestCase):
         base = PROGRESS + "\n| repo | planned |\n|---|---|\n| vadgr | `0.5.0` |\n"
         head = base.replace("| repo | planned |", "| repo | released |")
         got = compare_progress("PROGRESS.md", base, head, facts(pulls={"vadgr": PULLED}), REPOS)
-        self.assertEqual(got, [("PROGRESS.md", "line 17: vadgr 0.5.0 is not released")])
+        self.assertEqual(got, [("PROGRESS.md", "line 16: vadgr 0.5.0 is not released")])
 
     def test_headers_in_bold_or_backquotes_are_read(self):
         head = PROGRESS + "\n| **Repo** | **Released** |\n|---|---|\n| `vadgr` | `0.5.0` |\n"

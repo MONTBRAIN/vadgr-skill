@@ -18,6 +18,11 @@ _VERSION = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 _PULLS = "pulls?state=closed&sort=created&direction=desc&"
 
 
+def _an_id(value) -> bool:
+    """Whether a value is an integer id or absent."""
+    return value is None or type(value) is int
+
+
 class Beyond(Exception):
     """A question that the part of a list read up to page 20 cannot decide."""
 
@@ -37,6 +42,8 @@ class Stored:
     `{path: {"status": int, "body": value}}`; any other question raises ValueError."""
 
     def __init__(self, answers: dict) -> None:
+        if not isinstance(answers, dict):
+            raise ValueError("the stored answers are not a mapping")
         self._answers = answers
 
     def get(self, path: str) -> Answer:
@@ -67,6 +74,8 @@ class Facts:
         self.answers, self.repositories = answers, repositories
         self.stopped: set[str] = set()      # each list that was read to page 20 and stopped there
         self._lists: dict[str, list[dict]] = {}
+        self._read: dict[str, tuple] = {}     # what each repository's releases and tags say
+        self._pulls: dict[str, tuple] = {}    # each closed list by number, and its oldest number
 
     def _cut(self, path: str) -> list[dict]:
         if path not in self._lists:
@@ -86,13 +95,19 @@ class Facts:
     def _releases(self, repo: str) -> tuple[list[str], bool, set[str], bool]:
         """The versions of the releases that are neither drafts nor prereleases, newest first, and
         the names of the tags, each with whether its list stopped at page 20."""
-        full = self.repositories[repo]
-        rows, tags = self._cut(f"repos/{full}/releases?"), self._cut(f"repos/{full}/tags?")
-        versions = [m for r in rows if not r.get("draft") and not r.get("prerelease")
-                    and isinstance(r.get("tag_name"), str) and (m := _VERSION.fullmatch(r["tag_name"]))]
-        ordered = [m.group(0)[1:] for m in sorted(versions, key=lambda m: tuple(map(int, m.groups())), reverse=True)]
-        return (ordered, f"repos/{full}/releases?" in self.stopped,
-                {t.get("name") for t in tags}, f"repos/{full}/tags?" in self.stopped)
+        if repo not in self._read:
+            full = self.repositories[repo]
+            rows, tags = self._cut(f"repos/{full}/releases?"), self._cut(f"repos/{full}/tags?")
+            if not all(isinstance(r.get("tag_name"), str) and type(r.get("draft")) is bool
+                       and type(r.get("prerelease")) is bool for r in rows):
+                raise ValueError(f"the releases of {full} cannot be read")
+            if not all(isinstance(t.get("name"), str) for t in tags):
+                raise ValueError(f"the tags of {full} cannot be read")
+            versions = [m for r in rows if not r["draft"] and not r["prerelease"] and (m := _VERSION.fullmatch(r["tag_name"]))]
+            ordered = [m.group(0)[1:] for m in sorted(versions, key=lambda m: tuple(map(int, m.groups())), reverse=True)]
+            self._read[repo] = (ordered, f"repos/{full}/releases?" in self.stopped,
+                                {t["name"] for t in tags}, f"repos/{full}/tags?" in self.stopped)
+        return self._read[repo]
 
     def released(self, repo: str, version: str) -> bool:
         versions, releases_cut, tags, tags_cut = self._releases(repo)
@@ -119,11 +134,16 @@ class Facts:
 
     def merged(self, full: str, number: int) -> bool:
         path = f"repos/{full}/{_PULLS}"
-        rows = self._cut(path)
-        for row in rows:
-            if row.get("number") == number:
-                return row.get("merged_at") is not None
-        if path in self.stopped and number < min(r.get("number", 0) for r in rows):
+        if path not in self._pulls:
+            rows = self._cut(path)
+            if not all(type(r.get("number")) is int and (r.get("merged_at") is None or isinstance(r["merged_at"], str))
+                       for r in rows):
+                raise ValueError(f"the closed pull requests of {full} cannot be read")
+            self._pulls[path] = ({r["number"]: r.get("merged_at") for r in rows}, min((r["number"] for r in rows), default=0))
+        merged, oldest = self._pulls[path]
+        if number in merged:
+            return merged[number] is not None
+        if path in self.stopped and number < oldest:
             raise Beyond()
         return False
 
@@ -133,8 +153,10 @@ class Facts:
             raise ValueError("the rules of the branch cannot be read")
         found = set()
         for rule in (r for r in rules if r.get("type") == "required_status_checks"):
-            checks = (rule.get("parameters") or {}).get("required_status_checks")
-            if not isinstance(checks, list) or not all(isinstance(c, dict) and isinstance(c.get("context"), str) for c in checks):
+            parameters = rule.get("parameters")
+            checks = parameters.get("required_status_checks") if isinstance(parameters, dict) else None
+            if not isinstance(checks, list) or not all(
+                    isinstance(c, dict) and isinstance(c.get("context"), str) and _an_id(c.get("integration_id")) for c in checks):
                 raise ValueError("the required status checks cannot be read")
             found |= {(c["context"], c.get("integration_id")) for c in checks}
         return sorted(found, key=lambda c: (c[0], c[1] is not None, c[1] or 0))
@@ -145,7 +167,9 @@ class Facts:
         for page in range(1, PAGES + 1):
             some = body(self.answers, f"{path}per_page={PAGE}&page={page}")
             rows = some.get("check_runs") if isinstance(some, dict) else None
-            if not isinstance(rows, list) or not all(isinstance(r, dict) and isinstance(r.get("name"), str) for r in rows):
+            if not isinstance(rows, list) or not all(
+                    isinstance(r, dict) and isinstance(r.get("name"), str)
+                    and (r.get("app") is None or isinstance(r["app"], dict) and _an_id(r["app"].get("id"))) for r in rows):
                 raise ValueError(f"{path} cannot be read")
             runs += rows
             if len(rows) < PAGE:

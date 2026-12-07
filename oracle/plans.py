@@ -10,6 +10,7 @@ RULING = "2026-12-05T00:00:00Z"     # an iteration counts when it started after 
 _PHASE = re.compile(r"^## Phase (\d+)\b")
 _IN_PHASE = "### The iterations in this phase"
 _VERSION = re.compile(r"`(\d+\.\d+\.\d+)`")
+_FENCE = re.compile(r" {0,3}```")
 
 
 @dataclass(frozen=True)
@@ -26,30 +27,48 @@ class Iteration:
 @dataclass(frozen=True)
 class Row:
     phase: int
+    section: int                # counts the iterations headings of the file from 1
     cells: tuple[str, ...]
+
+
+def fences(lines: list[str]) -> tuple[list[bool], bool]:
+    """For each line, whether it lies in a code fence, the opening and closing lines included, and
+    whether every fence closes. A line that starts with three backquotes after at most three spaces
+    opens a fence, and the next such line closes it. Every reader of the documents finds fences here."""
+    out, inside = [], False
+    for line in lines:
+        fence = _FENCE.match(line) is not None
+        out.append(inside or fence)
+        if fence:
+            inside = not inside
+    return out, not inside
 
 
 def rows(text: str) -> list[Row]:
     """Every line of each table under the iterations heading of a phase, its header and delimiter
     row included, in file order. The comparison and the oracle read the plan's rows here."""
-    found, phase, inside = [], None, False
-    # What is in a code fence is an example, and no plan.
-    for line in re.sub(r"^```.*?^```\s*$", "", text, flags=re.MULTILINE | re.DOTALL).splitlines():
+    found, phase, inside, section = [], None, False, 0
+    every = text.splitlines()
+    # What is in a code fence is an example, and no plan; a fence that does not close runs to the end.
+    for line, fenced in zip(every, fences(every)[0]):
+        if fenced:
+            continue
         if re.match(r"^#{1,2} ", line):
             at = _PHASE.match(line)
             phase, inside = (int(at.group(1)) if at is not None else None), False
         elif line.startswith("#"):
             inside = line.strip() == _IN_PHASE and phase is not None
+            section += inside
         elif inside and line.startswith("|"):
-            found.append(Row(phase, tuple(c.strip() for c in line.strip().strip("|").split("|"))))
+            found.append(Row(phase, section, tuple(c.strip() for c in line.strip().strip("|").split("|"))))
     return found
 
 
 def iterations(text: str) -> list[Iteration]:
-    found, phase, names = [], None, []
+    found, at, names = [], None, []
     for row in rows(text):
-        if row.phase != phase:
-            phase, names = row.phase, []
+        if (row.phase, row.section) != at:
+            at, names = (row.phase, row.section), []
         cells = row.cells
         if cells[0] == "#":
             names = [c.strip("`") for c in cells]

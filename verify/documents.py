@@ -5,10 +5,9 @@ version register, and the tracker by the facts its new lines claim."""
 import re
 from dataclasses import dataclass
 
-from oracle.plans import rows
+from oracle.plans import fences, rows
 from verify.facts import Beyond
 
-_FENCE = re.compile(r" {0,3}```")
 _DELIMITER = re.compile(r"[: ]*-[-: ]*")
 _SPLIT = re.compile(r"(?<!\\)\|")
 _WHERE = "## Where each repo is now"
@@ -39,13 +38,8 @@ def lines(text: str) -> list[str]:
 
 def fenced(lines: list[str]) -> list[bool]:
     """For each line, whether it lies in a code fence, the opening and closing lines included."""
-    out, inside = [], False
-    for line in lines:
-        fence = _FENCE.match(line) is not None
-        out.append(inside or fence)
-        if fence:
-            inside = not inside
-    if inside:
+    out, closed = fences(lines)
+    if not closed:
         raise Unreadable("a code fence does not close")
     return out
 
@@ -134,34 +128,37 @@ def part(text: str, heading: str | None) -> tuple[int, list[str]]:
     return at[0] + 1, every[at[0]:end]
 
 
-def _register(text: str) -> Table | None:
+def _register(text: str) -> tuple[Table, list[list[str]]] | None:
     """The version register: the first table headed Status from the line `## Where each repo is now`
-    to the next line that starts `## ` or `# `; None when there is none."""
+    to the next line that starts `## ` or `# `, with every cell of each of its rows; None when there
+    is none."""
     every = lines(text)
     fence = fenced(every)
     start = next((k for k, line in enumerate(every) if line == _WHERE and not fence[k]), None)
     if start is None:
         return None
     end = next((k for k in range(start + 1, len(every)) if not fence[k] and every[k].startswith(("## ", "# "))), len(every))
-    return next((t for t in tables(every[:end], fence[:end]) if t.start > start and t.header[0] == "Status"), None)
+    found = next((t for t in tables(every[:end], fence[:end]) if t.start > start and t.header[0] == "Status"), None)
+    return None if found is None else (found, [cells(every[n]) for n, _ in found.rows])
 
 
-def _by_name(table: Table, skip: str | None) -> dict[str, list[list[str]]]:
+def _by_name(raw: list[list[str]], skip: str | None) -> dict[str, list[list[str]]]:
     out: dict[str, list[list[str]]] = {}
-    for _, row in table.rows:
-        if row[0] != skip:
+    for row in raw:
+        if row and row[0] != skip:
             out.setdefault(row[0], []).append(row)
     return out
 
 
-def _compare_register(path: str, old: Table, new: Table | None, facts, repositories: dict) -> tuple[list, list]:
-    if new is None:
+def _compare_register(path: str, old_register: tuple, new_register: tuple | None, facts, repositories: dict) -> tuple[list, list]:
+    if new_register is None:
         return [["register", "table"]], []
+    (old, old_raw), (new, new_raw) = old_register, new_register
     lost: list = [["register", "header"]] if old.header != new.header else []
     old_released = [row for _, row in old.rows if row[0] == "Released"]
     new_released = [row for _, row in new.rows if row[0] == "Released"]
     one_each = len(old_released) == 1 and len(new_released) == 1
-    before, after = _by_name(old, "Released" if one_each else None), _by_name(new, "Released" if one_each else None)
+    before, after = _by_name(old_raw, "Released" if one_each else None), _by_name(new_raw, "Released" if one_each else None)
     for name in list(before) + [n for n in after if n not in before]:
         if before.get(name) != after.get(name):
             lost.append(["register", name])
@@ -200,16 +197,13 @@ def compare_plan(path: str, base: str | None, head: str | None, facts, repositor
     except Unreadable as e:
         refused.append((path, str(e)))
         new_register, new_rows = None, []
-    old_rows = rows(base)
+    before, after = rows(base), new_rows
     lost: list = []
-    for phase in sorted({r.phase for r in old_rows} | {r.phase for r in new_rows}):
-        before = [list(r.cells) for r in old_rows if r.phase == phase]
-        after = [list(r.cells) for r in new_rows if r.phase == phase]
-        if before != after:
-            at = next(k for k in range(max(len(before), len(after)))
-                      if k >= len(before) or k >= len(after) or before[k] != after[k])
-            lost.append(["plan", phase, at + 1, before[at] if at < len(before) else None,
-                         after[at] if at < len(after) else None])
+    if before != after:
+        at = next(k for k in range(max(len(before), len(after)))
+                  if k >= len(before) or k >= len(after) or before[k] != after[k])
+        was, now = (before[at] if at < len(before) else None), (after[at] if at < len(after) else None)
+        lost.append(["plan", (now or was).phase, at + 1, list(was.cells) if was else None, list(now.cells) if now else None])
     more_lost, more_refused = _compare_register(path, old_register, new_register, facts, repositories)
     return lost + more_lost, refused + more_refused
 
@@ -222,10 +216,14 @@ def _released(facts, repo: str, version: str) -> str | None:
         return f"{repo} {version}: {e}"
 
 
+def _plain(cell: str) -> str:
+    return cell.replace("*", "").replace("`", "").strip(" ")
+
+
 def _row_faults(table: Table, row: list[str], facts, repositories: dict) -> list[str]:
-    header = [h.lower() for h in table.header]
+    header = [_plain(h).lower() for h in table.header]
     if header[:2] == ["repo", "released"]:
-        name = row[0].replace("*", "").replace("`", "").strip(" ")
+        name = _plain(row[0])
         if name not in repositories:
             return [f"{row[0]} names no repository"]
         one = _ONE_VERSION.fullmatch(row[1])
@@ -238,7 +236,7 @@ def _row_faults(table: Table, row: list[str], facts, repositories: dict) -> list
             return []
         faults = []
         for j, h in enumerate(table.header):
-            name = h.replace("`", "").strip(" ")
+            name = _plain(h)
             if name in repositories:
                 faults += [why for v in _VERSIONS.findall(row[j]) if (why := _released(facts, name, v))]
         return faults
@@ -257,10 +255,12 @@ def compare_progress(path: str, base: str | None, head: str | None, facts, repos
         return [(path, str(e))]
     old = set(lines(base or ""))
     row_of = {n: (t, row) for t in found for n, row in t.rows}
+    # A row under a header line the base does not hold is new, so a changed header turns no check off.
+    renewed = {n for t in found if every[t.start] not in old for n, _ in t.rows}
     fulls = set(repositories.values())
     refused = []
     for k, line in enumerate(every):
-        if line in old:
+        if line in old and k not in renewed:
             continue
         faults = _row_faults(*row_of[k], facts, repositories) if k in row_of else []
         for m in _URL.finditer(line):
