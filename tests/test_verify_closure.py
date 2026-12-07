@@ -1664,6 +1664,19 @@ class PieceTests(Text):
                     flow(step(f"tool {word}", **keys), files, allow=TOOLS)
                     self.assertLess(time.monotonic() - began, 3.0)
 
+    def test_a_dot_dot_acts_only_within_its_value_at_each_cut(self):
+        for text in ("tool t/x.sh@u/..", "tool t/x.sh+u/..", "tool t/x.sh=u/.."):
+            with self.subTest(text=text):
+                self.unfit(text, more=self.MORE)
+
+    def test_a_slash_at_a_value_edge_is_kept(self):
+        # The tree is read the same way, so a word without the slash does not reach a path with it.
+        self.fits("tool c++x.sh", more={"c++/x.sh": "echo ok\n"})
+        self.fits("tool t+x.sh", more={"t/+x.sh": "echo ok\n"})
+
+    def test_an_option_form_of_every_count(self):
+        self.unfit("tool -e_x.sh", more={"_x.sh": "echo ok\n"})
+
     def test_many_pieces_are_read_in_a_moment(self):
         import time
         # Sizes where a reading quadratic in the word would take minutes.
