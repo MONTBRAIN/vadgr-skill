@@ -1787,6 +1787,18 @@ class PieceTests(Text):
             with self.subTest(text=text):
                 self.fits(text, more=self.MORE)
 
+    def test_a_folder_run_starts_only_where_a_value_starts(self):
+        refused = flow(step("tool a/x.sh", working_directory="scripts"), {"scripts/x.sh": File("100755", b"x")},
+                       allow=TOOLS)[1]
+        self.assertEqual(refused, {})
+
+    def test_an_absolute_word_with_no_option_form_from_the_working_folder(self):
+        refused = flow(step("tool /_x.sh", working_directory="t"), {"t/_x.sh": File("100755", b"x")}, allow=TOOLS)[1]
+        self.assertIn("line 1:", refused.get(WF, ""))
+
+    def test_source_is_not_read_in_an_option_form(self):
+        self.fits("tool -xsource t/data", more=self.MORE)
+
     def test_many_pieces_are_read_in_a_moment(self):
         import time
         # Sizes where a reading quadratic in the word would take minutes.
