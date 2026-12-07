@@ -1772,6 +1772,20 @@ class PieceTests(Text):
             with self.subTest(text=text):
                 self.unfit(text, more=self.MORE)
 
+    def test_dots_left_in_an_option_form_do_not_fit(self):
+        more = {"t/x.sh": File("100755", b"#!/bin/sh\n"), "t/u/y": "x"}
+        for text, shell in (("tool -e../x.sh", "bash"), ("tool --o=-e../x.sh", "bash"), ("tool +e../x.sh", "bash"),
+                            ("tool -9../x.sh", "bash"), ("tool /F..\\x.sh", "pwsh"), ("echo x > -e../x.sh", "bash"),
+                            ("tool -e...", "bash")):
+            with self.subTest(text=text):
+                refused = flow(step(text, shell=shell, working_directory="t/u"), more, allow=TOOLS)[1]
+                self.assertIn("dots", refused.get(WF, ""), text)
+
+    def test_dots_after_letters_that_are_not_an_option_still_fit(self):
+        for text in ("tool e..", "tool --e..", "tool -e.x", "tool x+e.y"):
+            with self.subTest(text=text):
+                self.fits(text, more=self.MORE)
+
     def test_many_pieces_are_read_in_a_moment(self):
         import time
         # Sizes where a reading quadratic in the word would take minutes.
