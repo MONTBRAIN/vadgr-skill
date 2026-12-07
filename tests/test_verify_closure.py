@@ -1,4 +1,6 @@
+import contextlib
 import hashlib
+import io
 import json
 import subprocess
 import sys
@@ -1515,6 +1517,70 @@ class ScriptWordLookupTests(Text):
     def test_startfile_on_a_tree_name_with_a_percent(self):
         refused = ProcessTests.refused(self, "import os\nos.startfile('notes%1.txt')\n", {"notes%1.txt": "x"}, allow=TOOLS)
         self.assertIn("os.startfile", refused)
+
+
+class CheckTests(unittest.TestCase):
+    """`check` is what the command prints, as values, so another command reads a side the same way."""
+    PIN = f"{sys.version_info[0]}.{sys.version_info[1]}"
+    REL = ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  b:\n    runs-on: ubuntu-24.04\n"
+           "    steps:\n      - run: python verify/a.py\n")
+
+    def constants(self):
+        return {"expression_allow": [], "action_allow": {}, "set_two_environments": [], "set_one_workflows": {"r": []},
+                "python": self.PIN, "set_one_code": {"r": ["verify/"]}}
+
+    def printed(self, head, base, errors):
+        from verify.closure import main
+        with tempfile.TemporaryDirectory() as folder:
+            work, store = Path(folder), Path(folder) / "store"
+            store.mkdir()
+            for name, files in (("head.json", head), ("base.json", base)):
+                manifest = {}
+                for path, f in files.items():
+                    digest = hashlib.sha256(f.data).hexdigest()
+                    (store / digest).write_bytes(f.data)
+                    manifest[path] = {"mode": f.mode, "sha256": digest}
+                (work / name).write_text(json.dumps(manifest), encoding="utf-8")
+            (work / "constants.json").write_text(json.dumps(self.constants()), encoding="utf-8")
+            (work / "errors.json").write_text(json.dumps(errors), encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(["--repo", "r", "--manifest", str(work / "head.json"), "--store", str(store),
+                             "--base-manifest", str(work / "base.json"), "--constants", str(work / "constants.json"),
+                             "--login", "owner", "--base-errors", str(work / "errors.json")])
+        return code, out.getvalue().splitlines()
+
+    def test_check_gives_what_the_command_prints(self):
+        from verify.closure import check
+        base = mk({WF: self.REL, "verify/a.py": "import b\n", "verify/b.py": "", ".github/CODEOWNERS": "* @owner\n"})
+        head = mk({WF: self.REL, "verify/a.py": "import b\nimport subprocess\nsubprocess.run(['x', 'y'])\n",
+                   "verify/b.py": "", ".github/CODEOWNERS": "* @owner\n"})
+        for errors in (None, ["one"]):
+            found, refusals = check("r", head, base, self.constants(), "owner", errors)
+            code, printed = self.printed(head, base, errors)
+            self.assertEqual(printed, lines(found, refusals))
+            self.assertEqual(code, 1 if found.refused or refusals else 0)
+            self.assertIn("verify/b.py", found.files)
+            self.assertTrue(found.refused)
+        without = check("r", head, base, self.constants(), "owner", None)[1]
+        with_errors = check("r", head, base, self.constants(), "owner", ["one"])[1]
+        self.assertNotEqual(without, with_errors)
+
+    def test_check_reads_each_side_with_its_own_code_owners_and_covers_set_one_workflows(self):
+        from verify.closure import check
+        base = mk({WF: self.REL, "verify/a.py": "import b\n", "verify/b.py": "", ".github/CODEOWNERS": "* @owner\n"})
+        head = mk({WF: self.REL, "verify/a.py": "import b\n", "verify/b.py": "", ".github/CODEOWNERS": "/docs/ @owner\n"})
+        refusals = check("r", head, base, self.constants(), "owner", None)[1]
+        self.assertIn(("verify/a.py", "not the owner's on the head"), refusals)
+        self.assertFalse(any(why == "not the owner's on the base" for _, why in refusals))
+        narrow = mk({WF: self.REL, "verify/a.py": "import b\n", "verify/b.py": "", ".github/CODEOWNERS": "/verify/ @owner\n/.github/CODEOWNERS @owner\n"})
+        refusals = check("r", narrow, narrow, self.constants(), "owner", None)[1]
+        self.assertIn((WF, "not the owner's on the base"), refusals)
+
+    def test_check_refuses_constants_it_cannot_read(self):
+        from verify.closure import check
+        with self.assertRaises(ValueError):
+            check("r", {}, {}, {**self.constants(), "set_one_code": {"r": "verify/"}}, "owner", None)
 
 
 if __name__ == "__main__":

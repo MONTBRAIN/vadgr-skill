@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass
 
 RULING = "2026-12-05T00:00:00Z"     # an iteration counts when it started after 2026-12-04
-_PHASE = re.compile(r"^## Phase (\d+)\b")
+_PHASE = re.compile(r"^## Phase ([0-9]{1,18})\b")     # a longer number, or other digits, is no phase
 _IN_PHASE = "### The iterations in this phase"
 _VERSION = re.compile(r"`(\d+\.\d+\.\d+)`")
 _FENCE = re.compile(r" {0,3}```")
@@ -73,7 +73,7 @@ def iterations(text: str) -> list[Iteration]:
         cells = row.cells
         if cells[0] == "#":
             names = [c.strip("`") for c in cells]
-        elif cells[0].isdigit() and names:
+        elif re.fullmatch(r"[0-9]{1,18}", cells[0]) and names:
             versions = {n: tuple(_VERSION.findall(c)) for n, c in zip(names, cells) if n.startswith("vadgr")}
             found.append(Iteration(row.phase, int(cells[0]), {n: v for n, v in versions.items() if v}))
     if not found:
