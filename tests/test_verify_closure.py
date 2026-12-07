@@ -1777,7 +1777,7 @@ class PieceTests(Text):
         for text, shell in (("tool -e../x.sh", "bash"), ("tool --o=-e../x.sh", "bash"), ("tool +e../x.sh", "bash"),
                             ("tool -9../x.sh", "bash"), ("tool /F..\\x.sh", "pwsh"), ("echo x > -e../x.sh", "bash"),
                             ("tool -e...", "bash"), ("tool //F../x.sh", "bash"), ("tool x=//F../x.sh", "bash"),
-                            ("tool /./F../x.sh", "bash"), ("tool \\\\F..\\x.sh", "pwsh")):
+                            ("tool /./F../x.sh", "bash"), ("tool \\\\F..\\x.sh", "pwsh"), ("tool ./v1../x", "bash")):
             with self.subTest(text=text):
                 refused = flow(step(text, shell=shell, working_directory="t/u"), more, allow=TOOLS)[1]
                 self.assertIn("dots", refused.get(WF, ""), text)
