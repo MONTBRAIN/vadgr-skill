@@ -362,6 +362,14 @@ DEEP = "on: push\npermissions:\n  contents: read\njobs:\n  a:\n    runs-on: ubun
 
 
 class SideAndInputTests(unittest.TestCase):
+    def test_a_pull_request_number_of_18_digits_is_read_and_of_19_is_not(self):
+        n18, n19 = "1" * 18, "1" * 19
+        facts = FakeFacts(released={"r": {"1.0.0"}}, merged={("o/r", int(n18)), ("o/r", int(n19))})
+        url = "https://github.com/o/r/pull/"
+        self.assertEqual(run({"PROGRESS.md": PROGRESS + url + n18 + "\n"}, base=DOCS, repo="docs", facts=facts).refused, [])
+        self.assertEqual(run({"PROGRESS.md": PROGRESS + url + n19 + "\n"}, base=DOCS, repo="docs", facts=facts).refused,
+                         [["PROGRESS.md", f"line 6: {url}{n19} is not merged"]])
+
     def test_a_long_number_in_a_head_document_is_no_number(self):
         facts = FakeFacts(released={"r": {"1.0.0"}})
         url = "https://github.com/o/r/pull/" + "9" * 4301
