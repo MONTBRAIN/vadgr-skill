@@ -86,6 +86,12 @@ class ScanTests(unittest.TestCase):
                 self.run_with(kind, event, sha)
         self.assertEqual(self.seen, [])
 
+    def test_a_commit_id_is_forty_lower_case_hex_characters_in_text(self):
+        for before in ("A" * 40, "1" * 39, "1" * 40 + "x", int("1" * 40)):
+            with self.subTest(before=before), self.assertRaises(scan.BadValue):
+                self.run_with("push", self.pushed(before=before))
+        self.assertEqual(self.seen, [])
+
     def test_text_written_in_the_event_reaches_no_argument(self):
         self.run_with("pull_request", self.opened())
         self.assertFalse([a for call in self.seen for a in call if "planted" in a])
@@ -97,6 +103,50 @@ class ScanTests(unittest.TestCase):
             with self.subTest(secrets=secrets, attribution=attribution):
                 self.assertEqual(self.run_with("push", self.pushed())[0], want)
                 self.assertEqual(len(self.seen), 2)
+
+
+class GitTests(unittest.TestCase):
+    """The two git questions and the gate call, with git and the gates replaced."""
+
+    def answer(self, code=0, out=""):
+        self.asked = []
+
+        def run(args, **kwargs):
+            self.asked.append((args, kwargs.get("check", False)))
+            return scan.subprocess.CompletedProcess(args, code, stdout=out, stderr="")
+
+        patcher = mock.patch.object(scan.subprocess, "run", run)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_commit_exists_only_when_git_finds_a_commit_object(self):
+        self.answer(code=0)
+        self.assertTrue(scan.exists(OLD))
+        self.assertEqual(self.asked, [(["git", "cat-file", "-e", OLD + "^{commit}"], False)])
+        self.answer(code=1)
+        self.assertFalse(scan.exists(OLD))
+
+    def test_the_default_tip_is_the_named_branch_and_must_be_a_commit_id(self):
+        self.answer(out=MAIN_TIP + "\n")
+        self.assertEqual(scan.default_tip({"repository": {"default_branch": "trunk"}}), MAIN_TIP)
+        self.assertEqual(self.asked, [(["git", "rev-parse", "origin/trunk"], True)])
+        self.answer(out="fatal: ambiguous argument\n")
+        with self.assertRaises(scan.BadValue):
+            scan.default_tip({"repository": {"default_branch": "trunk"}})
+
+    def test_a_default_branch_of_the_wrong_form_stops_before_git(self):
+        self.answer(out=MAIN_TIP + "\n")
+        for name in ("main$(id)", "main;id", 7, ["main"]):
+            with self.subTest(name=name), self.assertRaises(scan.BadValue):
+                scan.default_tip({"repository": {"default_branch": name}})
+        self.assertEqual(self.asked, [])
+
+    def test_a_gate_gets_its_own_name_and_the_arguments_and_its_code_is_kept(self):
+        heard = []
+        module = mock.Mock(__name__="check_no_ai_attribution", main=lambda: heard.append(list(sys.argv)) or 3)
+        with mock.patch.object(sys, "argv", ["scan"]):
+            self.assertEqual(scan.gate(module, ["--event-file", "e.json"]), 3)
+        self.assertEqual(heard, [["check_no_ai_attribution", "--event-file", "e.json"]])
 
 
 if __name__ == "__main__":
