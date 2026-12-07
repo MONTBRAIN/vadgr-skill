@@ -386,6 +386,19 @@ class RegistryTests(unittest.TestCase):
                              "flag outside")
 
 
+    def test_a_read_of_re_used_as_a_key_is_a_read(self):
+        self.assertTrue(derive(REPO, REPO_TEXT + "x = {}\nx[re.Pattern] = 1\n"))
+
+    def test_the_re_rule_holds_only_in_a_module_with_a_pattern_registry(self):
+        self.assertEqual(derive(ITEMS, ITEMS_TEXT + "re.compile = None\n"), derive(ITEMS, ITEMS_TEXT))
+        self.refused(REPO, REPO_TEXT + "re.compile = None\n", "the name re")
+
+    def test_a_change_of_re_with_no_use_of_its_name_is_the_review_checks(self):
+        for extra in ('import sys\nsys.modules["re"].compile = print\n', "f = re.compile\nf.__code__ = None\n"):
+            with self.subTest(extra=extra):
+                self.assertEqual(derive(REPO, REPO_TEXT + extra), derive(REPO, REPO_TEXT))
+
+
 class RealGatesTests(unittest.TestCase):
     def setUp(self):
         self.ids = {path: derive(path, (SKILL / path).read_text(encoding="utf-8")) for path in TABLE}
