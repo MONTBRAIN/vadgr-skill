@@ -75,18 +75,18 @@ SET_ONE_KEYS = ("python", *_STRING_LISTS, "action_allow", "repositories", *_PATH
                 "gate_repository", "decision_register", "plan")
 
 
-def _text(value: Any) -> bool:
+def _filled(value: Any) -> bool:
     return type(value) is str and value != ""
 
 
 def _owner_name(value: Any) -> bool:
-    return _text(value) and len(value.split("/")) == 2 and all(value.split("/"))
+    return _filled(value) and len(value.split("/")) == 2 and all(value.split("/"))
 
 
 def _path(value: Any, folder: bool = False) -> bool:
-    """Relative to its repository: no leading /, no backslash, and no piece empty, . or ..;
+    """Relative to its repository: no backslash, and no piece empty, . or .., so no leading /;
     with folder, one trailing / may name a folder."""
-    if not _text(value) or value.startswith("/") or "\\" in value:
+    if not _filled(value) or "\\" in value:
         return False
     pieces = (value[:-1] if folder and value.endswith("/") else value).split("/")
     return all(p not in ("", ".", "..") for p in pieces)
@@ -108,12 +108,12 @@ def _set_one_problems(c: dict) -> list[str]:
 
     rule("python", type(c["python"]) is str and _PYTHON.fullmatch(c["python"]) is not None)
     for key in _STRING_LISTS:
-        rule(key, _distinct(c[key], _text))
+        rule(key, _distinct(c[key], _filled))
     rule("action_allow", type(c["action_allow"]) is dict and all(
         _owner_name(a) and type(p) is str and _PIN.fullmatch(p) is not None
         for a, p in c["action_allow"].items()))
     rule("repositories", type(repos) is dict and bool(repos) and all(
-        _text(k) and "/" not in k and _owner_name(v) for k, v in repos.items()))
+        _filled(k) and "/" not in k and _owner_name(v) for k, v in repos.items()))
     for key in _PATH_MAPS:
         each = (lambda v: _path(v, folder=True)) if key == "set_one_code" else _path
         rule(key, type(c[key]) is dict and all(
@@ -121,11 +121,12 @@ def _set_one_problems(c: dict) -> list[str]:
     rule("gate_repository", type(c["gate_repository"]) is str and c["gate_repository"] in held)
     register = c["decision_register"]
     rule("decision_register", type(register) is dict and set(register) == {"repo", "path", "heading"}
-         and register["repo"] in held and _path(register["path"])
-         and (register["heading"] is None or _text(register["heading"])))
+         and type(register["repo"]) is str and register["repo"] in held and _path(register["path"])
+         and (register["heading"] is None or _filled(register["heading"])))
     plan = c["plan"]
     rule("plan", type(plan) is dict and set(plan) == {"repo", "plans", "progress"}
-         and plan["repo"] in held and _path(plan["plans"]) and _path(plan["progress"]))
+         and type(plan["repo"]) is str and plan["repo"] in held and _path(plan["plans"])
+         and _path(plan["progress"]))
     return problems
 
 
