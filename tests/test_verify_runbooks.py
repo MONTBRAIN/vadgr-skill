@@ -162,6 +162,13 @@ class CellTests(unittest.TestCase):
         self.assertIn("line 9: an expected or oracle paragraph outside every cell", complete(read(text), text))
 
 
+    def test_a_heading_ends_the_paragraph_before_it(self):
+        text = "| id | Expected | WSL |\n|---|---|---|\n| 1 | x | pass |\n\n## Notes\nExpected: under a heading.\n"
+        self.assertIn("line 6: an expected or oracle paragraph outside every cell", complete(read(text), text))
+        text = "### T1: a\nExpected: right under the heading.\n"
+        self.assertEqual(cells_of(text), {("T1", 1): {"expected": "Expected: right under the heading."}})
+
+
 class AddsToTests(unittest.TestCase):
     def test_equal_texts_and_an_empty_base(self):
         self.assertTrue(adds_to("a b.", "a b."))
