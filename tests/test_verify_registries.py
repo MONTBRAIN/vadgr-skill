@@ -368,6 +368,24 @@ class RegistryTests(unittest.TestCase):
         self.assertTrue(derive(REPO, REPO_TEXT.replace('"this repository has no formatter check"}', '("a", 1, None)}')))
 
 
+    def test_a_read_method_assigned_or_deleted_is_refused(self):
+        for extra in ("REQUIRED.get = None\n", "del REQUIRED.items\n", "REQUIRED.keys += 1\n"):
+            with self.subTest(extra=extra):
+                self.refused(ITEMS, ITEMS_TEXT + extra, "REQUIRED.")
+
+    def test_a_subscript_of_a_read_of_re_changed_is_refused(self):
+        for extra in ("re.Pattern[0] = 1\n", 'del re.Match["x"]\n'):
+            with self.subTest(extra=extra):
+                self.refused(REPO, REPO_TEXT + extra, "the name re")
+        self.assertTrue(derive(REPO, REPO_TEXT + "x: re.Pattern[str]\n"))
+
+    def test_a_public_name_of_re_that_is_no_flag_is_refused_as_a_flag(self):
+        for name in ("re.search", "re.escape", "re.Pattern"):
+            with self.subTest(name=name):
+                self.refused(REPO, REPO_TEXT.replace('_TESTS = re.compile(r"(^|/)tests/")', f'_TESTS = re.compile(r"x", {name})'),
+                             "flag outside")
+
+
 class RealGatesTests(unittest.TestCase):
     def setUp(self):
         self.ids = {path: derive(path, (SKILL / path).read_text(encoding="utf-8")) for path in TABLE}
