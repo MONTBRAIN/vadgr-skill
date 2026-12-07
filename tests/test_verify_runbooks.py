@@ -161,13 +161,11 @@ class CellTests(unittest.TestCase):
                 "Expected: after.\n")
         self.assertIn("line 9: an expected or oracle paragraph outside every cell", complete(read(text), text))
 
-
     def test_a_heading_ends_the_paragraph_before_it(self):
         text = "| id | Expected | WSL |\n|---|---|---|\n| 1 | x | pass |\n\n## Notes\nExpected: under a heading.\n"
         self.assertIn("line 6: an expected or oracle paragraph outside every cell", complete(read(text), text))
         text = "### T1: a\nExpected: right under the heading.\n"
         self.assertEqual(cells_of(text), {("T1", 1): {"expected": "Expected: right under the heading."}})
-
 
     def test_a_heading_without_a_digit_in_its_id_is_no_cell_and_no_start(self):
         self.assertEqual(cells_of("### Scope: what this runs\n\nExpected: no cell.\n"), {})
@@ -203,6 +201,52 @@ class CellTests(unittest.TestCase):
         text = ROWS + "\nCleanup: nothing to undo.\n\n**Evidence boundary:** the log.\n"
         self.assertEqual(complete(read(text), text), [])
 
+    def test_a_label_right_under_a_table_or_a_closing_fence_is_a_label(self):
+        text = ROWS + "| x | y |\n|---|---|\n| 1 | 2 |\nExpected: right under a table.\n"
+        self.assertTrue(any("an expected or oracle paragraph outside" in r for r in complete(read(text), text)))
+        text = ROWS + "\n```\ncode\n```\nExpected: right under a fence.\n"
+        self.assertTrue(any("an expected or oracle paragraph outside" in r for r in complete(read(text), text)))
+        text = "**Cell 1 - x**\n\nExpected: one.\n\n```\ncode\n```\nCleanup: under a fence.\n"
+        self.assertEqual(cells_of(text)[("1", 1)], {"expected": "Expected: one. ``` code ```"})
+
+    def test_a_label_may_follow_spaces_but_not_a_tab(self):
+        self.assertEqual(cells_of("**Cell 1 - x**\n\n   Expected: indented.\n")[("1", 1)], {"expected": "Expected: indented."})
+        self.assertEqual(cells_of("**Cell 1 - x**\n\n\tExpected: tabbed.\n")[("1", 1)], {})
+
+    def test_the_characters_of_an_id(self):
+        self.assertEqual(set(cells_of("**Cell A.1_b-2 - x**\n\nExpected: one.\n")), {("A.1_b-2", 1)})
+        self.assertEqual(set(cells_of("### T1.a_b-c: x\n\nExpected: one.\n")), {("T1.a_b-c", 1)})
+        self.assertEqual(cells_of("### 1T: x\n\nExpected: one.\n"), {})
+
+    def test_an_oracle_label_and_an_oracle_header(self):
+        self.assertEqual(cells_of("**Cell 1 - x**\n\nExpected: one.\n\nOracle: the log.\n")[("1", 1)],
+                         {"expected": "Expected: one.", "oracle": "Oracle: the log."})
+        self.assertEqual(cells_of("| # | Expected | Oracle |\n|---|---|---|\n| 1 | a | b |\n")[("1", 1)],
+                         {"expected": "a", "oracle": "b"})
+
+    def test_a_heading_cell_ends_at_a_heading_of_its_level_with_no_id(self):
+        text = "### T1: a\n\nExpected: x.\n\n### Notes\n\nmore\n"
+        self.assertEqual(cells_of(text)[("T1", 1)], {"expected": "Expected: x."})
+
+    def test_a_block_with_no_expected_paragraph_is_refused(self):
+        text = "**Cell 1 - x**\n\nExpected, in order: one.\n\n## Results\n\n| a | WSL |\n|---|---|\n| b | pass |\n"
+        self.assertIn("cell 1 (1) has no expected text", complete(read(text), text))
+
+    def test_an_empty_header_in_a_results_section_is_no_table(self):
+        text = "## Results\n\n|\n|---|\n| a |\n"
+        self.assertEqual(read(text).matrix, {})
+        self.assertEqual(compare(P, text, text), [])
+        self.assertEqual(compare(P, ROWS, text)[0][0], "cell")
+
+    def test_many_cells_read_in_a_moment(self):
+        import time
+        for text in ("".join(f"### T{i}: a\n\n**Expected result:** ok.\n\n" for i in range(8000)),
+                     "".join(f"**Cell {i} - a**\n\nExpected: ok.\n\nExpected: out.\n\n## H{i}\n\n" for i in range(8000)),
+                     "".join(f"## Results {i}\n\n| part | WSL |\n|---|---|\n| a | pass |\n\n" for i in range(8000))):
+            start = time.monotonic()
+            complete(read(text), text)
+            self.assertLess(time.monotonic() - start, 3.0)
+
 
 class AddsToTests(unittest.TestCase):
     def test_equal_texts_and_an_empty_base(self):
@@ -212,6 +256,8 @@ class AddsToTests(unittest.TestCase):
     def test_a_sentence_appended(self):
         self.assertTrue(adds_to("It works.", "It works. It also logs."))
         self.assertTrue(adds_to("Does it work?", "Does it work? Yes."))
+        self.assertTrue(adds_to("It works!", "It works! It logs."))
+        self.assertFalse(adds_to("It works!", "It works!. It logs."))
         self.assertTrue(adds_to("it works", "it works. It logs."))
 
     def test_what_is_not_an_addition(self):
@@ -241,8 +287,12 @@ class MatrixTests(unittest.TestCase):
         got = read(ROWS).matrix
         self.assertEqual(got[("id", "A1", 1, "WSL")], "pass")
         self.assertEqual(got[("id", "A2", 1, "macOS")], "pass")
+        inside = "## Results\n\n| id | Expected | WSL |\n|---|---|---|\n| 1 | x | pass |\n"
+        self.assertEqual(read(inside).matrix, {("id", "1", 1, "WSL"): "pass"})
+        repeated = "## Results\n\n| part | WSL | WSL |\n|---|---|---|\n| a | pass | fail |\n"
+        self.assertEqual(read(repeated).matrix, {("part", "a", 1, "WSL"): "pass", ("part", "a", 1, "WSL (2)"): "fail"})
         record = "| # | what | **Windows native** |\n|---|---|---|\n| 1 | x | pass |\n"
-        for header in ("Native Windows", "native linux", "`iOS`", "Android"):
+        for header in ("Native Windows", "native linux", "`iOS`", "Android", "Linux", "Windows", "WSL", "macOS"):
             text = f"| # | Expected | {header} |\n|---|---|---|\n| 1 | x | pass |\n"
             self.assertEqual(read(text).matrix, {("#", "1", 1, header): "pass"}, header)
         self.assertEqual(read(record).matrix, {("#", "1", 1, "**Windows native**"): "pass"})
@@ -290,8 +340,9 @@ class TouchedRunbookTests(unittest.TestCase):
                 self.assertTrue(any(r.startswith(why) for r in complete(read(text), text)), complete(read(text), text))
 
     def test_a_not_needed_entry_is_not_required(self):
-        text = "| id | Expected | WSL |\n|---|---|---|\n| 1 | x | `Not-Needed: y` |\n"
-        self.assertIn("it has no required platform entry", complete(read(text), text))
+        for value in ("`Not-Needed: y`", "**Not-Needed**: y", "  Not-Needed: y"):
+            text = f"| id | Expected | WSL |\n|---|---|---|\n| 1 | x | {value} |\n"
+            self.assertIn("it has no required platform entry", complete(read(text), text), value)
 
 
 class RunbookTests(unittest.TestCase):
@@ -320,6 +371,8 @@ class RunbookTests(unittest.TestCase):
         self.assertIn(["cell", P, "A1", 1], lost)
         self.assertIn(["matrix", P, "Part", "cells", 1, "WSL"], lost)
         self.assertEqual(compare(P, None, ROWS), [])
+        self.assertEqual(compare(P, None, None), [])
+        self.assertEqual(compare(P, "", None), [])
         head = ROWS.replace("| A2 |", "| A3 | new | it is new. | x | pass | pass |\n| A2 |")
         self.assertEqual(compare(P, ROWS, head), [])
 

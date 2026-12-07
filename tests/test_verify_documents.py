@@ -53,6 +53,24 @@ class TableTests(unittest.TestCase):
         got = self.read("| a |", "|---|", "| x |", "```", "| y |", "```")
         self.assertEqual(got[0].rows, [(2, ["x"])])
 
+    def test_a_delimiter_cell_needs_a_dash_and_an_empty_header_makes_no_table(self):
+        self.assertEqual(self.read("| a | b |", "| | |", "| x | y |"), [])
+        self.assertEqual(self.read("| a |", "||", "| x |"), [])
+        self.assertEqual(self.read("| a | b |", "| : | -: |", "| x | y |"), [])
+        self.assertEqual(self.read("|", "|---|", "| a |"), [])
+        self.assertEqual(self.read("| a |"), [])
+        self.assertEqual(len(self.read("| a | b |", "|:-| --- |", "| x | y |")), 1)
+
+    def test_a_cell_beyond_the_header_is_not_read_and_a_repeated_header_is_counted(self):
+        got = self.read("| a | b | a | a |", "|---|---|---|---|", "| 1 | 2 | 3 | 4 | 5 |")[0]
+        self.assertEqual(got.rows, [(2, ["1", "2", "3", "4"])])
+        self.assertEqual(got.names, ["a", "b", "a (2)", "a (3)"])
+        self.assertEqual(got.header, ["a", "b", "a", "a"])
+        self.assertEqual(got.end, 3)
+
+    def test_a_tab_is_not_a_space(self):
+        self.assertEqual(self.read("\t| a |", "\t|---|", "\t| x |"), [])
+
 
 class KeptTests(unittest.TestCase):
     def test_lines_added_anywhere_lose_nothing(self):
@@ -68,11 +86,10 @@ class KeptTests(unittest.TestCase):
 
 
 class PartTests(unittest.TestCase):
-    TEXT = "# Part 1\nplan\n# Part 2: the decision register\nD-1 x\n## sub\nD-2 y\n# Part 3\nz\n"
+    TEXT = "# Part 1\nplan\n# Part 2: the rulings\nR1 x\n## sub\nR2 y\n# Part 3\nz\n"
 
     def test_the_part_runs_from_its_heading_to_the_next_top_heading(self):
-        self.assertEqual(part(self.TEXT, "# Part 2: the decision register"),
-                         (3, ["# Part 2: the decision register", "D-1 x", "## sub", "D-2 y"]))
+        self.assertEqual(part(self.TEXT, "# Part 2: the rulings"), (3, ["# Part 2: the rulings", "R1 x", "## sub", "R2 y"]))
         self.assertEqual(part("x\n# H\na\n", "# H"), (2, ["# H", "a"]))
 
     def test_no_heading_means_the_whole_file(self):
