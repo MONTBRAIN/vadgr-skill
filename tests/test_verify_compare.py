@@ -186,7 +186,7 @@ class WorkflowLossTests(unittest.TestCase):
     def test_a_differing_workflow_whose_base_the_subset_refuses_is_the_owners(self):
         base = changed(TREE, **{CI: CI_TEXT + "  bad: [\n"})
         got = run({CI: CI_TEXT}, base=base)
-        self.assertTrue(any(o[0] == CI and o[1].startswith("base: ") for o in got.owner))
+        self.assertIn([CI, "base: line 14: a flow sequence must close on its line"], got.owner)
 
     def test_a_job_removed_from_a_base_file_that_a_rule_refuses_is_lost(self):
         wide = CI_TEXT.replace("  contents: read\n", "  contents: write\n")
@@ -210,6 +210,7 @@ class RefusalCountTests(unittest.TestCase):
         spent = constants(workflow_migration={"r": [".github/workflows/gone.yml"]})
         got = run({"README.md": "changed\n"}, base=base, consts=spent)
         self.assertTrue(any(r[0] == OLD for r in got.refused))
+        self.assertTrue(any(r[0] == OLD for r in run({OLD: self.BAD + "\n"}, base=base, consts=unspent).refused))
         other = constants(workflow_migration={"r": [], "x": [OLD]})
         self.assertTrue(any(r[0] == OLD for r in run({"README.md": "x\n"}, base=base, consts=other).refused))
 
@@ -239,6 +240,10 @@ class SetOneTests(unittest.TestCase):
         self.assertEqual(self.owners({"verify/c.py": "", "verify/a.py": "from verify import b, c\n"}),
                          [["verify/a.py", "changes a set one path"], ["verify/c.py", "changes a set one path"]])
 
+    def test_a_path_of_the_base_closure_only_is_the_owners(self):
+        got = self.owners({"verify/a.py": "from verify import __init__\n", "verify/b.py": None})
+        self.assertIn(["verify/b.py", "changes a set one path"], got)
+
     def test_a_set_two_path_and_an_unchanged_one_print_nothing(self):
         self.assertEqual(self.owners({"README.md": "x\n"}), [])
         self.assertEqual(self.owners({}), [])
@@ -247,6 +252,7 @@ class SetOneTests(unittest.TestCase):
         base = changed(TREE, **{"verify/a.py": "from verify import b\nimport subprocess\nsubprocess.run(['x', 'y'])\n"})
         got = run({"README.md": "x\n"}, base=base)
         self.assertTrue(any(o[0] == "verify/a.py" and o[1].startswith("base: ") for o in got.owner))
+        self.assertFalse(any(r[0] == "verify/a.py" for r in got.refused))
         got = run({"verify/a.py": "from verify import b\nimport subprocess\nsubprocess.run(['x', 'y'])\n"})
         self.assertTrue(any(r[0] == "verify/a.py" for r in got.refused))
         self.assertIn(["verify/a.py", "changes a set one path"], got.owner)
@@ -270,6 +276,8 @@ class RunbookTests(unittest.TestCase):
         got = run({BOOK: RUNBOOK + "\nExpected: a stray paragraph.\n"})
         self.assertTrue(any(r[0] == BOOK for r in got.refused))
         self.assertEqual(run({"README.md": "x\n"}).refused, [])
+        loose = changed(TREE, **{BOOK: RUNBOOK + "\nExpected: a stray paragraph.\n"})
+        self.assertEqual(run({"README.md": "x\n"}, base=loose).refused, [])
 
     def test_an_unreadable_runbook(self):
         got = run({BOOK: RUNBOOK + "```\n"})
@@ -306,6 +314,11 @@ class LinesTests(unittest.TestCase):
                          [["line", "PLANS.md", 21, "R2 second."]])
         self.assertEqual(run({"PLANS.md": PLAN.replace("# Part 2: the rulings\n", "# Part 2: renamed\n")}, **docs).lost,
                          [["line", "PLANS.md", 18, "# Part 2: the rulings"]])
+        renamed = run({"PLANS.md": PLAN.replace("# Part 2: the rulings\n", "# Part 2: renamed\n")}, **docs)
+        self.assertEqual(renamed.refused, [])
+        self.assertEqual(run({"PLANS.md": PLAN.replace("R2 second.", "R2 changed.")}, base=changed(TREE, **{"PLANS.md": PLAN})).lost, [])
+        new = run({"PLANS.md": PLAN}, base=changed(DOCS, **{"PLANS.md": None}), repo="docs", facts=facts)
+        self.assertEqual(kinds(new), {})
         twice = run({"PLANS.md": PLAN + "\n# Part 2: the rulings\n"}, **docs)
         self.assertTrue(any(r[0] == "PLANS.md" and "2 times" in r[1] for r in twice.refused))
         missing = run({"PLANS.md": PLAN}, base=changed(DOCS, **{"PLANS.md": PLAN.replace("# Part 2: the rulings", "# Part 2")}),
@@ -321,7 +334,8 @@ class PlanThroughCompareTests(unittest.TestCase):
         self.assertEqual([x[:3] for x in got.lost], [["plan", 0, 3]])
         got = run({"PROGRESS.md": PROGRESS + "| r | `2.0.0` | y |\n"}, base=DOCS, repo="docs", facts=facts)
         self.assertEqual(got.refused, [["PROGRESS.md", "line 6: r 2.0.0 is not released"]])
-        self.assertEqual(run({"PLANS.md": PLAN}, base=DOCS, repo="r", facts=facts).lost, [])
+        self.assertEqual(run({"PLANS.md": PLAN.replace("| 1 | a | `1.0.0` | x |", "| 1 | b | `1.0.0` | x |")},
+                             base=DOCS, repo="r", facts=facts).lost, [])
 
 
 class GateTests(unittest.TestCase):
@@ -344,12 +358,12 @@ class GateTests(unittest.TestCase):
 
 
 class CliTests(unittest.TestCase):
-    def invoke(self, head_edits=None, answers=None, pin=PIN, store_edit=None):
+    def invoke(self, head_edits=None, answers=None, pin=PIN, store_edit=None, base=None, consts=None):
         with tempfile.TemporaryDirectory() as folder:
             work, store = Path(folder), Path(folder) / "store"
             store.mkdir()
-            head = changed(TREE, **(head_edits or {}))
-            for name, tree in (("head.json", head), ("base.json", TREE)):
+            head = changed(base or TREE, **(head_edits or {}))
+            for name, tree in (("head.json", head), ("base.json", base or TREE)):
                 manifest = {}
                 for path, f in files(tree).items():
                     digest = hashlib.sha256(f.data).hexdigest()
@@ -359,7 +373,7 @@ class CliTests(unittest.TestCase):
             if store_edit:
                 digest = hashlib.sha256(store_edit.encode("utf-8")).hexdigest()
                 (store / digest).write_bytes(b"other")
-            (work / "constants.json").write_text(json.dumps(constants(python=pin)), encoding="utf-8")
+            (work / "constants.json").write_text(json.dumps(consts or constants(python=pin)), encoding="utf-8")
             (work / "errors.json").write_text("null", encoding="utf-8")
             if answers is None:
                 answers = {"repos/o/r/rules/branches/main": {"status": 200, "body": []},
@@ -379,6 +393,11 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(printed, ['lost ["line","AGENTS.md",1,"# Rules"]'])
         self.assertEqual(self.invoke({"verify/b.py": "x = 1\n"})[0], 1)
+        bad = CI_TEXT.replace("permissions:\n  contents: read\n", "")
+        code, printed = self.invoke({"README.md": "x\n"}, base=changed(TREE, **{OLD: bad}),
+                                    consts=constants(workflow_migration={"r": [OLD]}))
+        self.assertEqual(code, 0)
+        self.assertTrue(printed and all(line.startswith("waived ") for line in printed))
 
     def test_exit_2_for_an_answer_not_stored_a_store_file_changed_and_another_interpreter(self):
         self.assertEqual(self.invoke(answers={})[0], 2)

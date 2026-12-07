@@ -1552,7 +1552,7 @@ class CheckTests(unittest.TestCase):
 
     def test_check_gives_what_the_command_prints(self):
         from verify.closure import check
-        base = mk({WF: self.REL, "verify/a.py": "import b\n", "verify/b.py": ""})
+        base = mk({WF: self.REL, "verify/a.py": "import b\n", "verify/b.py": "", ".github/CODEOWNERS": "* @owner\n"})
         head = mk({WF: self.REL, "verify/a.py": "import b\nimport subprocess\nsubprocess.run(['x', 'y'])\n",
                    "verify/b.py": "", ".github/CODEOWNERS": "* @owner\n"})
         for errors in (None, ["one"]):
@@ -1562,6 +1562,9 @@ class CheckTests(unittest.TestCase):
             self.assertEqual(code, 1 if found.refused or refusals else 0)
             self.assertIn("verify/b.py", found.files)
             self.assertTrue(found.refused)
+        without = check("r", head, base, self.constants(), "owner", None)[1]
+        with_errors = check("r", head, base, self.constants(), "owner", ["one"])[1]
+        self.assertNotEqual(without, with_errors)
 
     def test_check_refuses_constants_it_cannot_read(self):
         from verify.closure import check
