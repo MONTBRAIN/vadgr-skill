@@ -235,6 +235,11 @@ class RegisterReadingTests(unittest.TestCase):
         self.assertEqual(plan(changed("## Where each repo is now\n", "## Where each repo is now\n\n# Part\n")),
                          ([["register", "table"]], []))
 
+    def test_two_released_rows_in_the_base_are_compared_as_rows(self):
+        base = changed("| Released | `0.4.9` | - | n/a |", "| Released | `0.4.9` | - | n/a |\n| Released | `0.4.8` | - | n/a |")
+        head = changed("| Released | `0.4.9` | - | n/a |", "| Released | `0.4.10` | - | n/a |")
+        self.assertEqual(compare_plan("PLANS.md", base, head, facts(), REPOS), ([["register", "Released"]], []))
+
     def test_two_released_rows_in_the_head_are_compared_as_rows(self):
         head = changed("| Released | `0.4.9` | - | n/a |", "| Released | `0.4.9` | - | n/a |\n| Released | `0.4.10` | - | n/a |")
         self.assertEqual(plan(head), ([["register", "Released"]], []))
@@ -367,6 +372,12 @@ class ProgressTests(unittest.TestCase):
         f = facts(releases={"vadgr": full}, pulls={"vadgr": PULLED})
         self.assertEqual(progress(added("| vadgr | `9.9.9` | y |"), f),
                          [("PROGRESS.md", "line 6: vadgr 9.9.9: beyond the 20 pages read")])
+        self.assertEqual(progress(iteration("| 2 | b | `9.9.9` | - | done |"), f),
+                         [("PROGRESS.md", "line 10: vadgr 9.9.9: beyond the 20 pages read")])
+
+    def test_a_url_inside_a_code_fence_is_read(self):
+        self.assertEqual(progress(added("```\nhttps://github.com/o/vadgr/pull/11\n```")),
+                         [("PROGRESS.md", "line 7: https://github.com/o/vadgr/pull/11 is not merged")])
 
 
 if __name__ == "__main__":
