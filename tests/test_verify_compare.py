@@ -426,6 +426,22 @@ class RoundOneTests(unittest.TestCase):
         self.assertFalse(any(r[0] == BOOK for r in got.refused))
 
 
+
+class RoundTwoTests(unittest.TestCase):
+    def test_a_closure_refusal_whose_head_path_ends_like_the_base_is_the_changes(self):
+        step = REL_TEXT.replace("      - run: python verify/a.py\n", '      - run: python "verify/On the base"\n')
+        got = run({"verify/on the base": "", REL: step})
+        self.assertTrue(any(r[0] == REL and "differs in case" in r[1] for r in got.refused))
+        self.assertFalse(any(o[1].startswith("base: ") and "differs in case" in o[1] for o in got.owner))
+
+    def test_a_pull_request_number_in_other_digits_is_no_number(self):
+        facts = FakeFacts(released={"r": {"1.0.0"}})
+        got = run({"PROGRESS.md": PROGRESS + "https://github.com/o/r/pull/\u0665\n"}, base=DOCS, repo="docs", facts=facts)
+        self.assertEqual(got.refused, [])
+        got = run({"PROGRESS.md": PROGRESS + "https://github.com/o/r/pull/5\n"}, base=DOCS, repo="docs", facts=facts)
+        self.assertEqual(got.refused, [["PROGRESS.md", "line 6: https://github.com/o/r/pull/5 is not merged"]])
+
+
 class CliTests(unittest.TestCase):
     def invoke(self, head_edits=None, answers=None, pin=PIN, store_edit=None, base=None, consts=None, errors=None):
         with tempfile.TemporaryDirectory() as folder:

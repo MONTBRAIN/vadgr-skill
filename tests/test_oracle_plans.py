@@ -75,6 +75,10 @@ class PlansTests(unittest.TestCase):
         self.assertEqual(P.rows(plan), P.rows(PLANS))
         self.assertEqual(P.rows(PLANS.replace("\n", "\r\n")), P.rows(PLANS))
 
+    def test_an_iteration_number_in_other_digits_is_no_iteration(self):
+        plan = PLANS.replace("| 2 | second |", "| \u00b2 | second |").replace("## Phase 1: Second", "## Phase \u0661: Second")
+        self.assertEqual([i.name for i in P.iterations(plan)], ["0.1"])
+
     def test_a_long_iteration_number_is_no_iteration(self):
         long = "9" * 4301
         plan = PLANS.replace("| 2 | second |", f"| {long} | second |")
