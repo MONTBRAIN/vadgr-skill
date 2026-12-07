@@ -58,9 +58,8 @@ def adds_to(base: str, head: str) -> bool:
 
 def compare(path: str, base: str | None, head: str | None) -> list[list]:
     """What the head loses of the base's runbook; a new runbook loses nothing. A base with no cell
-    with expected text is compared by its lines instead."""
-    if base is None:
-        return []
+    with expected text, a new runbook's empty one among them, is compared by its lines instead."""
+    base = base or ""
     old = read(base)
     if not any(texts.get("expected") for texts in old.cells.values()):
         before = lines(base)
@@ -119,7 +118,7 @@ def _paragraph_starts(every: list[str], fence: list[bool], headings: dict, start
         if not every[k].strip():
             first = True
             continue
-        yield k, first and not fence[k] and k not in headings
+        yield k, first and not fence[k]
         first = k in headings
 
 

@@ -67,7 +67,7 @@ def tables(lines: list[str], fence: list[bool]) -> list[Table]:
             k += 1
             continue
         end = k
-        while end < len(lines) and not fence[end] and lines[end].lstrip().startswith("|"):
+        while end < len(lines) and lines[end].lstrip().startswith("|"):     # a fence line never does
             end += 1
         if end - k >= 2 and all(_DELIMITER.fullmatch(c) for c in cells(lines[k + 1])) and cells(lines[k + 1]):
             header = cells(lines[k])
