@@ -155,7 +155,7 @@ class RegistryTests(unittest.TestCase):
                          {g(MODE, "decides", "DISMISSED")})
         self.assertEqual(self.lost(MODE, MODE_TEXT, MODE_TEXT.replace("FIVE = 5", "FIVE = 3")),
                          {g(MODE, "successful-a-iterations", "5")})
-        self.assertEqual(self.lost(REPO, REPO_TEXT, REPO_TEXT.replace('re.IGNORECASE)', 're.ASCII)')),
+        self.assertEqual(self.lost(REPO, REPO_TEXT, REPO_TEXT.replace('"vadgr-docs", re.IGNORECASE)', '"vadgr-docs", re.ASCII)')),
                          {g(REPO, "pattern", "private", "vadgr-docs", "IGNORECASE")})
 
     def test_a_gate_added_to_required_loses_nothing(self):

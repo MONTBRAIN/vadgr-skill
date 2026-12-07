@@ -52,7 +52,7 @@ _ON_GATED_HEAD = ("gated", "proving", "ready")
 # The steps of the work that are done before the gates, each recorded.
 STEPS = ("analyze", "red", "plan", "implement")
 # A judgement of the author's own machine is none.
-BY_ANOTHER = frozenset({"code-review"})
+BY_ANOTHER = {"code-review"}
 _ITEM = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")
 _REPO = re.compile(r"\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 _MINOR = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+\Z")
