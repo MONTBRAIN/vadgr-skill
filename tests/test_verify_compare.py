@@ -357,8 +357,77 @@ class GateTests(unittest.TestCase):
         self.assertEqual(run({self.ITEMS: None}, base=base, consts=constants(gate_repository="other")).lost, [])
 
 
+DEEP = "on: push\npermissions:\n  contents: read\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo x\n" + \
+    "".join("  " * (i + 1) + f"k{i}:\n" for i in range(400)) + "  " * 401 + "v: 1\n"
+
+
+class RoundOneTests(unittest.TestCase):
+    def test_a_long_number_in_a_head_document_is_no_number(self):
+        facts = FakeFacts(released={"r": {"1.0.0"}})
+        url = "https://github.com/o/r/pull/" + "9" * 4301
+        got = run({"PROGRESS.md": PROGRESS + url + "\n"}, base=DOCS, repo="docs", facts=facts)
+        self.assertEqual(got.refused, [["PROGRESS.md", f"line 6: {url} is not merged"]])
+        long_phase = PLAN + "\n## Phase " + "9" * 4301 + ": x\n\n### The iterations in this phase\n\n| # | x |\n|---|---|\n| " + "9" * 4301 + " | y |\n"
+        self.assertEqual(kinds(run({"PLANS.md": long_phase}, base=DOCS, repo="docs", facts=facts)), {})
+        self.assertEqual(kinds(run(base=changed(DOCS, **{"PLANS.md": long_phase}), repo="docs", facts=facts)), {})
+
+    def test_a_workflow_nested_too_deep_is_refused_on_either_side(self):
+        got = run({".github/workflows/n.yml": DEEP})
+        self.assertTrue(any(r[0] == ".github/workflows/n.yml" for r in got.refused))
+        got = run({"README.md": "x\n"}, base=changed(TREE, **{".github/workflows/n.yml": DEEP}))
+        self.assertTrue(any(r[0] == ".github/workflows/n.yml" for r in got.refused + got.waived))
+
+    def test_a_base_code_owners_refusal_of_a_new_path_is_the_owners(self):
+        base = changed(TREE, **{".github/CODEOWNERS": "/verify/ @owner\n/.github/ @owner\n"})
+        got = run({"lib/c.py": "", "verify/a.py": "from verify import b\nfrom lib import c\n", "lib/__init__.py": ""}, base=base)
+        self.assertIn(["lib/c.py", "base: not the owner's on the base"], got.owner)
+        self.assertFalse(any(r[0] == "lib/c.py" and r[1].endswith("on the base") for r in got.refused))
+
+    def test_the_closure_refusals_of_each_side(self):
+        got = run({"README.md": "x\n"}, base=changed(TREE, **{".github/CODEOWNERS": None}))
+        self.assertTrue(any(o[0] == ".github/CODEOWNERS" and o[1].startswith("base: no code owners file") for o in got.owner))
+        got = run({".github/CODEOWNERS": "/docs/ @owner\n"})
+        self.assertIn(["verify/a.py", "not the owner's on the head"], got.refused)
+        got = run(errors=["a code owners error"])
+        self.assertTrue(got.owner)
+        self.assertEqual(kinds(run(errors=None)), {})
+
+    def test_the_sets_of_the_head_are_read_from_the_base(self):
+        got = run({CI: CI_TEXT.replace("  contents: read\n", "  contents: write\n")})
+        self.assertTrue(any(r[0] == CI for r in got.refused))
+        self.assertNotIn([CI, "changes a set one path"], got.owner)
+
+    def test_an_entry_whose_base_file_passes_is_spent(self):
+        bad = CI_TEXT.replace("permissions:\n  contents: read\n", "")
+        base = changed(TREE, **{OLD: CI_TEXT, ".github/workflows/x.yml": bad})
+        got = run({"README.md": "x\n"}, base=base, consts=constants(workflow_migration={"r": [OLD]}))
+        self.assertTrue(any(r[0] == ".github/workflows/x.yml" for r in got.refused))
+        self.assertEqual(got.waived, [])
+
+    def test_a_deleted_workflow_whose_base_is_unreadable_is_the_owners(self):
+        base = changed(TREE, **{CI: CI_TEXT + "  bad: [\n"})
+        self.assertIn([CI, "base: line 14: a flow sequence must close on its line"], run({CI: None}, base=base).owner)
+
+    def test_the_plan_and_the_tracker_that_cannot_be_read(self):
+        facts = FakeFacts(released={"r": {"1.0.0"}})
+        got = run({"PLANS.md": b"\xff"}, base=DOCS, repo="docs", facts=facts)
+        self.assertTrue(any(r[0] == "PLANS.md" for r in got.refused))
+        self.assertFalse(any(o[0] == "PLANS.md" for o in got.owner))
+        for base_text in (b"\xff", "# Plan\n"):
+            got = run({"PLANS.md": PLAN}, base=changed(DOCS, **{"PLANS.md": base_text}), repo="docs", facts=facts)
+            self.assertTrue(any(o[0] == "PLANS.md" and o[1].startswith("base: ") for o in got.owner), base_text)
+            self.assertFalse(any(r[0] == "PLANS.md" for r in got.refused), base_text)
+
+    def test_runbooks_new_and_with_an_unreadable_base(self):
+        loose = RUNBOOK + "\nExpected: a stray paragraph.\n"
+        self.assertTrue(any(r[0] == "E2E/3.0.0/e2e.md" for r in run({"E2E/3.0.0/e2e.md": loose}).refused))
+        got = run({BOOK: loose}, base=changed(TREE, **{BOOK: RUNBOOK + "```\n"}))
+        self.assertIn([BOOK, "base: a code fence does not close"], got.owner)
+        self.assertFalse(any(r[0] == BOOK for r in got.refused))
+
+
 class CliTests(unittest.TestCase):
-    def invoke(self, head_edits=None, answers=None, pin=PIN, store_edit=None, base=None, consts=None):
+    def invoke(self, head_edits=None, answers=None, pin=PIN, store_edit=None, base=None, consts=None, errors=None):
         with tempfile.TemporaryDirectory() as folder:
             work, store = Path(folder), Path(folder) / "store"
             store.mkdir()
@@ -374,7 +443,7 @@ class CliTests(unittest.TestCase):
                 digest = hashlib.sha256(store_edit.encode("utf-8")).hexdigest()
                 (store / digest).write_bytes(b"other")
             (work / "constants.json").write_text(json.dumps(consts or constants(python=pin)), encoding="utf-8")
-            (work / "errors.json").write_text("null", encoding="utf-8")
+            (work / "errors.json").write_text(json.dumps(errors), encoding="utf-8")
             if answers is None:
                 answers = {"repos/o/r/rules/branches/main": {"status": 200, "body": []},
                            "repos/o/r/commits/abc/check-runs?per_page=100&page=1": {"status": 200, "body": {"check_runs": []}}}
@@ -403,6 +472,17 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.invoke(answers={})[0], 2)
         self.assertEqual(self.invoke(pin="2.7")[0], 2)
         self.assertEqual(self.invoke(store_edit=TREE["README.md"])[0], 2)
+
+    def test_exit_1_with_only_a_refused_line_and_the_errors_object_unwrapped(self):
+        code, printed = self.invoke({CI: CI_TEXT.replace("permissions:\n  contents: read\n", "")})
+        self.assertEqual(code, 1)
+        self.assertTrue(printed and all(line.startswith("refused ") for line in printed))
+        self.assertEqual(self.invoke(errors={"errors": ["one"]}), self.invoke(errors=["one"]))
+        self.assertEqual(self.invoke(errors={"errors": ["one"]})[0], 1)
+
+    def test_a_value_with_a_backslash_escape_forges_no_line(self):
+        code, printed = self.invoke({"AGENTS.md": AGENTS.replace("two", "two\\nlost [\"x\"]")})
+        self.assertEqual(len(printed), 1)
 
     def test_a_value_with_a_line_break_forges_no_line(self):
         code, printed = self.invoke({"AGENTS.md": AGENTS.replace("two", "two lost [\"x\"]")})

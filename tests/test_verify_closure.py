@@ -1566,6 +1566,17 @@ class CheckTests(unittest.TestCase):
         with_errors = check("r", head, base, self.constants(), "owner", ["one"])[1]
         self.assertNotEqual(without, with_errors)
 
+    def test_check_reads_each_side_with_its_own_code_owners_and_covers_set_one_workflows(self):
+        from verify.closure import check
+        base = mk({WF: self.REL, "verify/a.py": "import b\n", "verify/b.py": "", ".github/CODEOWNERS": "* @owner\n"})
+        head = mk({WF: self.REL, "verify/a.py": "import b\n", "verify/b.py": "", ".github/CODEOWNERS": "/docs/ @owner\n"})
+        refusals = check("r", head, base, self.constants(), "owner", None)[1]
+        self.assertIn(("verify/a.py", "not the owner's on the head"), refusals)
+        self.assertFalse(any(why == "not the owner's on the base" for _, why in refusals))
+        narrow = mk({WF: self.REL, "verify/a.py": "import b\n", "verify/b.py": "", ".github/CODEOWNERS": "/verify/ @owner\n/.github/CODEOWNERS @owner\n"})
+        refusals = check("r", narrow, narrow, self.constants(), "owner", None)[1]
+        self.assertIn((WF, "not the owner's on the base"), refusals)
+
     def test_check_refuses_constants_it_cannot_read(self):
         from verify.closure import check
         with self.assertRaises(ValueError):
