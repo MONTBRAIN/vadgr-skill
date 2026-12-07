@@ -48,7 +48,8 @@ def rows(text: str) -> list[Row]:
     """Every line of each table under the iterations heading of a phase, its header and delimiter
     row included, in file order. The comparison and the oracle read the plan's rows here."""
     found, phase, inside, section = [], None, False, 0
-    every = text.splitlines()
+    # Lines end at line feeds, as for every document, a carriage return before one dropped.
+    every = [line[:-1] if line.endswith("\r") else line for line in text.split("\n")]
     # What is in a code fence is an example, and no plan; a fence that does not close runs to the end.
     for line, fenced in zip(every, fences(every)[0]):
         if fenced:

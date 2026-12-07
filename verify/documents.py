@@ -145,8 +145,9 @@ def _register(text: str) -> tuple[Table, list[list[str]]] | None:
 def _by_name(raw: list[list[str]], skip: str | None) -> dict[str, list[list[str]]]:
     out: dict[str, list[list[str]]] = {}
     for row in raw:
-        if row and row[0] != skip:
-            out.setdefault(row[0], []).append(row)
+        name = row[0] if row else ""
+        if name != skip:
+            out.setdefault(name, []).append(row)
     return out
 
 
@@ -244,23 +245,26 @@ def _row_faults(table: Table, row: list[str], facts, repositories: dict) -> list
 
 
 def compare_progress(path: str, base: str | None, head: str | None, facts, repositories: dict) -> list:
-    """Why the head's new lines of the tracker are refused: each line that no line of the base
-    equals is checked against the facts. A removed or changed line is no loss."""
+    """Why the head's new lines of the tracker are refused: each row that the base does not hold
+    below the same header line, and each other line that no line of the base equals, is checked
+    against the facts. A removed or changed line is no loss. A base that cannot be read raises."""
     if head is None:
         return []
+    before = lines(base or "")
+    # A row is old only below the same header line, so that no change of a header, a delimiter row
+    # or the table that holds a row turns the checks of an old row off.
+    old_rows = {(before[t.start], before[n]) for t in tables(before, fenced(before)) for n, _ in t.rows}
     try:
         every = lines(head)
         found = tables(every, fenced(every))
     except Unreadable as e:
         return [(path, str(e))]
-    old = set(lines(base or ""))
+    old = set(before)
     row_of = {n: (t, row) for t in found for n, row in t.rows}
-    # A row under a header line the base does not hold is new, so a changed header turns no check off.
-    renewed = {n for t in found if every[t.start] not in old for n, _ in t.rows}
     fulls = set(repositories.values())
     refused = []
     for k, line in enumerate(every):
-        if line in old and k not in renewed:
+        if (every[row_of[k][0].start], line) in old_rows if k in row_of else line in old:
             continue
         faults = _row_faults(*row_of[k], facts, repositories) if k in row_of else []
         for m in _URL.finditer(line):
