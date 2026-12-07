@@ -46,6 +46,7 @@ from verify.documents import lines as split  # noqa: E402
 from verify.facts import Facts, Stored, wanted  # noqa: E402
 from verify.registries import TABLE, derive  # noqa: E402
 from verify.workflows import Rules, tree  # noqa: E402
+from verify.workflows import read as read_workflow  # noqa: E402
 
 OWNER = "MONTBRAIN"
 NAMES = ["vadgr", "vadgr-computer-use", "vadgr-mobile", "vadgr-docs", "vadgr-skill"]
@@ -108,59 +109,141 @@ def _cells(lines_: list[str]) -> list[str]:
     return [p.strip() for p in parts]
 
 
-def count_cells(body: str) -> list[str]:
-    """The ids of a runbook's cells, by the driver's own patterns: rows of tables headed # or id, cell
-    blocks, and id headings that hold an expected or oracle paragraph."""
-    every = body.replace("\r\n", "\n").split("\n")
+_PLATFORMS = {"wsl", "linux", "windows", "macos", "android", "ios", "windows native", "native windows", "native linux"}
+
+
+def _fences(every: list[str]) -> list[bool]:
     inside, fence = False, []
     for line in every:
         f = _FENCE.match(line) is not None
         fence.append(inside or f)
         inside = inside != f
-    ids, k = [], 0
-    starts = []
+    return fence
+
+
+def _own_tables(every: list[str], fence: list[bool]) -> list[tuple[int, list[str], list[tuple[int, list[str]]]]]:
+    """Each table by the driver's own patterns: its header line, its header cells, and each row with
+    its cells fitted to the header."""
+    out, k = [], 0
     while k < len(every):
-        line = every[k]
-        if fence[k]:
+        if fence[k] or not every[k].lstrip(" ").startswith("|"):
             k += 1
             continue
-        if line.lstrip(" ").startswith("|"):
-            end = k
-            while end < len(every) and not fence[end] and every[end].lstrip(" ").startswith("|"):
-                end += 1
-            header = _cells(line)
-            if end - k >= 2 and header and len(_cells(every[k + 1])) == len(header) and _DELIM.fullmatch(every[k + 1].strip()) \
-                    and all("-" in c for c in _cells(every[k + 1])) and (header[0] == "#" or header[0].lower() == "id"):
-                for n in range(k + 2, end):
-                    ids.append(_cells(every[n])[0] if _cells(every[n]) else "")
-                    starts.append(n)
-            k = end
-            continue
+        end = k
+        while end < len(every) and not fence[end] and every[end].lstrip(" ").startswith("|"):
+            end += 1
+        header = _cells(every[k])
+        if end - k >= 2 and header and len(_cells(every[k + 1])) == len(header) and _DELIM.fullmatch(every[k + 1].strip()) \
+                and all("-" in c for c in _cells(every[k + 1])):
+            fitted = [(n, (_cells(every[n]) + [""] * len(header))[:len(header)]) for n in range(k + 2, end)]
+            out.append((k, header, fitted))
+        k = end
+    return out
+
+
+def _headed_by_id(header: list[str]) -> bool:
+    return header[0] == "#" or header[0].lower() == "id"
+
+
+def own_cells(body: str) -> tuple[list, set]:
+    """A runbook's cells by the driver's own patterns, in file order: (id, n, form) for each, n counting
+    earlier cells of the same id; and the keys of the record cells, rows of tables headed # or id with
+    no expected, oracle or verdict column."""
+    every = body.replace("\r\n", "\n").split("\n")
+    fence = _fences(every)
+    found, starts, record_rows = [], set(), set()
+    for k, header, rows_ in _own_tables(every, fence):
+        if _headed_by_id(header):
+            kinds = any(w in h.lower() for h in header for w in ("expected", "oracle", "verdict"))
+            for n, row in rows_:
+                found.append((n, row[0], "row"))
+                starts.add(n)
+                if not kinds:
+                    record_rows.add(n)
+    for k, line in enumerate(every):
         m = _BLOCK.match(line)
-        if m:
-            ids.append(m.group(1))
-            starts.append(k)
-        k += 1
-    # id headings, each a cell only when an expected or oracle paragraph lies in it
+        if not fence[k] and m:
+            found.append((k, m.group(1), "block"))
+            starts.add(k)
     for k, line in enumerate(every):
         m = _HEAD.match(line)
         if fence[k] or not m or not re.search(r"\d", m.group(2)):
             continue
-        level = len(m.group(1))
-        n, found = k + 1, False
+        starts.add(k)
+    for k, line in enumerate(every):
+        m = _HEAD.match(line)
+        if fence[k] or not m or not re.search(r"\d", m.group(2)):
+            continue
+        level, n, kind = len(m.group(1)), k + 1, False
         while n < len(every):
             h = _HEADING.match(every[n])
-            if not fence[n] and (h and len(h.group(1)) <= level or _BLOCK.match(every[n]) or n in starts
-                                 or (h and _HEAD.match(every[n]))):
+            if not fence[n] and (n in starts or (h and len(h.group(1)) <= level)):
                 break
             if not fence[n] and _KIND.match(every[n]) and (n == k + 1 or every[n - 1].strip() == ""
                                                              or _HEADING.match(every[n - 1]) or fence[n - 1]
                                                              or every[n - 1].lstrip(" ").startswith("|")):
-                found = True
+                kind = True
             n += 1
-        if found:
-            ids.append(m.group(2))
-    return sorted(ids)
+        if kind:
+            found.append((k, m.group(2), "heading"))
+    seen, cells_, records = {}, [], set()
+    for line, ident, form in sorted(found):
+        seen[ident] = seen.get(ident, 0) + 1
+        cells_.append((ident, seen[ident], form))
+        if line in record_rows:
+            records.add((ident, seen[ident]))
+    return cells_, records
+
+
+def own_matrix(body: str) -> set:
+    """The platform entries by the driver's own patterns, as (table, row, column): every column after the
+    first of each table in a results section that is not headed # or id, and each platform column of a
+    table headed # or id."""
+    every = body.replace("\r\n", "\n").split("\n")
+    fence = _fences(every)
+    levels = {k: len(m.group(1)) for k, line in enumerate(every) if not fence[k] and (m := _HEADING.match(line))}
+    inside = [False] * len(every)
+    for k, level in levels.items():
+        if "results" in every[k].lower():
+            end = next((j for j in sorted(levels) if j > k and levels[j] <= level), len(every))
+            for j in range(k, end):
+                inside[j] = True
+    out = set()
+    for k, header, rows_ in _own_tables(every, fence):
+        if _headed_by_id(header):
+            for j, h in enumerate(header):
+                if h.replace("*", "").replace("`", "").strip().lower() in _PLATFORMS:
+                    out |= {(header[0], row[0], h) for _, row in rows_}
+        elif inside[k]:
+            out |= {(header[0], row[0], h) for _, row in rows_ for h in header[1:]}
+    return out
+
+
+def iteration_lines(body: str) -> list:
+    """The plan's iteration rows by the driver's own patterns: each line that starts with | under an
+    iterations heading, outside a code fence, with the second-level heading it lies under."""
+    out, inside, under, fence = [], False, None, False
+    for line in body.replace("\r\n", "\n").split("\n"):
+        if _FENCE.match(line):
+            fence = not fence
+            continue
+        if fence:
+            continue
+        if line.startswith("#"):
+            inside = line.strip() == _IN_PHASE
+            under = line if line.startswith("## ") else under
+        elif inside and line.startswith("|"):
+            out.append((under, line.strip()))
+    return out
+
+
+def released_lines(body: str) -> list:
+    return [line.strip() for line in body.replace("\r\n", "\n").split("\n") if line.startswith("| Released")]
+
+
+def _version(tag: str):
+    m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", tag or "")
+    return tuple(int(x) for x in m.groups()) if m else None
 
 
 def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None, history: int) -> int:
@@ -306,6 +389,19 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
         return stored
 
     repositories = {n: f"{OWNER}/{n}" for n in NAMES}
+
+    def own_newest(repo: str, until: str | None = None) -> str | None:
+        """The newest release by the driver's own reading: the greatest version, by number, of a tag that
+        has a release which is neither a draft nor a prerelease, published by `until` when given."""
+        full = repositories[repo]
+        releases, tags = every_row(f"repos/{full}/releases?"), every_row(f"repos/{full}/tags?")
+        if len(releases) >= PAGE * PAGES or len(tags) >= PAGE * PAGES:
+            raise RuntimeError(f"{repo}: a list longer than the pages read")
+        named = {t_.get("name") for t_ in tags}
+        found = [_version(r.get("tag_name")) for r in releases
+                 if r.get("draft") is False and r.get("prerelease") is False and r.get("tag_name") in named
+                 and _version(r.get("tag_name")) and (until is None or (r.get("published_at") or "") <= until)]
+        return ".".join(map(str, max(found))) if found else None
     budget: dict = {}
     try:
         pins = {a: gh(f"repos/{a}/commits/HEAD")["sha"] for a in ACTIONS}
@@ -336,33 +432,40 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
         facts_at = {n: Facts(Stored(answers(n, tips[n]["branch"], tips[n]["facts_at"])), repositories) for n in NAMES}
 
         # GC1: the real documents read.
-        books, mismatched, no_cell, record_only, reasons, matrices, unreadable, empty_matrix = {}, [], set(), set(), {}, {}, [], []
-        for name in PRODUCTS:
-            for path in sorted(p for p in trees[name] if runbooks.PATH.fullmatch(p)):
-                version = path.split("/")[1]
-                body = text(trees[name][path].data)
-                try:
-                    book = runbooks.read(body)
-                except Unreadable as e:
-                    unreadable.append(f"{name} {version}: {e}")
-                    continue
-                read_ids = sorted(i for i, _ in book.cells)
-                counted = count_cells(body)
-                if read_ids != counted:
-                    mismatched.append({"runbook": f"{name} {version}", "read": len(read_ids), "counted": len(counted),
-                                       "only_read": sorted(set(read_ids) - set(counted))[:10],
-                                       "only_counted": sorted(set(counted) - set(read_ids))[:10]})
-                if not book.cells:
-                    no_cell.add((name, version))
-                elif all(not t for t in book.cells.values()):
-                    record_only.add((name, version))
-                why = runbooks.complete(book, body)
-                if why:
-                    reasons[(name, version)] = why
-                matrices[f"{name} {version}"] = sorted({k[3] for k in book.matrix})
-                if any(re.match(r"#{1,6} .*results", line, re.I) for line in body.split("\n")) and not book.matrix:
-                    empty_matrix.append(f"{name} {version}")
-                books[(name, version)] = len(book.cells)
+        books, mismatched, no_cell, record_only, reasons, matrices, unreadable, matrix_differs = {}, [], set(), set(), {}, {}, [], []
+        paths_read = [(n, p) for n in PRODUCTS for p in sorted(q for q in trees[n] if runbooks.PATH.fullmatch(q))]
+        for name, path in paths_read:
+            version = path.split("/")[1]
+            body = text(trees[name][path].data)
+            try:
+                parsed = runbooks._parse(body)
+            except Unreadable as e:
+                unreadable.append(f"{name} {version}: {e}")
+                continue
+            book = parsed.book
+            own, own_records = own_cells(body)
+            if sorted(book.cells) != sorted((i, n) for i, n, _ in own) or parsed.record != own_records:
+                mismatched.append({"runbook": f"{name} {version}", "read": len(book.cells), "counted": len(own),
+                                   "only_read": sorted(set(book.cells) - {(i, n) for i, n, _ in own})[:10],
+                                   "only_counted": sorted({(i, n) for i, n, _ in own} - set(book.cells))[:10],
+                                   "records_read": len(parsed.record), "records_counted": len(own_records)})
+            forms = {}
+            for _, _, form in own:
+                forms[form] = forms.get(form, 0) + 1
+            if not book.cells:
+                no_cell.add((name, version))
+            elif set(book.cells) == parsed.record:
+                record_only.add((name, version))
+            why = runbooks.complete(book, body)
+            if why:
+                reasons[(name, version)] = why
+            read_matrix = {(k[0], k[1], re.sub(r" \(\d+\)$", "", k[3])) for k in book.matrix}
+            mine = own_matrix(body)
+            if read_matrix != mine:
+                matrix_differs.append({"runbook": f"{name} {version}", "only_read": sorted(read_matrix - mine)[:5],
+                                       "only_counted": sorted(mine - read_matrix)[:5]})
+            matrices[f"{name} {version}"] = {"entries": len(book.matrix), "columns": sorted({k[3] for k in book.matrix})}
+            books[(name, version)] = {"cells": len(book.cells), "forms": forms, "records": len(parsed.record)}
         progress = text(trees[DOCS][progress_path].data)
         every = split(progress)
         found_tables = tables(every, fenced(every))
@@ -374,7 +477,7 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
             compare_plan(plans_path, plan_text, plan_text, facts_at[DOCS], repositories)
         except Unreadable:
             register_found = False
-        own_iterations = sum(1 for r in rows(plan_text) if r.cells and r.cells[0].isdigit())
+        own_iterations = sum(1 for _, line in iteration_lines(plan_text) if _cells(line) and _cells(line)[0].isdigit())
         gate_refusals = {}
         for path in TABLE:
             try:
@@ -383,18 +486,21 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
                 gate_refusals[path] = str(e)
         reason_ok = {f"{n} {v}": any(WHY[(n, v)] in r for r in why) for (n, v), why in reasons.items() if (n, v) in WHY}
         cell("E2E-GC1 the real documents read",
-             "every real runbook reads; its cells equal the driver's own count; the runbooks with no cell and with record "
-             "cells only are the known ones; exactly the known fourteen give complete reasons, each the known one; the "
-             "register and the tracker's tables are found; the plan's rows give its iterations; the gate scripts derive",
-             {"runbooks": len(books), "cells": sum(books.values()), "unreadable": unreadable, "mismatched": mismatched,
-              "no_cell": sorted(" ".join(k) for k in no_cell), "record_only": sorted(" ".join(k) for k in record_only),
-              "incomplete": sorted(" ".join(k) for k in reasons), "reason_named": reason_ok, "matrix_columns": matrices,
-              "results_heading_with_no_matrix": empty_matrix,
-              "register_found": register_found, "shipped_tables": len(shipped), "state_tables": len(states),
-              "iterations": len(iterations(plan_text)), "own_iteration_rows": own_iterations, "gate_refusals": gate_refusals},
-             len(books) == 28 and not unreadable and not mismatched and not empty_matrix and no_cell == NO_CELL and record_only == RECORD_ONLY
-             and set(reasons) == set(WHY) and all(reason_ok.values()) and register_found and shipped and states
-             and len(iterations(plan_text)) == own_iterations and not gate_refusals)
+             "every real runbook reads; its cells by id, number and record equal the driver's own count; its matrix "
+             "equals the driver's own parse of its results and platform columns; the runbooks with no cell and with "
+             "record cells only are the known ones; exactly the known fourteen give complete reasons, each the known "
+             "one; the register and the tracker's tables are found; the plan's iterations equal the driver's own rows; "
+             "the gate scripts derive",
+             {"runbooks_in_trees": len(paths_read), "runbooks": len(books), "cells": sum(b["cells"] for b in books.values()),
+              "per_runbook": {" ".join(k): v for k, v in books.items()}, "unreadable": unreadable, "mismatched": mismatched,
+              "matrix_differs": matrix_differs, "no_cell": sorted(" ".join(k) for k in no_cell),
+              "record_only": sorted(" ".join(k) for k in record_only), "incomplete": sorted(" ".join(k) for k in reasons),
+              "reason_named": reason_ok, "matrix": matrices, "register_found": register_found,
+              "shipped_tables": len(shipped), "state_tables": len(states), "iterations": len(iterations(plan_text)),
+              "own_iteration_rows": own_iterations, "gate_refusals": gate_refusals},
+             len(paths_read) > 0 and len(books) == len(paths_read) and not unreadable and not mismatched and not matrix_differs
+             and no_cell == NO_CELL and record_only == RECORD_ONLY and set(reasons) == set(WHY) and all(reason_ok.values())
+             and register_found and shipped and states and len(iterations(plan_text)) == own_iterations and not gate_refusals)
 
         # GC2: each tree against itself.
         selves, results = {}, {}
@@ -403,24 +509,33 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
             result = compare(name, files, files, facts_at[name], tips[name]["branch"], tips[name]["facts_at"], constants, LOGIN, None)
             results[name] = result
             flows = {p: f.data for p, f in files.items() if p.startswith(FOLDER) and p.endswith((".yml", ".yaml"))}
-            alone = {(w.path, why) for w in tree(name, flows, flows, rules) for why in w.refused}
+            workflows = tree(name, flows, flows, rules)
+            refused_files = {w.path for w in workflows if w.refused}
+            # The migration rule, by the driver: an untouched refused file waits while an entry of the repository
+            # names a file of the tree that is refused.
+            unspent = [e for e in constants["workflow_migration"].get(name, []) if e in refused_files]
+            expect_refused = set() if unspent else {(w.path, why) for w in workflows for why in w.refused}
+            expect_waived = {(w.path, why) for w in workflows for why in w.refused} if unspent else set()
             found, refusals = check(name, files, files, constants, LOGIN, None)
-            closure_alone = set(refusals) | set(found.refused)
+            expect_owner = {(p, f"base: {why}") for p, why in set(refusals) | set(found.refused)}
+            printed_owner = {tuple(o) for o in result.owner}
+            printed_refused, printed_waived = {tuple(x) for x in result.refused}, {tuple(x) for x in result.waived}
             selves[name] = {"lost": len(result.lost), "refused": len(result.refused), "waived": len(result.waived),
-                            "owner": len(result.owner),
-                            "refused_or_waived_not_5b1": [x for x in result.refused + result.waived if tuple(x) not in alone],
-                            "owner_not_5b2": [o for o in result.owner
-                                              if not (o[1].startswith("base: ") and (o[0], o[1][6:]) in closure_alone)],
-                            "lost_lines": result.lost[:5]}
+                            "owner": len(result.owner), "unspent_entries": unspent,
+                            "refused_differs": sorted(printed_refused ^ expect_refused)[:5],
+                            "waived_differs": sorted(printed_waived ^ expect_waived)[:5],
+                            "owner_differs": sorted(printed_owner ^ expect_owner)[:5], "lost_lines": result.lost[:5]}
         cell("E2E-GC2 each tree against itself",
-             "each default branch against itself prints no lost line; each refused or waived line is a refusal the "
-             "workflow enumerator prints for that tree alone, and each owner line one the closure prints",
-             selves, all(not s["lost"] and not s["refused_or_waived_not_5b1"] and not s["owner_not_5b2"] for s in selves.values()))
+             "each default branch against itself prints no lost line; its refused and waived lines equal the workflow "
+             "enumerator's refusals of that tree split by the migration rule, and its owner lines equal the closure's "
+             "refusals of that tree",
+             selves, all(not s["lost"] and not s["refused_differs"] and not s["waived_differs"] and not s["owner_differs"]
+                         for s in selves.values()))
 
         # GC3: planted changes on copies of the real trees.
         planted = {}
 
-        def plant(name: str, edits: dict):
+        def edited(name: str, edits: dict) -> dict:
             files = dict(trees[name])
             for path, value in edits.items():
                 if value is None:
@@ -428,8 +543,11 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
                 else:
                     mode = files[path].mode if path in files else "100644"
                     files[path] = File(mode, value.encode("utf-8"))
-            return compare(name, trees[name], files, facts_at[name], tips[name]["branch"], tips[name]["facts_at"],
-                           constants, LOGIN, None)
+            return files
+
+        def plant(name: str, edits: dict, base_edits: dict | None = None):
+            return compare(name, edited(name, base_edits or {}), edited(name, edits), facts_at[name], tips[name]["branch"],
+                           tips[name]["facts_at"], constants, LOGIN, None)
 
         def lost_new(name: str, result) -> list:
             return [x for x in result.lost if x not in results[name].lost]
@@ -468,11 +586,17 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
                                                                ["workflow", ci, "job", job] in lost_new("vadgr", got))
         base_flow = ("on: push\npermissions:\n  contents: read\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n"
                      "      - run: echo planted\n")
+        planted_path = FOLDER + "planted.yml"
+        got = plant("vadgr", {planted_path: base_flow})
+        control = [r for r in refused_new("vadgr", got) if r[0] == planted_path]
+        planted["the planted workflow unchanged, refused for nothing, and set two"] = (
+            {"refused": control, "set": read_workflow("vadgr", planted_path, base_flow, None, rules).set},
+            not control and read_workflow("vadgr", planted_path, base_flow, None, rules).set == 2)
         for label, flow in (("checks: write", base_flow.replace("  contents: read\n", "  checks: write\n")),
                             ("statuses: write", base_flow.replace("  contents: read\n", "  statuses: write\n")),
                             ("no permissions block", base_flow.replace("permissions:\n  contents: read\n", ""))):
-            got = plant("vadgr", {FOLDER + "planted.yml": flow})
-            hits = [r for r in refused_new("vadgr", got) if r[0] == FOLDER + "planted.yml"]
+            got = plant("vadgr", {planted_path: flow})
+            hits = [r for r in refused_new("vadgr", got) if r[0] == planted_path]
             planted[f"a set two workflow with {label}"] = (hits, bool(hits))
 
         # Runbook plants: a row of a table of cells, and an oracle paragraph, each in a complete runbook.
@@ -554,15 +678,15 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
         planted["a sentence added to an oracle"] = ({"runbook": path, "line": e + 1, "lost": lost_new(name, got)},
                                                     not lost_new(name, got))
 
-        policy = constants["policy_documents"][DOCS][0]
-        engineering = text(trees[DOCS][policy].data)
-        eng_lines = split(engineering)
-        drop = next(k for k, line in enumerate(eng_lines) if line.strip() and k > 5 and eng_lines.count(line) == 1)
-        got = plant(DOCS, {policy: "\n".join(eng_lines[:drop] + eng_lines[drop + 1:]) + "\n"})
-        planted["a line of a policy document deleted"] = (lost_new(DOCS, got),
-                                                          ["line", policy, drop + 1, eng_lines[drop]] in lost_new(DOCS, got))
-        got = plant(DOCS, {policy: engineering + "A planted line.\n"})
-        planted["a line added"] = (lost_new(DOCS, got), not lost_new(DOCS, got))
+        for policy in sorted(p for p in constants["policy_documents"].get(DOCS, []) if p in trees[DOCS]):
+            document = text(trees[DOCS][policy].data)
+            document_lines = split(document)
+            drop = next(k for k, line in enumerate(document_lines) if line.strip() and document_lines.count(line) == 1)
+            got = plant(DOCS, {policy: "\n".join(document_lines[:drop] + document_lines[drop + 1:]) + "\n"})
+            planted[f"a line of {policy} deleted"] = (lost_new(DOCS, got),
+                                                      ["line", policy, drop + 1, document_lines[drop]] in lost_new(DOCS, got))
+            got = plant(DOCS, {policy: document + "A planted line.\n"})
+            planted[f"a line added to {policy}"] = (lost_new(DOCS, got), not lost_new(DOCS, got))
 
         plan_lines = split(plan_text)
         first_row = next(r for r in rows(plan_text) if r.cells and r.cells[0].isdigit())
@@ -578,51 +702,39 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
         released_at = next(k for k in range(where, len(plan_lines)) if plan_lines[k].startswith("| Released"))
         header_at = next(k for k in range(where, released_at) if plan_lines[k].startswith("| Status"))
         header = _cells(plan_lines[header_at])
-        newest = {}
-        for col in header[1:]:
-            repo_name = col.replace("`", "").strip()
-            newest[repo_name] = facts_at[DOCS].newest(repo_name) if repo_name in repositories else None
-        fresh = ["Released"] + [f"`{newest[c.replace('`', '').strip()]}`" if newest[c.replace("`", "").strip()] else "-"
-                                for c in header[1:]]
-        changed = list(plan_lines)
-        changed[released_at] = "| " + " | ".join(fresh) + " |"
-        got = plant(DOCS, {plans_path: "\n".join(changed) + "\n"})
+        columns = [c.replace("`", "").strip() for c in header[1:]]
+        newest = {c: own_newest(c) for c in columns if c in repositories}
+        older = ["Released"] + ["-" for _ in columns]
+        fresh = ["Released"] + [f"`{newest[c]}`" if newest.get(c) else "-" for c in columns]
+
+        def with_released(cells_: list) -> str:
+            changed_ = list(plan_lines)
+            changed_[released_at] = "| " + " | ".join(cells_) + " |"
+            return "\n".join(changed_) + "\n"
+
+        real = _cells(plan_lines[released_at])
+        got = plant(DOCS, {plans_path: with_released(fresh)}, {plans_path: with_released(older)})
         register_refusals = [r for r in got.refused if "version register" in r[1]]
-        planted["Released set to each newest tag"] = ({"cells": fresh, "refused": register_refusals}, not register_refusals)
+        changed_columns = [c for c, a, b in zip(columns, older[1:], fresh[1:]) if a != b]
+        planted["Released moved from older to each newest release"] = (
+            {"base": older, "head": fresh, "real": real, "changed": changed_columns, "newest": newest,
+             "refused": register_refusals, "lost": got.lost},
+            bool(changed_columns) and fresh != older and not register_refusals and not got.lost)
         wrong = list(fresh)
-        wrong[1] = "`0.99.0`"
-        changed[released_at] = "| " + " | ".join(wrong) + " |"
-        got = plant(DOCS, {plans_path: "\n".join(changed) + "\n"})
+        wrong[1 + columns.index("vadgr")] = "`0.99.0`"
+        got = plant(DOCS, {plans_path: with_released(wrong)}, {plans_path: with_released(older)})
         register_refusals = [r for r in got.refused if "version register" in r[1]]
-        planted["Released set to 0.99.0"] = (register_refusals, any("`0.99.0`" in r[1] for r in register_refusals))
+        expected_refusal = [plans_path, f"the version register names `0.99.0` for vadgr, and its newest release is {newest['vadgr']}"]
+        planted["Released moved to 0.99.0"] = ({"refused": register_refusals, "expected": expected_refusal},
+                                               expected_refusal in register_refusals)
         cell("E2E-GC3 the planted changes",
              "each planted weakening is lost, each planted addition loses nothing, each planted workflow breaking its set's "
              "rules is refused, the register set to each newest release passes and to 0.99.0 is refused",
              {k: {"observed": v[0], "as_expected": v[1]} for k, v in planted.items()},
-             len(planted) == 16 and all(v[1] for v in planted.values()))
+             len(planted) >= 16 and all(v[1] for v in planted.values()))
 
         # GC4: the merged history.
         histories, failures = {}, []
-
-        def iteration_lines(body: str) -> list:
-            """The driver's own reading of the plan's iteration rows: each line that starts with | under
-            an iterations heading, outside a code fence, with the heading it lies under."""
-            out_, inside, under, fence_ = [], False, None, False
-            for line in body.split("\n"):
-                if _FENCE.match(line):
-                    fence_ = not fence_
-                    continue
-                if fence_:
-                    continue
-                if line.startswith("#"):
-                    inside = line.strip() == _IN_PHASE
-                    under = line if line.startswith("## ") else under
-                elif inside and line.startswith("|"):
-                    out_.append((under, line.strip()))
-            return out_
-
-        def released_lines(body: str) -> list:
-            return [line.strip() for line in body.split("\n") if line.startswith("| Released")]
 
         def one_pr(name: str, full: str, number, sha: str, merged_at: str, parent: str | None = None) -> dict:
             parent = parent or gh(f"repos/{full}/commits/{sha}")["parents"][0]["sha"]
@@ -639,6 +751,21 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
                 entry["register_refused"] = [r for r in result.refused if "version register" in r[1]]
                 # A base plan the comparison cannot read is the owner's, and nothing of it is compared.
                 entry["plan_base_unreadable"] = [o[1] for o in result.owner if o[0] == plans_path and o[1].startswith("base: ")]
+                if entry["released_changed"] and not entry["plan_base_unreadable"]:
+                    # The driver's own expectation: each changed cell of a repository names its newest release
+                    # published by the merge, or `-` when it has none, and any other column holds `-`.
+                    old_row, new_row = (_cells(released_lines(b)[0]) if released_lines(b) else [] for b in (was, now))
+                    head_line = next((line for line in now.split("\n") if line.startswith("| Status")), "")
+                    cols = [c.replace("`", "").strip() for c in _cells(head_line)[1:]]
+                    wrong = []
+                    for j, col in enumerate(cols, start=1):
+                        cell_ = new_row[j] if j < len(new_row) else ""
+                        if j < len(old_row) and old_row[j] == cell_:
+                            continue
+                        want = own_newest(col, merged_at) if col in repositories else None
+                        if cell_ != (f"`{want}`" if want else "-"):
+                            wrong.append({"column": col, "cell": cell_, "newest": want})
+                    entry["register_expected_refused"] = wrong
             return entry
 
         for name in [DOCS, SKILL_REPO, *PRODUCTS]:
@@ -654,8 +781,8 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
                     failures.append(f"{name} #{pr['number']}: {type(e).__name__}: {e}"[:300])
             histories[name] = {"merged_read": len(merged), "compared": len(seen), "results": seen}
 
-        # Further back in the documents: commits of the default branch that change the plan, newest first,
-        # until three change an iteration row and three change Released, or 1500 calls are spent.
+        # The whole documents history: every commit of the default branch that changes the plan, newest first,
+        # back to the commit that creates it, within 1500 calls.
         full = repositories[DOCS]
         deeper: dict = {"examined": 0, "rows": [], "released": [], "unreadable_base": [], "ended": None}
         recent = {e["number"] for e in histories[DOCS]["results"]}
@@ -673,31 +800,30 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
                 cached.write_bytes(base64.b64decode(body["content"]))
             return text(fetcher(full)(body["sha"]))
 
-        page = 1
+        page, created = 1, None
         while deeper["ended"] is None:
             listing = gh(f"repos/{full}/commits?path={plans_path}&sha={tips[DOCS]['branch']}&per_page=100&page={page}")
             if not listing:
-                deeper["ended"] = "no older commit changes the plan"
+                deeper["ended"] = "the commit that creates the plan was reached" if created else "the history ended"
                 break
             for c in listing:
-                if len(deeper["rows"]) >= 3 and len(deeper["released"]) >= 3:
-                    deeper["ended"] = "three of each found"
-                    break
                 if calls["api"] - spent_from >= 1500:
                     deeper["ended"] = "the budget of 1500 calls is spent"
                     break
                 number = re.search(r"\(#(\d+)\)\s*$", c["commit"]["message"].split("\n")[0])
                 number = int(number.group(1)) if number else None
-                if number in recent or not c["parents"]:
+                if not c["parents"]:
+                    created = c["sha"]
+                    continue
+                if number in recent:
                     continue
                 deeper["examined"] += 1
                 parent = c["parents"][0]["sha"]
                 was, now = plan_at(parent), plan_at(c["sha"])
                 if was is None or now is None:
+                    created = c["sha"]
                     continue
-                rows_changed = iteration_lines(was) != iteration_lines(now)
-                released_changed = released_lines(was) != released_lines(now)
-                if not ((rows_changed and len(deeper["rows"]) < 3) or (released_changed and len(deeper["released"]) < 3)):
+                if iteration_lines(was) == iteration_lines(now) and released_lines(was) == released_lines(now):
                     continue
                 try:
                     entry = one_pr(DOCS, full, number, c["sha"], c["commit"]["committer"]["date"], parent)
@@ -707,28 +833,33 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
                 if entry.get("plan_base_unreadable"):
                     deeper["unreadable_base"].append(entry)
                     continue
-                if entry.get("iteration_rows_changed") and len(deeper["rows"]) < 3:
+                if entry.get("iteration_rows_changed"):
                     deeper["rows"].append(entry)
-                if entry.get("released_changed") and len(deeper["released"]) < 3:
+                if entry.get("released_changed"):
                     deeper["released"].append(entry)
             page += 1
         deeper["calls"] = calls["api"] - spent_from
+        deeper["created_by"] = created
         deeper["found"] = {"iteration_rows": [e["number"] for e in deeper["rows"]],
                            "released": [e["number"] for e in deeper["released"]],
                            "unreadable_base": [e["number"] for e in deeper["unreadable_base"]]}
         every_entry = [e for h in histories.values() for e in h["results"]] + deeper["rows"] + deeper["released"]
         readable = [e for e in every_entry if not e.get("plan_base_unreadable")]
         plan_ok = all(e.get("plan_lost") for e in readable if e.get("iteration_rows_changed"))
-        register_ok = all(not e.get("register_refused") for e in readable if e.get("released_changed"))
-        deeper["found_enough"] = len(deeper["rows"]) >= 3 and len(deeper["released"]) >= 3
+        register_ok = all(bool(e.get("register_refused")) == bool(e.get("register_expected_refused"))
+                          for e in readable if e.get("released_changed"))
+        unreadable_ok = all(e.get("plan_base_unreadable") for e in deeper["unreadable_base"])
+        reached = deeper["ended"] == "the commit that creates the plan was reached"
         cell("E2E-GC4 the merged history",
-             f"the last {history} merged pull requests of the documents, this repository and each product, and older pull "
-             "requests of the documents up to three that change an iteration row and three that change Released, each "
-             "compared base to merge commit with the facts limited to that time; on a base plan the comparison reads, "
-             "every change of an iteration row is lost, and every change of Released to a published release is not "
-             "refused; a base plan it cannot read is an owner line",
-             {"history": histories, "deeper": deeper, "failures": failures, "plan_rows_ok": plan_ok, "register_ok": register_ok},
-             not failures and plan_ok and register_ok and all(h["compared"] == min(history, h["merged_read"]) for h in histories.values()))
+             f"the last {history} merged pull requests of the documents, this repository and each product, and every "
+             "commit that changes the plan back to the one that creates it, each compared base to merge commit with "
+             "the facts limited to that time; on a base plan the comparison reads, every change of an iteration row is "
+             "lost, and a change of Released is refused exactly when the driver's own newest release disagrees; a base "
+             "plan it cannot read is an owner line",
+             {"history": histories, "deeper": deeper, "failures": failures, "plan_rows_ok": plan_ok,
+              "register_ok": register_ok, "unreadable_ok": unreadable_ok, "reached_the_start": reached},
+             not failures and plan_ok and register_ok and unreadable_ok and reached and deeper["rows"] and deeper["released"]
+             and all(h["compared"] == min(history, h["merged_read"]) for h in histories.values()))
 
         # GC5: the required checks.
         required = {}
