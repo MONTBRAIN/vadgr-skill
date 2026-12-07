@@ -98,7 +98,12 @@ def compare(repo: str, base: dict, head: dict, facts, branch: str, head_sha: str
     before = set(old.refused) | set(old.closure.refused)
     after = set(new.refused) | set(new.closure.refused)
     owner |= {(p, f"base: {why}") for p, why in before}
-    refused |= after - before
+    # Only the owner changes the base, so a refusal that the base's code owners cause is the owner's.
+    for p, why in after - before:
+        if why.endswith("on the base"):
+            owner.add((p, f"base: {why}"))
+        else:
+            refused.add((p, why))
 
     # The workflow enumerator's refusals, by the migration rule.
     flows_before = {w.path: w for w in old.workflows}

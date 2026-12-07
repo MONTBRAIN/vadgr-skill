@@ -104,7 +104,7 @@ def _set(repo, path, base, rules):
         return 2, "-"
     try:
         doc = load(_text(base))
-    except (Refused, UnicodeDecodeError):
+    except (Refused, UnicodeDecodeError, RecursionError, MemoryError):
         return 1, "base-unreadable"
     jobs = _jobs_of(doc)
     if _may_write(doc.get("permissions")) or any(_may_write(job.get("permissions")) for job in jobs.values()):
@@ -405,7 +405,16 @@ def _facts(path: str, doc: dict, jobs: dict) -> list:
 
 
 def read(repo: str, path: str, text, base, rules: Rules) -> Workflow:
-    """One workflow file: text and base are str or bytes, base None when the file is new."""
+    """One workflow file: text and base are str or bytes, base None when the file is new. A file
+    nested too deep for the reader is refused as the subset refuses any other."""
+    try:
+        return _read(repo, path, text, base, rules)
+    except (RecursionError, MemoryError):
+        number, why = _set(repo, path, base, rules)
+        return Workflow(path, number, why, frozenset(), (_canon([path, "set", number, why]),), ("nested too deep to read",))
+
+
+def _read(repo: str, path: str, text, base, rules: Rules) -> Workflow:
     number, why = _set(repo, path, base, rules)
     facts = [_canon([path, "set", number, why])]
 

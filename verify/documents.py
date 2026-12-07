@@ -268,10 +268,14 @@ def compare_progress(path: str, base: str | None, head: str | None, facts, repos
             continue
         faults = _row_faults(*row_of[k], facts, repositories) if k in row_of else []
         for m in _URL.finditer(line):
-            url, full, number = m.group(0), f"{m.group(1)}/{m.group(2)}", int(m.group(3))
+            url, full = m.group(0), f"{m.group(1)}/{m.group(2)}"
             if full not in fulls:
                 faults.append(f"{url} is not a pull request of the repositories")
                 continue
+            if len(m.group(3)) > 18:        # no pull request has such a number, and int() would refuse it
+                faults.append(f"{url} is not merged")
+                continue
+            number = int(m.group(3))
             try:
                 if not facts.merged(full, number):
                     faults.append(f"{url} is not merged")

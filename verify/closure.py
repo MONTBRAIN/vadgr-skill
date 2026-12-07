@@ -1312,7 +1312,7 @@ def check(repo: str, head: dict, base: dict, constants: dict, login: str, errors
         if w.set == 1:
             try:
                 docs[w.path] = load(texts[w.path].decode("utf-8"))
-            except (Refused, UnicodeDecodeError):
+            except (Refused, UnicodeDecodeError, RecursionError, MemoryError):
                 pass
     found_roots, refusals = roots(head, workflows, code)
     found = closure(head, found_roots, docs, pin, allow)
