@@ -77,6 +77,8 @@ class TableTests(unittest.TestCase):
         self.assertEqual(got.names, ["p", "WSL", "WSL (2)", "WSL (3)"])
         got = self.read("| a | a | a (2) |", "|---|---|---|", "| 1 | 2 | 3 |")[0]
         self.assertEqual(got.names, ["a", "a (2)", "a (2) (2)"])
+        got = self.read("| a | a (2) | a |", "|---|---|---|", "| 1 | 2 | 3 |")[0]
+        self.assertEqual(got.names, ["a", "a (2)", "a (3)"])
         got = self.read("| p | | |", "|---|---|---|", "| a | 1 | 2 |")[0]
         self.assertEqual(got.names, ["p", "", "(2)"])
 
