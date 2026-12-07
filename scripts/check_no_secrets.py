@@ -116,35 +116,34 @@ def windows_acl_ok(path) -> bool:
     The script and the variable name are written into the call itself, so a reader of the call
     sees the whole command it runs and the one variable it sets."""
     return subprocess.run(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", r"""
-$ErrorActionPreference = "Stop"
-try {
-    $target = $env:VADGR_ACL_TARGET
-    if (-not $target) { exit 1 }
-    $acl = Get-Acl -LiteralPath $target
-    # Accept the user of the token or the owner Windows would assign to anything this
-    # token creates. On an admin account the honest answer is the Administrators
-    # group, so comparing against the user alone refuses a file the owner
-    # protected correctly. The confidentiality guarantee is carried by the broad
-    # SID check below, which is unchanged and does not list Administrators. This
-    # mirrors what the credential store of the daemon already accepts.
-    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
-    $accepted = @($identity.User.Value, $identity.Owner.Value)
-    $owner = (New-Object System.Security.Principal.NTAccount($acl.Owner)).Translate(
-        [System.Security.Principal.SecurityIdentifier]
-    ).Value
-    if ($accepted -notcontains $owner) { exit 1 }
-    $broad = @("S-1-1-0", "S-1-5-11", "S-1-5-32-545")
-    foreach ($rule in $acl.Access) {
-        if ($rule.AccessControlType -ne "Allow") { continue }
-        $sid = $rule.IdentityReference.Translate(
-            [System.Security.Principal.SecurityIdentifier]
-        ).Value
-        if ($broad -contains $sid) { exit 1 }
-    }
-} catch { exit 1 }
-exit 0
-"""],
+        [
+            "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+            # One line, one statement per piece: a reader of the closure takes each argument as one
+            # word, and a word holds no line break and one kind of quote.
+            '$ErrorActionPreference = "Stop"; '
+            "try { "
+            "$target = $env:VADGR_ACL_TARGET; "
+            "if (-not $target) { exit 1 }; "
+            "$acl = Get-Acl -LiteralPath $target; "
+            # Accept the user of the token or the owner Windows would assign to anything this token
+            # creates. On an admin account the honest answer is the Administrators group, so comparing
+            # against the user alone refuses a file the owner protected correctly. The confidentiality
+            # guarantee is carried by the broad SID check below, which does not list Administrators.
+            # This mirrors what the credential store of the daemon already accepts.
+            "$identity = [System.Security.Principal.WindowsIdentity]::GetCurrent(); "
+            "$accepted = @($identity.User.Value, $identity.Owner.Value); "
+            "$owner = (New-Object System.Security.Principal.NTAccount($acl.Owner))"
+            ".Translate([System.Security.Principal.SecurityIdentifier]).Value; "
+            "if ($accepted -notcontains $owner) { exit 1 }; "
+            '$broad = @("S-1-1-0", "S-1-5-11", "S-1-5-32-545"); '
+            "foreach ($rule in $acl.Access) { "
+            'if ($rule.AccessControlType -ne "Allow") { continue }; '
+            "$sid = $rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value; "
+            "if ($broad -contains $sid) { exit 1 } "
+            "} "
+            "} catch { exit 1 }; "
+            "exit 0",
+        ],
         env={**os.environ, "VADGR_ACL_TARGET": str(path)},
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
