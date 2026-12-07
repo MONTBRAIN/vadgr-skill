@@ -8,7 +8,7 @@ from unittest import mock
 
 from tests.control_support import VERSION_ONE
 from tests.fake_github import BOT, CEILING, DOCS, PRODUCTS, SETTINGS, SKILL, STORE, FakeGitHub, empty_home
-from tests.support import git
+from tests.support import full_constants, git
 from tests.test_clones import HubCase
 from tests.test_toolchain import Machine
 
@@ -16,7 +16,6 @@ from commands import setup
 from commands.admission import Outcome
 from commands.probes import Call
 from commands.toolchain import TOOLS
-from ledger.control import DEFAULT_CONSTANTS
 from supervisor.pairs import PairStore, SkillClone
 from supervisor.process import read_config
 
@@ -69,7 +68,7 @@ class StepsCase(HubCase):
         git(self.owner, "checkout", "-q", "--orphan", "control")
         git(self.owner, "rm", "-q", "-rf", ".")
         (self.owner / "authority").mkdir()
-        for name, obj in (("hosts.json", VERSION_ONE), ("constants.json", DEFAULT_CONSTANTS),
+        for name, obj in (("hosts.json", VERSION_ONE), ("constants.json", full_constants()),
                           ("authority/ceiling.json", CEILING), ("authority/settings.json", SETTINGS)):
             (self.owner / name).write_text(json.dumps(obj), encoding="utf-8")
         self.publish()

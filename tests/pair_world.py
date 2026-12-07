@@ -20,9 +20,9 @@ if str(SKILL) not in sys.path:
 
 from commands.clones import remove_tree  # noqa: E402
 from commands.machine_lock import host_platform  # noqa: E402
-from ledger.control import DEFAULT_CONSTANTS  # noqa: E402
 from ledger.records import Lease  # noqa: E402
 from ledger.store import Ledger  # noqa: E402
+from tests.set_one import full_constants  # noqa: E402
 from supervisor import machine  # noqa: E402
 from supervisor.loop import holder  # noqa: E402
 from supervisor.pairs import PairStore, SkillClone  # noqa: E402
@@ -93,7 +93,7 @@ class World:
         self.clone = SkillClone(self.home / "skill")
         self.store = PairStore(self.home, self.clone)
         self.owner_writes("hosts.json", json.dumps(VERSION_ONE))
-        self.owner_writes("constants.json", json.dumps({**DEFAULT_CONSTANTS, **constants}))
+        self.owner_writes("constants.json", json.dumps({**full_constants(), **constants}))
         (self.home / "host.json").write_text(json.dumps({"schema": 1, "host_id": HOST}), encoding="utf-8")
         (self.home / "enabled").write_text("{}")
         write_config(self.home, Config(self.remote.as_uri(), "control", [Clone("skill", self.docs.as_uri(), None)],

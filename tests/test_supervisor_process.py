@@ -13,7 +13,7 @@ from unittest import mock
 
 from tests.control_support import ControlCase
 from tests.fake_agent import FakeAgent
-from tests.support import git
+from tests.support import full_constants, git
 
 from commands import auto_implement, host, launch, resume
 from commands.machine_lock import host_platform
@@ -22,7 +22,6 @@ from commands.view import LedgerView
 from effects.authority import ESCALATION
 from effects.runner import Result
 from ledger.clone import SETTINGS
-from ledger.control import DEFAULT_CONSTANTS
 from ledger.records import Lease
 from ledger.store import Ledger
 from supervisor import children
@@ -298,7 +297,7 @@ class RunTests(HostCase):
             return bool(self.rid) and children.answer(self.home, self.rid) is not None
 
         self.rid = ""
-        defaults = {**DEFAULT_CONSTANTS, "supervisor_cycle_s": 1}
+        defaults = {**full_constants(), "supervisor_cycle_s": 1}
         with mock.patch("commands.view.LedgerView.constants", lambda view: defaults):
             self.run_it(asked_and_started)
         self.assertEqual(children.answer(self.home, self.rid)["state"], "started")
@@ -309,15 +308,15 @@ class RunTests(HostCase):
             built.append(parts.failed_limit)
             return real(parts)
 
-        answers = iter([{**DEFAULT_CONSTANTS, "supervisor_cycle_s": 1}])
-        after = {**DEFAULT_CONSTANTS, "supervisor_cycle_s": 1, "failed_start_limit": 9}
+        answers = iter([{**full_constants(), "supervisor_cycle_s": 1}])
+        after = {**full_constants(), "supervisor_cycle_s": 1, "failed_start_limit": 9}
         with mock.patch("commands.view.LedgerView.constants", lambda view: next(answers, after)), \
                 mock.patch.object(P, "Cycle", cycle):
             self.run_it(lambda: len(built) > 1 and self.phase() == "running")
         self.assertEqual(built, [3, 9])
 
     def test_what_the_owner_writes_is_read_at_every_cycle(self):
-        constants = {**DEFAULT_CONSTANTS, "supervisor_cycle_s": 1}
+        constants = {**full_constants(), "supervisor_cycle_s": 1}
         self.owner_writes("constants.json", json.dumps(constants), "one second")
         built, real, written = [], P.Cycle, []
 
@@ -348,8 +347,8 @@ class RunTests(HostCase):
                 "observer_takeover_window_s": 15, "stuck_grace_s": 16, "supervisor_hang_limit_s": 17, "heartbeat_period_s": 18,
                 "longest_declared_duration_s": 19, "supervisor_restart_past_stuck_s": 20, "supervisor_restart_past_declared_s": 21,
                 "stale_limit_s": 1190}
-        answers = iter([{**DEFAULT_CONSTANTS, "supervisor_cycle_s": 1}])
-        after = {**DEFAULT_CONSTANTS, "supervisor_cycle_s": 1, **want}
+        answers = iter([{**full_constants(), "supervisor_cycle_s": 1}])
+        after = {**full_constants(), "supervisor_cycle_s": 1, **want}
         patches = [mock.patch.object(P, name, keep(name, getattr(P, name))) for name in names]
         patches.append(mock.patch("commands.view.LedgerView.constants", lambda view: next(answers, after)))
         with contextlib.ExitStack() as stack:
@@ -367,7 +366,7 @@ class RunTests(HostCase):
         self.assertEqual(made["Fleet"].interval_s, 12)
 
     def test_a_shorter_period_is_not_waited_for(self):
-        before = {**DEFAULT_CONSTANTS, "supervisor_cycle_s": 1, "heartbeat_period_s": 3600}
+        before = {**full_constants(), "supervisor_cycle_s": 1, "heartbeat_period_s": 3600}
         seen, calm = set(), []
 
         def constants(view):
@@ -402,7 +401,7 @@ class RunTests(HostCase):
             got.update(json.loads(text) if text else {})
             return got.get("ticks") == 7
         got = {}
-        with mock.patch("commands.view.LedgerView.constants", lambda view: {**DEFAULT_CONSTANTS, "supervisor_cycle_s": 1, "heartbeat_period_s": 1}):
+        with mock.patch("commands.view.LedgerView.constants", lambda view: {**full_constants(), "supervisor_cycle_s": 1, "heartbeat_period_s": 1}):
             self.run_it(said)
         self.assertEqual((got["doing"]["item"], got["outside"], bool(got["copy"])), ("item-1", False, True))
         self.assertTrue(3000 < got["doing"]["left_s"] <= 3600)
@@ -425,7 +424,7 @@ class RunTests(HostCase):
             alive = State(self.home).read("alive")
             return alive is not None and alive["mono"] > first[0] + 3
 
-        defaults = {**DEFAULT_CONSTANTS, "supervisor_cycle_s": 1}
+        defaults = {**full_constants(), "supervisor_cycle_s": 1}
         with mock.patch("commands.view.LedgerView.constants", lambda view: defaults):
             self.assertEqual(self.run_it(still_cycling), 0)
 
@@ -477,7 +476,7 @@ class RunTests(HostCase):
                 return False
             return (self.home / "ledger" / "lease.json").exists()
 
-        defaults = {**DEFAULT_CONSTANTS, "supervisor_cycle_s": 1}
+        defaults = {**full_constants(), "supervisor_cycle_s": 1}
         with mock.patch("commands.view.LedgerView.constants", lambda view: defaults):
             self.assertEqual(self.run_it(healed), 0)
 
@@ -501,7 +500,7 @@ class RunTests(HostCase):
             return ((State(self.home).read("lease") or {}).get("holds") is True
                     and Starts(State(self.home), P.copy_hash()).proven)
 
-        quick = {**DEFAULT_CONSTANTS, "supervisor_cycle_s": 1, "lease_renewal_interval_s": 1}
+        quick = {**full_constants(), "supervisor_cycle_s": 1, "lease_renewal_interval_s": 1}
         with mock.patch("commands.view.LedgerView.constants", lambda view: quick):
             self.assertEqual(self.run_it(renewed), 0)
         self.assertGreater(json.loads(git(self.remote, "show", "ledger:lease.json").stdout)["sequence"], 0)
