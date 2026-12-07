@@ -1486,9 +1486,10 @@ class ReachTests(Text):
         self.unfit("tool a%b\\run.sh", shell="pwsh", more={"a%b/run.sh": "echo ok\n"}, allow=self.TOOLS)
 
     def test_a_tree_name_spelled_like_a_variable(self):
-        # The shell puts a value in place of the variable, so the word cannot reach the literal name.
-        self.fits("tool $A/t/$B/run.sh", more={"t/$B/run.sh": "echo ok\n"}, allow=self.TOOLS)
-        self.fits("tool %DIR%\\run.sh", shell="cmd", more={"%DIR%/run.sh": "echo ok\n"}, allow=self.TOOLS)
+        # In a single-quoted part, and in cmd text where no pair closes, the sign is a plain character,
+        # and the rule cannot tell those from a variable, so a piece written as the tree's is matched.
+        self.unfit("tool $A/t/$B/run.sh", more={"t/$B/run.sh": "echo ok\n"}, allow=self.TOOLS)
+        self.unfit("tool %DIR%\\run.sh", shell="cmd", more={"%DIR%/run.sh": "echo ok\n"}, allow=self.TOOLS)
 
 
 class ReachSizeTests(Text):
@@ -1507,6 +1508,97 @@ class ReachSizeTests(Text):
 
     def test_two_leading_parent_names(self):
         self.unfit("echo x > ../../t/run.sh", more={"t/run.sh": "echo ok\n"}, allow=Allow(tools=frozenset({"echo"})))
+
+
+
+class PieceTests(Text):
+    """A word reaches the tree by any run of its pieces, cut at `/`, `=`, `,`, `:`, `@` and `+`, and by a
+    short option's joined value, so a path joined to an option is read as it is alone."""
+    MORE = {"t/x.sh": "echo ok\n", "t/data": "x"}
+
+    def test_a_path_joined_to_an_option_or_in_a_list(self):
+        for text in ("tool --exec=t/x.sh", "tool x=t/x.sh", "tool --files=t/y,t/x.sh", "tool a:t/x.sh",
+                     "tool @t/x.sh", "tool +t/x.sh", "tool -et/x.sh", "tool -xet/x.sh", "tool --exec=t/x.sh,more",
+                     "tool --exec=/w/T/X.SH", "tool --exec=a/../t/x.sh", "tool --exec=../t/x.sh", "tool -e./t/x.sh"):
+            with self.subTest(text=text):
+                self.unfit(text, more=self.MORE)
+
+    def test_a_target_and_a_sourced_word_in_pieces(self):
+        self.unfit("echo x > --o=t/data", more=self.MORE)
+        self.unfit("tool . --x=t/data", more=self.MORE)
+
+    def test_a_path_joined_in_a_quoted_part(self):
+        self.unfit("tool 'a --exec=t/x.sh'", more=self.MORE)
+
+    def test_a_joined_word_with_an_added_extension(self):
+        self.unfit("tool --run=t/go", shell="pwsh", more={"t/go.ps1": "x"})
+
+    def test_a_plain_file_or_no_file_passes(self):
+        self.fits("tool --exec=t/data", more=self.MORE)
+        self.fits("tool --a=b", more=self.MORE)
+        self.fits("tool -e", more=self.MORE)
+        self.fits("tool --x=t/$b.sh", more=self.MORE)
+
+    def test_a_dollar_in_a_tree_name_is_matched_as_written(self):
+        more = {"t/a$b.sh": "echo ok\n", "t/x.sh": "echo ok\n"}
+        self.unfit("tool 't/a$b.sh'", more=more)
+        self.unfit("tool t/a$b.sh", more=more)
+        self.unfit("tool --x=t/a$b.sh", more=more)
+        self.fits("tool t/$b.sh", more=more)
+        self.unfit("tool $A/t/$B/x.sh", more={"x.sh": "echo ok\n"})
+        self.fits("tool $A/t/$B/x.sh", more={"t/x.sh": "echo ok\n"})
+
+    def test_each_value_is_read_as_a_path_alone(self):
+        # A `..` or a trailing dot is read within its own value, so it cannot hide a path listed before it.
+        for text in ("tool --files=t/x.sh,u/../v", "tool t/x.sh:u/..", "tool t/x.sh.,y", "tool --files=t/x.sh,t/y",
+                     "tool t/x.sh:12", "tool t/x.sh/..data"):
+            with self.subTest(text=text):
+                self.unfit(text, more=self.MORE)
+
+    def test_empty_pieces_of_a_tree_path(self):
+        self.unfit("tool c++/x.sh", more={"c++/x.sh": "echo ok\n"})
+        self.unfit("tool --x=c++/x.sh", more={"c++/x.sh": "echo ok\n"})
+
+    def test_an_option_form_after_a_cut_or_with_a_digit_or_a_slash(self):
+        for text, shell in (("tool -9t/x.sh", "bash"), ("tool -Wl,-et/x.sh", "bash"), ("tool --opt=-et/x.sh", "bash"),
+                            ("tool /Ft\\x.sh", "pwsh"), ("tool -t/x.sh", "bash")):
+            with self.subTest(text=text):
+                self.unfit(text, shell=shell, more=self.MORE)
+
+    def test_a_joined_value_is_read_from_the_working_folder(self):
+        more = {"scripts/deploy.sh": "echo ok\n", "s/x.sh": "echo ok\n", "scripts/a$b.sh": "echo ok\n"}
+        for text, folder in (("tool --exec=deploy.sh", "scripts"), ("tool -edeploy.sh", "scripts"),
+                             ("tool --exec=../scripts/deploy.sh", "scripts"), ("tool --exec=../x.sh", "s/u"),
+                             ("tool 'a$b.sh'", "scripts"), ("echo x > --o=deploy.sh", "scripts")):
+            with self.subTest(text=text):
+                refused = flow(step(text, working_directory=folder), more, allow=TOOLS)[1].get(WF, "")
+                self.assertIn("line 1:", refused)
+
+    def test_a_name_joined_to_an_option_is_read_as_it_is_alone(self):
+        more = {"t/x.txt": "x"}
+        for text in ("tool --exec=bash t/x.txt", "tool -ebash t/x.txt", "tool --run=pytest", "tool --x=eval",
+                     "tool -Wl,-ebash", "tool --py=python3.12", "tool --x=npm test", "tool x,.,t/x.txt",
+                     "tool --c=. t/x.txt"):
+            with self.subTest(text=text):
+                self.unfit(text, more=more, why="")
+                self.assertNotEqual(self.read(text, more=more)[1], {}, text)
+
+    def test_options_that_name_nothing_still_fit(self):
+        for text in ("tool -la", "tool --no-deps", "tool -e", "tool --level=3", "tool -o out.txt"):
+            with self.subTest(text=text):
+                self.fits(text, more=self.MORE)
+
+    def test_many_pieces_are_read_in_a_moment(self):
+        import time
+        # Sizes where a reading quadratic in the word would take minutes.
+        for word in ("=".join(["a"] * 20000) + "=t/x.sh", "-" + "e" * 100000 + "t/x.sh",
+                     ",".join(["a/b"] * 20000) + ",t/x.sh", "-" + "e" * 100000, "=".join(["-e"] * 20000) + "=t/x.sh",
+                     "=".join(["-t"] * 20000) + "=t/x.sh", "=".join(["-" + "e" * 1000] * 100) + "=t/x.sh"):
+            with self.subTest(word=word[:12]):
+                began = time.monotonic()
+                refused = self.read(f"tool {word}", more=self.MORE)[1]
+                self.assertLess(time.monotonic() - began, 1.0)
+                self.assertEqual(bool(refused), word.endswith("x.sh"))
 
 
 class ScriptWordLookupTests(Text):
