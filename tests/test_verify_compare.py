@@ -441,6 +441,12 @@ class RoundTwoTests(unittest.TestCase):
         got = run({"PROGRESS.md": PROGRESS + "https://github.com/o/r/pull/5\n"}, base=DOCS, repo="docs", facts=facts)
         self.assertEqual(got.refused, [["PROGRESS.md", "line 6: https://github.com/o/r/pull/5 is not merged"]])
 
+    def test_a_code_owners_refusal_of_both_sides_is_the_base_only(self):
+        base = changed(TREE, **{".github/CODEOWNERS": "* @other\n"})
+        got = run({"README.md": "x\n"}, base=base)
+        self.assertEqual(got.refused, [])
+        self.assertTrue(any(o[0] == ".github/CODEOWNERS" and o[1].startswith("base: line 1:") for o in got.owner))
+
 
 class CliTests(unittest.TestCase):
     def invoke(self, head_edits=None, answers=None, pin=PIN, store_edit=None, base=None, consts=None, errors=None):
