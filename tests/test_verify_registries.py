@@ -313,6 +313,13 @@ class RegistryTests(unittest.TestCase):
         self.assertNotIn(g(REPO, "not-exempt", "format", "vadgr-mobile"), derive(REPO, REPO_TEXT))
         self.assertIn(g(REPO, "not-exempt", "format", "vadgr-mobile"), derive(REPO, head))
 
+    def test_a_value_the_table_does_not_read_must_still_be_a_plain_literal(self):
+        for value in ("...", '["no formatter"]', '{"why": "no formatter"}', '("a", ["b"])', '("a", {"b": "c"})'):
+            with self.subTest(value=value):
+                self.refused(REPO, REPO_TEXT.replace('"this repository has no formatter check"}', f"{value}}}"), "NONE")
+        self.assertTrue(derive(REPO, REPO_TEXT.replace('"this repository has no formatter check"}', '("a", 1, None)}')))
+
+
 class RealGatesTests(unittest.TestCase):
     def setUp(self):
         self.ids = {path: derive(path, (SKILL / path).read_text(encoding="utf-8")) for path in TABLE}
