@@ -169,6 +169,41 @@ class CellTests(unittest.TestCase):
         self.assertEqual(cells_of(text), {("T1", 1): {"expected": "Expected: right under the heading."}})
 
 
+    def test_a_heading_without_a_digit_in_its_id_is_no_cell_and_no_start(self):
+        self.assertEqual(cells_of("### Scope: what this runs\n\nExpected: no cell.\n"), {})
+        text = "### T1: a\n\nExpected: one.\n\n#### Scope: more\n\nstill one.\n"
+        self.assertEqual(cells_of(text)[("T1", 1)], {"expected": "Expected: one. #### Scope: more still one."})
+
+    def test_a_heading_cell_runs_over_deeper_headings_that_start_no_cell(self):
+        text = "### T1: a\n\nExpected: one.\n\n#### Notes\n\nmore text.\n\n### T2: b\n\nExpected: two.\n"
+        self.assertEqual(cells_of(text)[("T1", 1)], {"expected": "Expected: one. #### Notes more text."})
+
+    def test_a_heading_or_a_block_inside_a_fence_is_neither_a_cell_nor_an_end(self):
+        text = "### T1: a\n\nExpected: one.\n\n```\n## inside\n**Cell 9 - inside**\n```\n\nstill one.\n"
+        self.assertEqual(cells_of(text), {("T1", 1): {"expected": "Expected: one. ``` ## inside **Cell 9 - inside** ``` still one."}})
+        self.assertEqual(complete(read(text), text), ["it has no required platform entry"])
+
+    def test_a_label_of_exactly_six_words_and_one_of_seven(self):
+        six = "**Cell 1 - x**\n\nExpected: one.\n\nThen judge it which is: here.\n"
+        self.assertEqual(cells_of(six)[("1", 1)], {"expected": "Expected: one."})
+        seven = "**Cell 1 - x**\n\nExpected: one.\n\nThen judge the screen which is it: here.\n"
+        self.assertEqual(cells_of(seven)[("1", 1)], {"expected": "Expected: one. Then judge the screen which is it: here."})
+
+    def test_a_bold_label_needs_its_closing_stars(self):
+        text = "**Cell 1 - x**\n\nExpected: one.\n\n**Cleanup: not closed.\n"
+        self.assertEqual(cells_of(text)[("1", 1)], {"expected": "Expected: one. **Cleanup: not closed."})
+        text = "**Cell 1 - x**\n\nExpected: one.\n\n**Cleanup**: closed before.\n"
+        self.assertEqual(cells_of(text)[("1", 1)], {"expected": "Expected: one."})
+
+    def test_a_paragraph_that_opens_inside_a_fence_opens_no_label(self):
+        text = "**Cell 1 - x**\n\nExpected: one.\n\n```\n\nCleanup: in a fence\n```\n"
+        self.assertEqual(cells_of(text)[("1", 1)], {"expected": "Expected: one. ``` Cleanup: in a fence ```"})
+
+    def test_another_label_outside_every_cell_is_no_sign(self):
+        text = ROWS + "\nCleanup: nothing to undo.\n\n**Evidence boundary:** the log.\n"
+        self.assertEqual(complete(read(text), text), [])
+
+
 class AddsToTests(unittest.TestCase):
     def test_equal_texts_and_an_empty_base(self):
         self.assertTrue(adds_to("a b.", "a b."))
@@ -207,6 +242,9 @@ class MatrixTests(unittest.TestCase):
         self.assertEqual(got[("id", "A1", 1, "WSL")], "pass")
         self.assertEqual(got[("id", "A2", 1, "macOS")], "pass")
         record = "| # | what | **Windows native** |\n|---|---|---|\n| 1 | x | pass |\n"
+        for header in ("Native Windows", "native linux", "`iOS`", "Android"):
+            text = f"| # | Expected | {header} |\n|---|---|---|\n| 1 | x | pass |\n"
+            self.assertEqual(read(text).matrix, {("#", "1", 1, header): "pass"}, header)
         self.assertEqual(read(record).matrix, {("#", "1", 1, "**Windows native**"): "pass"})
 
     def test_a_value_from_not_run_to_pass_is_kept(self):
