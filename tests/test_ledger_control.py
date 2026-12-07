@@ -309,7 +309,7 @@ class ConstantsTypeTests(unittest.TestCase):
     def test_a_wrong_type_anywhere_is_a_problem_never_an_error(self):
         for key in DEFAULT_CONSTANTS:
             for value in ([], {}, None, 1.5, True, "900", 0, -1):
-                self.assertTrue(validate_constants(dict(DEFAULT_CONSTANTS, **{key: value})), (key, value))
+                self.assertTrue(validate_constants(full_constants(**{key: value})), (key, value))
 
 
 class ControlCopyTests(unittest.TestCase):
@@ -320,29 +320,29 @@ class ControlCopyTests(unittest.TestCase):
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def test_valid_file_is_used_and_kept(self):
-        text = json.dumps(DEFAULT_CONSTANTS)
+        text = json.dumps(full_constants())
         loaded = ControlCopy(self.dir).load("constants.json", text)
-        self.assertEqual(loaded.value, DEFAULT_CONSTANTS)
+        self.assertEqual(loaded.value, full_constants())
         self.assertEqual(loaded.problems, [])
         self.assertFalse(loaded.from_copy)
-        self.assertEqual(json.loads((self.dir / "constants.json").read_text(encoding="utf-8")), DEFAULT_CONSTANTS)
+        self.assertEqual(json.loads((self.dir / "constants.json").read_text(encoding="utf-8")), full_constants())
 
     def test_a_file_too_deep_to_read_keeps_last_valid(self):
         store = ControlCopy(self.dir)
-        store.load("constants.json", json.dumps(DEFAULT_CONSTANTS))
+        store.load("constants.json", json.dumps(full_constants()))
         loaded = store.load("constants.json", "[" * 200000)
         self.assertTrue(loaded.from_copy)
-        self.assertEqual(loaded.value, DEFAULT_CONSTANTS)
+        self.assertEqual(loaded.value, full_constants())
 
     def test_bad_control_file_keeps_last_valid(self):
         store = ControlCopy(self.dir)
-        store.load("constants.json", json.dumps(DEFAULT_CONSTANTS))
-        bad = dict(DEFAULT_CONSTANTS, holder_safety_window_s=1000)
+        store.load("constants.json", json.dumps(full_constants()))
+        bad = full_constants(holder_safety_window_s=1000)
         loaded = store.load("constants.json", json.dumps(bad))
-        self.assertEqual(loaded.value, DEFAULT_CONSTANTS)
+        self.assertEqual(loaded.value, full_constants())
         self.assertTrue(loaded.problems)
         self.assertTrue(loaded.from_copy)
-        self.assertEqual(json.loads((self.dir / "constants.json").read_text(encoding="utf-8")), DEFAULT_CONSTANTS)
+        self.assertEqual(json.loads((self.dir / "constants.json").read_text(encoding="utf-8")), full_constants())
 
     def test_unparsable_and_missing_files_keep_last_valid(self):
         store = ControlCopy(self.dir)

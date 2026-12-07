@@ -47,13 +47,11 @@ DEFAULT_CONSTANTS: dict[str, int] = {
     "expiry_watch_lead_s": 60 * _DAY,
     "backoff_initial_s": 60,
     "backoff_max_s": 3600,
-    "streak_length": 3,
     "oracle_events_freeze": 2,
     "retirement_window_s": 7 * _DAY,
     "ledger_push_retry_s": 120,
     "revival_cadence_s": 900,
     "session_restart_ticks": 200,
-    "canary_soak_s": 7200,
     "failed_start_limit": 3,
     "absence_window_s": 21 * _DAY,
     "evidence_soak_attended_s": 7 * _DAY,
@@ -66,19 +64,87 @@ DEFAULT_CONSTANTS: dict[str, int] = {
 }
 
 
+_PIN = re.compile(r"[0-9a-f]{40}")
+_PYTHON = re.compile(r"[0-9]+\.[0-9]+")
+_STRING_LISTS = ("expression_allow", "set_two_environments", "script_tools", "script_modules",
+                 "script_expressions", "script_env")
+_PATH_MAPS = ("set_one_workflows", "set_one_code", "policy_documents", "workflow_migration")
+# The constants the verifying modules read. They name the owner's repositories, pins and
+# allowances, so they have no default.
+SET_ONE_KEYS = ("python", *_STRING_LISTS, "action_allow", "repositories", *_PATH_MAPS,
+                "gate_repository", "decision_register", "plan")
+
+
+def _text(value: Any) -> bool:
+    return type(value) is str and value != ""
+
+
+def _owner_name(value: Any) -> bool:
+    return _text(value) and len(value.split("/")) == 2 and all(value.split("/"))
+
+
+def _path(value: Any, folder: bool = False) -> bool:
+    """Relative to its repository: no leading /, no backslash, and no piece empty, . or ..;
+    with folder, one trailing / may name a folder."""
+    if not _text(value) or value.startswith("/") or "\\" in value:
+        return False
+    pieces = (value[:-1] if folder and value.endswith("/") else value).split("/")
+    return all(p not in ("", ".", "..") for p in pieces)
+
+
+def _distinct(items: Any, each: Callable[[Any], bool]) -> bool:
+    return (type(items) is list and all(each(i) for i in items)
+            and len({i for i in items}) == len(items))
+
+
+def _set_one_problems(c: dict) -> list[str]:
+    problems = []
+    repos = c["repositories"]
+    held = set(repos) if type(repos) is dict else set()
+
+    def rule(key: str, ok: bool) -> None:
+        if not ok:
+            problems.append(f"{key} has the wrong shape")
+
+    rule("python", type(c["python"]) is str and _PYTHON.fullmatch(c["python"]) is not None)
+    for key in _STRING_LISTS:
+        rule(key, _distinct(c[key], _text))
+    rule("action_allow", type(c["action_allow"]) is dict and all(
+        _owner_name(a) and type(p) is str and _PIN.fullmatch(p) is not None
+        for a, p in c["action_allow"].items()))
+    rule("repositories", type(repos) is dict and bool(repos) and all(
+        _text(k) and "/" not in k and _owner_name(v) for k, v in repos.items()))
+    for key in _PATH_MAPS:
+        each = (lambda v: _path(v, folder=True)) if key == "set_one_code" else _path
+        rule(key, type(c[key]) is dict and all(
+            k in held and _distinct(v, each) for k, v in c[key].items()))
+    rule("gate_repository", type(c["gate_repository"]) is str and c["gate_repository"] in held)
+    register = c["decision_register"]
+    rule("decision_register", type(register) is dict and set(register) == {"repo", "path", "heading"}
+         and register["repo"] in held and _path(register["path"])
+         and (register["heading"] is None or _text(register["heading"])))
+    plan = c["plan"]
+    rule("plan", type(plan) is dict and set(plan) == {"repo", "plans", "progress"}
+         and plan["repo"] in held and _path(plan["plans"]) and _path(plan["progress"]))
+    return problems
+
+
 def validate_constants(obj: Any) -> list[str]:
     if not isinstance(obj, dict):
         return ["constants.json is not an object"]
     problems = []
-    for key in DEFAULT_CONSTANTS:
+    for key in (*DEFAULT_CONSTANTS, *SET_ONE_KEYS):
         if key not in obj:
             problems.append(f"{key} is missing")
     for key in obj:
-        if key not in DEFAULT_CONSTANTS:
+        if key not in DEFAULT_CONSTANTS and key not in SET_ONE_KEYS:
             problems.append(f"{key} is unknown")
     for key, value in obj.items():
         if key in DEFAULT_CONSTANTS and (type(value) is not int or value <= 0):
             problems.append(f"{key} is not a positive whole number")
+    if problems:
+        return problems
+    problems = _set_one_problems(obj)
     if problems:
         return problems
 
