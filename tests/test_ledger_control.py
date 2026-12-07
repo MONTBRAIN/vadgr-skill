@@ -151,7 +151,13 @@ class SetOneConstantsTests(unittest.TestCase):
                 with self.subTest(key=key, bad=bad):
                     self.assertProblem(key, bad)
             with self.subTest(key=key, good=True):
-                self.assertEqual(self._problems(key, {"vadgr-skill": ["verify/", "a/b.py"]}), [])
+                self.assertEqual(self._problems(key, {"vadgr-skill": ["a/b.py", "c"]}), [])
+
+    def test_only_set_one_code_takes_a_folder(self):
+        self.assertEqual(self._problems("set_one_code", {"vadgr-skill": ["verify/", "a/b.py"]}), [])
+        for key in ("set_one_workflows", "policy_documents", "workflow_migration"):
+            with self.subTest(key=key):
+                self.assertProblem(key, {"vadgr-skill": ["verify/"]})
 
     def test_gate_repository_is_a_held_name(self):
         for bad in ("vadgr-mobile", "", 1, None, ["vadgr-skill"]):
@@ -173,6 +179,33 @@ class SetOneConstantsTests(unittest.TestCase):
                     dict(good, repo="vadgr-mobile"), dict(good, progress="a/../PROGRESS.md"), None):
             with self.subTest(bad=bad):
                 self.assertProblem("plan", bad)
+
+    def test_the_keys_with_no_reader_are_gone(self):
+        for key in ("canary_soak_s", "streak_length"):
+            with self.subTest(key=key):
+                self.assertNotIn(key, DEFAULT_CONSTANTS)
+                c = copy.deepcopy(full_constants())
+                c[key] = 1
+                self.assertTrue(any(key in p and "unknown" in p for p in validate_constants(c)))
+
+    def test_every_key_the_verifying_modules_read_is_a_key_of_the_file(self):
+        import re
+        read = set()
+        for path in sorted((SKILL_ROOT / "verify").glob("*.py")):
+            text = path.read_text(encoding="utf-8")
+            read |= set(re.findall(r'constants\[\s*"(\w+)"\s*\]', text))
+            read |= set(re.findall(r'constants\.get\(\s*"(\w+)"', text))
+        self.assertTrue(read)
+        self.assertEqual(read - set(full_constants()), set())
+
+    def test_one_accepted_file_feeds_the_verifying_modules(self):
+        from verify import closure, workflows
+        c = copy.deepcopy(full_constants())
+        self.assertEqual(validate_constants(c), [])
+        workflows.Rules.of(c)
+        closure.Allow.of(c)
+        pin, _, _, code = closure._settings(c, "vadgr-skill")
+        self.assertEqual((pin, code), ("3.12", ["verify/", "oracle/"]))
 
     def test_a_wrong_shape_is_a_problem_never_an_error(self):
         for key in SET_ONE:
