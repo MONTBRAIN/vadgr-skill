@@ -26,9 +26,9 @@ sys.path.insert(0, str(SKILL))
 
 from commands.clones import remove_tree  # noqa: E402
 from commands.machine_lock import host_platform  # noqa: E402
-from ledger.control import DEFAULT_CONSTANTS  # noqa: E402
 from ledger.records import Lease  # noqa: E402
 from ledger.store import Ledger  # noqa: E402
+from tests.set_one import full_constants  # noqa: E402
 from supervisor import machine  # noqa: E402
 from supervisor.loop import holder  # noqa: E402
 from supervisor.pairs import PairStore, SkillClone  # noqa: E402
@@ -193,7 +193,7 @@ def main(evidence: Path) -> int:
         clone = SkillClone(home / "skill")
         store = PairStore(home, clone)
         owner_writes("hosts.json", json.dumps(VERSION_ONE))
-        owner_writes("constants.json", json.dumps({**DEFAULT_CONSTANTS, "supervisor_cycle_s": 1, "backoff_initial_s": 1,
+        owner_writes("constants.json", json.dumps({**full_constants(), "supervisor_cycle_s": 1, "backoff_initial_s": 1,
                                                    "backoff_max_s": 2, "supervisor_hang_limit_s": 20}))
         (home / "host.json").write_text(json.dumps({"schema": 1, "host_id": HOST}), encoding="utf-8")
         (home / "enabled").write_text("{}")

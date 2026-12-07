@@ -4,7 +4,7 @@ from unittest import mock
 from datetime import datetime, timezone
 
 from tests.control_support import VERSION_ONE, ControlCase
-from tests.support import git
+from tests.support import full_constants, git
 
 from ledger.control import DEFAULT_CONSTANTS
 from commands.view import LedgerView
@@ -148,7 +148,7 @@ class ExpiryLeadTests(ViewCase):
         self.joined("vadgr-win-01")
         default = DEFAULT_CONSTANTS["expiry_watch_lead_s"]
         self.assertEqual(self.refreshed().expiry_lead_s(), default)
-        mine = dict(DEFAULT_CONSTANTS, expiry_watch_lead_s=5 * 86400)
+        mine = full_constants(expiry_watch_lead_s=5 * 86400)
         self.owner_writes("constants.json", json.dumps(mine), "constants")
         self.assertEqual(self.refreshed().expiry_lead_s(), 5 * 86400)
         self.owner_writes("constants.json", "{", "bad")
@@ -157,9 +157,8 @@ class ExpiryLeadTests(ViewCase):
     def test_a_git_call_that_fails_keeps_the_last_valid_constants(self):
         # The defaults would set a $50 ceiling and rebuild the cycle for one look.
         from ledger import gitcmd
-        from ledger.control import DEFAULT_CONSTANTS
         self.joined("vadgr-win-01")
-        mine = dict(DEFAULT_CONSTANTS, daily_spend_usd_per_host=500)
+        mine = full_constants(daily_spend_usd_per_host=500)
         self.owner_writes("constants.json", json.dumps(mine), "constants")
         view = self.refreshed()
         self.assertEqual(view.constants()["daily_spend_usd_per_host"], 500)
@@ -167,9 +166,8 @@ class ExpiryLeadTests(ViewCase):
             self.assertEqual(view.constants()["daily_spend_usd_per_host"], 500)
 
     def test_a_refresh_alone_keeps_a_copy_of_the_constants(self):
-        from ledger.control import DEFAULT_CONSTANTS
         self.joined("vadgr-win-01")
-        mine = dict(DEFAULT_CONSTANTS, expiry_watch_lead_s=5 * 86400)
+        mine = full_constants(expiry_watch_lead_s=5 * 86400)
         self.owner_writes("constants.json", json.dumps(mine), "constants")
         self.refreshed()
         self.owner_writes("constants.json", "{", "bad")

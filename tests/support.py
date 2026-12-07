@@ -102,3 +102,6 @@ class RemoteCase(unittest.TestCase):
         probe = Ledger(self.tmp / ("probe-" + host_id), "probe-" + host_id, self.remote_url)
         probe.create_or_join(None)
         return probe.records(host_id)
+
+
+from tests.set_one import SET_ONE, full_constants  # noqa: E402,F401
