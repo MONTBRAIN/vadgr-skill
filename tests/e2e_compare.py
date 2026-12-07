@@ -637,6 +637,8 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
                 entry["plan_lost"] = any(x[0] == "plan" for x in result.lost)
                 entry["released_changed"] = released_lines(was) != released_lines(now)
                 entry["register_refused"] = [r for r in result.refused if "version register" in r[1]]
+                # A base plan the comparison cannot read is the owner's, and nothing of it is compared.
+                entry["plan_base_unreadable"] = [o[1] for o in result.owner if o[0] == plans_path and o[1].startswith("base: ")]
             return entry
 
         for name in [DOCS, SKILL_REPO, *PRODUCTS]:
@@ -655,7 +657,7 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
         # Further back in the documents: commits of the default branch that change the plan, newest first,
         # until three change an iteration row and three change Released, or 1500 calls are spent.
         full = repositories[DOCS]
-        deeper: dict = {"examined": 0, "rows": [], "released": [], "ended": None}
+        deeper: dict = {"examined": 0, "rows": [], "released": [], "unreadable_base": [], "ended": None}
         recent = {e["number"] for e in histories[DOCS]["results"]}
         spent_from = calls["api"]
 
@@ -695,6 +697,9 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
                 except Exception as e:  # noqa: BLE001 - the driver records every failure as observed
                     failures.append(f"{DOCS} #{number}: {type(e).__name__}: {e}"[:300])
                     continue
+                if entry.get("plan_base_unreadable"):
+                    deeper["unreadable_base"].append(entry)
+                    continue
                 if entry.get("iteration_rows_changed") and len(deeper["rows"]) < 3:
                     deeper["rows"].append(entry)
                 if entry.get("released_changed") and len(deeper["released"]) < 3:
@@ -702,15 +707,19 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
             page += 1
         deeper["calls"] = calls["api"] - spent_from
         deeper["found"] = {"iteration_rows": [e["number"] for e in deeper["rows"]],
-                           "released": [e["number"] for e in deeper["released"]]}
+                           "released": [e["number"] for e in deeper["released"]],
+                           "unreadable_base": [e["number"] for e in deeper["unreadable_base"]]}
         every_entry = [e for h in histories.values() for e in h["results"]] + deeper["rows"] + deeper["released"]
-        plan_ok = all(e.get("plan_lost") for e in every_entry if e.get("iteration_rows_changed"))
-        register_ok = all(not e.get("register_refused") for e in every_entry if e.get("released_changed"))
+        readable = [e for e in every_entry if not e.get("plan_base_unreadable")]
+        plan_ok = all(e.get("plan_lost") for e in readable if e.get("iteration_rows_changed"))
+        register_ok = all(not e.get("register_refused") for e in readable if e.get("released_changed"))
+        deeper["found_enough"] = len(deeper["rows"]) >= 3 and len(deeper["released"]) >= 3
         cell("E2E-GC4 the merged history",
              f"the last {history} merged pull requests of the documents, this repository and each product, and older pull "
              "requests of the documents up to three that change an iteration row and three that change Released, each "
-             "compared base to merge commit with the facts limited to that time; every change of an iteration row is "
-             "lost, and every change of Released to a published release is not refused",
+             "compared base to merge commit with the facts limited to that time; on a base plan the comparison reads, "
+             "every change of an iteration row is lost, and every change of Released to a published release is not "
+             "refused; a base plan it cannot read is an owner line",
              {"history": histories, "deeper": deeper, "failures": failures, "plan_rows_ok": plan_ok, "register_ok": register_ok},
              not failures and plan_ok and register_ok and all(h["compared"] == min(history, h["merged_read"]) for h in histories.values()))
 
