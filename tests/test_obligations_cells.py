@@ -5,6 +5,7 @@ import json
 import unittest
 from unittest import mock
 
+from tests.support import git
 from tests.test_effects_run import HOST
 from tests.test_gates_plan import TOKEN
 from tests.test_obligations_owed import RaiseCase
@@ -15,6 +16,11 @@ from obligations import cells, heads, owed
 from verify.parts import PLATFORMS, parse
 
 DEFS = {c.id: c.definition for c in parse(BOOK).cells}
+
+
+def blob(data: bytes) -> str:
+    """The git blob id of those bytes, as git derives it."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
 class CellCase(RaiseCase):
@@ -59,7 +65,9 @@ class RecordTests(CellCase):
         (one,) = self.kept()
         self.assertEqual((one["platform"], one["part"], one["head"], one["qualified"], one["result"]),
                          ("windows", "A", self.head, heads.qualified(self.path, self.head), "pass"))
-        self.assertEqual(one["cells"]["A1"]["evidence"], [{"name": "a1.txt", "sha256": hashlib.sha256(b"exit 0\n").hexdigest()}])
+        named = git(self.folder, "hash-object", "--no-filters", "a1.txt").stdout.strip()
+        self.assertEqual(one["cells"]["A1"]["evidence"], [{"name": "a1.txt", "sha256": hashlib.sha256(b"exit 0\n").hexdigest(), "blob": named}])
+        self.assertEqual(named, blob(b"exit 0\n"))
         self.assertEqual(one["definitions"], {i: DEFS[i] for i in ("A1", "AW2")})
 
     def test_one_that_fails_or_is_blocked_makes_the_part_so(self):
@@ -131,10 +139,14 @@ class GateCase(CellCase):
     def gate(self, name, *argv):
         return self.ask_cells(name, "--key", self.key, *argv)[1]
 
-    def prove(self, platform, part, q=None, ids=None, result="pass", definitions=None):
+    def prove(self, platform, part, q=None, ids=None, result="pass", definitions=None, named=True):
+        """Each cell names one file whose bytes are the platform and the cell; with named
+        False, as a host recorded it before a row named its blob id."""
         book = parse((self.path / f"E2E/{self.minor}/e2e.md").read_text(encoding="utf-8"))
+        data = {i: f"{platform}{i}".encode() for i in book.parts()[part]}
         each = {i: {"result": "pass" if ids is None or i in ids else "elsewhere", "observed": "x",
-                    "evidence": [{"name": f"{i}.txt", "sha256": hashlib.sha256(f"{platform}{i}".encode()).hexdigest()}]} for i in book.parts()[part]}
+                    "evidence": [{"name": f"{i}.txt", "sha256": hashlib.sha256(d).hexdigest(), **({"blob": blob(d)} if named else {})}]}
+                for i, d in data.items()}
         now = {c.id: c.definition for c in book.cells if c.part == part}
         q = q or heads.qualified(self.path, self.head)
         if platform == "wsl":
@@ -273,7 +285,10 @@ class EvidenceTests(GateCase):
         self.prove("windows", "A", ids=["A1"])
         self.prove("linux", "A", ids=["A1"])
 
-    def file_it(self, files):
+    def file_it(self, files, attributes=".gitattributes"):
+        """Commits those files in the evidence folder of the minor, with its attribute file at that
+        place in it, or none."""
+        files = {**files, attributes: "* -text\n"} if attributes else files
         was, self.path = self.path, self.docs_path
         try:
             return self.write({f"e2e_evidence/vadgr-{self.minor}/{n}": t for n, t in files.items()})
@@ -292,12 +307,50 @@ class EvidenceTests(GateCase):
         got = self.evidence()
         self.assertEqual((got["result"], "linux A1" in got["why"]), ("refused", True))
 
+    def test_the_folder_holds_its_attribute_file_at_its_top(self):
+        every = {"w/a.txt": "windowsA1", "l/a.txt": "linuxA1", "w/b.txt": "windowsAW2", "l/b.txt": "linuxAW2"}
+        for attributes in (None, "w/.gitattributes"):
+            with self.subTest(attributes=attributes):
+                self.file_it(every, attributes=attributes)
+                got = self.evidence()
+                self.assertEqual((got["result"], "line conversion" in got["why"]), ("refused", True), got)
+                self.file_it({}, attributes=".gitattributes")
+                self.assertEqual(self.evidence()["result"], "pass", self.evidence())
+                was, self.path = self.path, self.docs_path
+                git(self.path, "rm", "-q", "-r", "--", f"e2e_evidence/vadgr-{self.minor}")
+                git(self.path, "commit", "-q", "-m", "docs: none")
+                self.path = was
+
+    def test_an_attribute_file_of_other_bytes_is_refused(self):
+        git(self.docs_path, "config", "core.autocrlf", "false")
+        every = {"w/a.txt": "windowsA1", "l/a.txt": "linuxA1", "w/b.txt": "windowsAW2", "l/b.txt": "linuxAW2"}
+        for text in ("* -text\r\n", "* text\n", "* -text"):
+            with self.subTest(text=text):
+                self.file_it({**every, ".gitattributes": text}, attributes=None)
+                got = self.evidence()
+                self.assertEqual((got["result"], "line conversion" in got["why"]), ("refused", True), got)
+
     def test_another_folder_is_not_this_minors(self):
         was, self.path = self.path, self.docs_path
         self.write({"e2e_evidence/vadgr-0.1.0/a": "windowsA1", "e2e_evidence/vadgr-0.1.0/b": "linuxA1", "e2e_evidence/vadgr-0.1.0/c": "windowsAW2",
                     "e2e_evidence/vadgr-0.1.0/d": "linuxAW2"})
         self.path = was
-        self.assertEqual(self.evidence()["result"], "refused")
+        self.file_it({})
+        got = self.evidence()
+        self.assertEqual((got["result"], got["why"].startswith("not committed: ")), ("refused", True), got)
+
+    def test_a_row_with_no_blob_id_is_refused_until_its_host_records_again(self):
+        self.file_it({"w/a.txt": "windowsA1", "l/a.txt": "linuxA1", "w/b.txt": "windowsAW2", "l/b.txt": "linuxAW2"})
+        self.prove("linux", "A", ids=["A1"], named=False)
+        got = self.evidence()
+        self.assertEqual((got["result"], "records it again: linux A1, linux AW2" in got["why"]), ("refused", True), got)
+        self.prove("linux", "A", ids=["A1"])
+        self.assertEqual(self.evidence()["result"], "pass", self.evidence())
+
+    def test_the_tree_at_the_head_of_the_documents_counts(self):
+        self.file_it({"w/a.txt": "windowsA1", "l/a.txt": "linuxA1", "w/b.txt": "windowsAW2", "l/b.txt": "linuxAW2"})
+        (self.docs_path / f"e2e_evidence/vadgr-{self.minor}/l/a.txt").write_text("changed", encoding="utf-8")
+        self.assertEqual(self.evidence()["result"], "pass", self.evidence())
 
     def test_no_result_at_all_is_no_pass(self):
         self.head = self.write({"src/a.rs": "c"})
