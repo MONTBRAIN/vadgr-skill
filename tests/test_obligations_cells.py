@@ -285,7 +285,10 @@ class EvidenceTests(GateCase):
         self.prove("windows", "A", ids=["A1"])
         self.prove("linux", "A", ids=["A1"])
 
-    def file_it(self, files):
+    def file_it(self, files, attributes=".gitattributes"):
+        """Commits those files in the evidence folder of the minor, with its attribute file at that
+        place in it, or none."""
+        files = {**files, attributes: "* -text\n"} if attributes else files
         was, self.path = self.path, self.docs_path
         try:
             return self.write({f"e2e_evidence/vadgr-{self.minor}/{n}": t for n, t in files.items()})
@@ -303,6 +306,29 @@ class EvidenceTests(GateCase):
         self.file_it({"w/a.txt": "windowsA1", "l/a.txt": "changed", "w/b.txt": "windowsAW2", "l/b.txt": "linuxAW2"})
         got = self.evidence()
         self.assertEqual((got["result"], "linux A1" in got["why"]), ("refused", True))
+
+    def test_the_folder_holds_its_attribute_file_at_its_top(self):
+        every = {"w/a.txt": "windowsA1", "l/a.txt": "linuxA1", "w/b.txt": "windowsAW2", "l/b.txt": "linuxAW2"}
+        for attributes in (None, "w/.gitattributes"):
+            with self.subTest(attributes=attributes):
+                self.file_it(every, attributes=attributes)
+                got = self.evidence()
+                self.assertEqual((got["result"], "line conversion" in got["why"]), ("refused", True), got)
+                self.file_it({}, attributes=".gitattributes")
+                self.assertEqual(self.evidence()["result"], "pass", self.evidence())
+                was, self.path = self.path, self.docs_path
+                git(self.path, "rm", "-q", "-r", "--", f"e2e_evidence/vadgr-{self.minor}")
+                git(self.path, "commit", "-q", "-m", "docs: none")
+                self.path = was
+
+    def test_an_attribute_file_of_other_bytes_is_refused(self):
+        git(self.docs_path, "config", "core.autocrlf", "false")
+        every = {"w/a.txt": "windowsA1", "l/a.txt": "linuxA1", "w/b.txt": "windowsAW2", "l/b.txt": "linuxAW2"}
+        for text in ("* -text\r\n", "* text\n", "* -text"):
+            with self.subTest(text=text):
+                self.file_it({**every, ".gitattributes": text}, attributes=None)
+                got = self.evidence()
+                self.assertEqual((got["result"], "line conversion" in got["why"]), ("refused", True), got)
 
     def test_another_folder_is_not_this_minors(self):
         was, self.path = self.path, self.docs_path
