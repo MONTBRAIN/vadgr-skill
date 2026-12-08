@@ -19,7 +19,7 @@ from unittest import mock
 from verify import api
 
 SKILL = Path(__file__).resolve().parents[1]
-TOKEN = "ghs_StandInToken0123456789abcdef"
+TOKEN = "stand-in.token_one"
 HEAD = ("0123456789abcdef" * 3)[:40]
 REPOS = {"vadgr": "MONTBRAIN/vadgr", "vadgr-docs": "MONTBRAIN/vadgr-docs"}
 PROXIES = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy",
@@ -184,10 +184,10 @@ class ApiTests(unittest.TestCase):
     def test_the_token_is_read_at_each_request_and_sent_as_a_bearer(self):
         stand = self.answering(ok({}), ok({}))
         api.get("repos/o/r")
-        with mock.patch.dict(os.environ, {"GH_TOKEN": "ghs_another"}):
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "stand-in.token_two"}):
             api.get("repos/o/r")
         self.assertEqual(stand.seen[0].headers["authorization"], f"Bearer {TOKEN}")
-        self.assertEqual(stand.seen[1].headers["authorization"], "Bearer ghs_another")
+        self.assertEqual(stand.seen[1].headers["authorization"], "Bearer stand-in.token_two")
 
     def test_the_token_is_in_no_answer_and_no_error(self):
         stand = self.answering(ok({"message": "Bad credentials"}, 401),
