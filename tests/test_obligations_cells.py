@@ -335,7 +335,9 @@ class EvidenceTests(GateCase):
         self.write({"e2e_evidence/vadgr-0.1.0/a": "windowsA1", "e2e_evidence/vadgr-0.1.0/b": "linuxA1", "e2e_evidence/vadgr-0.1.0/c": "windowsAW2",
                     "e2e_evidence/vadgr-0.1.0/d": "linuxAW2"})
         self.path = was
-        self.assertEqual(self.evidence()["result"], "refused")
+        self.file_it({})
+        got = self.evidence()
+        self.assertEqual((got["result"], got["why"].startswith("not committed: ")), ("refused", True), got)
 
     def test_a_row_with_no_blob_id_is_refused_until_its_host_records_again(self):
         self.file_it({"w/a.txt": "windowsA1", "l/a.txt": "linuxA1", "w/b.txt": "windowsAW2", "l/b.txt": "linuxAW2"})

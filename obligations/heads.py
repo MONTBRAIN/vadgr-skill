@@ -30,13 +30,14 @@ def changed(tree: Path, old: str, new: str) -> list[str]:
     return [path for path in _git(tree, "diff", "--name-only", "-z", "--no-renames", old, new) if not path.startswith(OUTSIDE)]
 
 
-def blobs(tree: Path, head: str, folder: str) -> set[str]:
-    """The git blob id of each file that that commit has in that folder. No file is read."""
-    found = set()
+def blobs(tree: Path, head: str, folder: str) -> dict[str, str]:
+    """The git blob id of each file that that commit has in that folder, by its path. No file is read."""
+    found = {}
     for row in _git(tree, "ls-tree", "-r", "-z", head, "--", folder):
-        _, kind, blob = row.partition("\t")[0].split()
+        meta, _, path = row.partition("\t")
+        _, kind, blob = meta.split()
         if kind == "blob":
-            found.add(blob)
+            found[path] = blob
     return found
 
 

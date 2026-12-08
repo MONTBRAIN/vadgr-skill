@@ -17,6 +17,11 @@ _FILE = re.compile(r"\A[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
 _FIELDS = {"platform": str, "head": str, "qualified": str, "part": str, "result": str, "cells": dict, "definitions": dict}
 
 CLOSINGS = 3
+# Every evidence folder holds a .gitattributes of exactly these bytes, so git stores each file below
+# it as written, whatever line conversion the clone that commits it sets.
+ATTRIBUTES = b"* -text\n"
+CONVERTED = "the evidence folder stores its files with line conversion: it needs a .gitattributes of '* -text' first"
+
 # The evidence and the runbooks, which a qualified head leaves out.
 OUTSIDE = ("E2E/", "e2e_evidence/")
 
@@ -161,6 +166,10 @@ def evidence(records: list[Record], item: str, qualified: str, committed: set[st
              for cell, row in body["cells"].items() for one in row["evidence"]]
     if not named:
         return "no result of this head names any evidence"
+    # The rule sees ids and no paths: that this blob is the folder's own .gitattributes, at its
+    # top, is for the caller to check, as the host's gate does from ls-tree.
+    if blob(ATTRIBUTES) not in committed:
+        return CONVERTED
     old = sorted({who for who, one in named if not _whole_evidence(one)})
     if old:
         return "recorded with no git blob id beside its sha256, so its host records it again: " + ", ".join(old)

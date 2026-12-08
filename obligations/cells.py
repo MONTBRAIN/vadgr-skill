@@ -164,8 +164,10 @@ class Cells:
         if not found or found[0].item != self.item.item or found[0].repo != self.desk.config.home_repo.rpartition("/")[2]:
             raise Unjudged(f"{docs_key} is no worktree of the documents of this item")
         folder = f"e2e_evidence/{self.item.repo.rpartition('/')[2]}-{self.item.minor}/"
-        committed = heads.blobs(Path(found[0].path), "HEAD", folder)
-        why = rules.evidence(self.records, self.item.item, self.qualified, committed)
+        listed = heads.blobs(Path(found[0].path), "HEAD", folder)
+        why = rules.evidence(self.records, self.item.item, self.qualified, set(listed.values()))
+        if not why and listed.get(f"{folder}.gitattributes") != rules.blob(rules.ATTRIBUTES):
+            why = rules.CONVERTED                   # the rule saw its id; here it is at the top of the folder
         if why:
             raise Refused(why)
         return ""
