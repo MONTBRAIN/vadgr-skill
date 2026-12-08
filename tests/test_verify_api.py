@@ -20,7 +20,7 @@ from verify import api
 
 SKILL = Path(__file__).resolve().parents[1]
 TOKEN = "ghs_StandInToken0123456789abcdef"
-HEAD = "0123456789abcdef0123456789abcdef01234567"
+HEAD = ("0123456789abcdef" * 3)[:40]
 REPOS = {"vadgr": "MONTBRAIN/vadgr", "vadgr-docs": "MONTBRAIN/vadgr-docs"}
 PROXIES = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy",
            "NO_PROXY", "no_proxy")
@@ -36,14 +36,27 @@ class Seen:
     data: bytes | None
 
 
+class Body(io.BytesIO):
+    """A body that records the size each read asks for."""
+
+    def __init__(self, data, sizes):
+        super().__init__(data)
+        self.sizes = sizes
+
+    def read(self, size=-1):
+        self.sizes.append(size)
+        return super().read(size)
+
+
 class StandIn(urllib.request.HTTPSHandler):
-    """Answers each request from its list, in order, and records it. An answer is a status, a body
-    and headers, or an exception to raise."""
+    """Answers each request from its list, in order, and records it and the size of each read. An
+    answer is a status, a body and headers, or an exception to raise."""
 
     def __init__(self, *answers):
         super().__init__()
         self.answers = list(answers)
         self.seen: list[Seen] = []
+        self.sizes: list = []
 
     def https_open(self, req):
         self.seen.append(Seen(req.get_method(), req.full_url, req.host, req.timeout,
@@ -55,7 +68,7 @@ class StandIn(urllib.request.HTTPSHandler):
         message = http.client.HTTPMessage()
         for name, value in headers.items():
             message[name] = value
-        response = urllib.response.addinfourl(io.BytesIO(body), message, req.full_url, status)
+        response = urllib.response.addinfourl(Body(body, self.sizes), message, req.full_url, status)
         response.msg = "stand-in"
         return response
 
@@ -104,9 +117,16 @@ class ApiTests(unittest.TestCase):
             self.assertNoToken(str(caught.exception))
         self.assertEqual(stand.seen, [])
 
+    def test_a_percent_sign_is_refused_before_any_request(self):
+        stand = self.answering()
+        for path in ("repos/o/r/contents/%2e%2e/x", "repos/o/r/rules/branches/a%2Fb", "repos/o/r/%252e", "repos/o/r%"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                api.get(path)
+        self.assertEqual(stand.seen, [])
+
     def test_a_path_of_the_allowed_characters_goes_to_the_one_host(self):
         stand = self.answering(ok({"a": 1}))
-        path = "repos/MONTBRAIN/vadgr-docs/pulls?state=closed&per_page=100&page=2,x_y.z%2F-"
+        path = "repos/MONTBRAIN/vadgr-docs/pulls?state=closed&per_page=100&page=2,x_y.z-"
         answer = api.get(path)
         self.assertEqual(answer.status, 200)
         self.assertEqual(stand.seen[0].url, f"https://api.github.com/{path}")
@@ -249,6 +269,17 @@ class ApiTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 api.get("repos/o/r", accept=accept, most=10)
 
+    def test_no_read_asks_for_more_than_most_and_one_byte(self):
+        stand = self.answering((200, b"y" * 50, {}), ok({"a": 1}))
+        with self.assertRaises(ValueError):
+            api.get("repos/o/r", accept=api.RAW, most=10)
+        api.get("repos/o/r", most=10)
+        self.assertTrue(stand.sizes)
+        for size in stand.sizes:
+            self.assertIsInstance(size, int)
+            self.assertGreaterEqual(size, 0)
+            self.assertLessEqual(size, 11)
+
     def test_most_is_a_positive_whole_number(self):
         stand = self.answering()
         for most in (0, -1, 1.5, True, "10"):
@@ -274,11 +305,16 @@ class ApiTests(unittest.TestCase):
         self.assertIsNone(api.get("repos/o/r").body)
         self.assertEqual([s.headers["accept"] for s in stand.seen], [api.JSON, api.RAW, api.DIFF, api.JSON])
 
-    def test_a_json_body_that_does_not_parse_fails_the_reading(self):
-        self.answering((200, b"<html>", {}), (502, b"<html>", {}))
+    def test_a_json_body_that_does_not_parse_fails_the_reading_of_a_2xx(self):
+        self.answering((200, b"<html>", {}), (204, b"<html>", {}))
         for _ in range(2):
             with self.assertRaises(ValueError):
                 api.get("repos/o/r")
+
+    def test_a_json_body_that_does_not_parse_keeps_the_status_outside_2xx(self):
+        self.answering((502, b"<html>bad gateway</html>", {}), (404, b"<html>", {}), (301, b"moved", {}))
+        for status in (502, 404, 301):
+            self.assertEqual(api.get("repos/o/r"), api.Answer(status, None, f"GitHub answered {status}"))
 
     def test_another_media_type_is_refused_before_any_request(self):
         stand = self.answering()
