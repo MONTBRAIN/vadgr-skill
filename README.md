@@ -21,7 +21,7 @@ decide every step, and the agent does the work between them.
 | `effects/` | the only way a session makes an effect outside the machine, and its hook |
 | `phone/` | the arbiter of the shared test phone |
 | `oracle/` | the defect oracle and the brake, computed only from the answers of git and GitHub that it is given |
-| `verify/` | the workflow enumerator; the closure of the files a set one job runs, with its code owners check; the readers of the documents and runbooks; the comparison of a pull request's base and head, what the head loses and who decides each finding; and the readers a host shares with a verifying job: the ledger's records and the work item, the control files and the owner's records, the owner's mode, and the rules of the cells |
+| `verify/` | the workflow enumerator; the closure of the files a set one job runs, with its code owners check; the readers of the documents and runbooks; the comparison of a pull request's base and head, what the head loses and who decides each finding; and the readers a host shares with a verifying job: the ledger's records and the work item, the control files and the owner's records, the owner's mode, and the rules of the cells; and `api.py`, the one way a set one job reaches GitHub's API |
 | `owner/` | the commands the owner runs on a device of their own |
 | `revival/` | the boot and revival units, and the fixed launcher |
 | `scripts/` | the style check that the style gate runs, and the credential and attribution scans |

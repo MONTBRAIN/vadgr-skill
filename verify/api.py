@@ -28,8 +28,9 @@ TIMEOUT_S = 60                   # of one request, well inside the job's
 TITLE, SUMMARY = 1000, 65535     # characters of a check run's title and summary
 
 _VERSION = "2022-11-28"
-# Letters, digits and /_.,=&?%- only, so no white space, no ':' and no '#'.
-_PATH = re.compile(r"[A-Za-z0-9/_.,=&?%-]+")
+# Letters, digits and /_.,=&?- only, so no white space, no ':', no '#' and no '%', which could
+# spell any of them.
+_PATH = re.compile(r"[A-Za-z0-9/_.,=&?-]+")
 _TOKEN = re.compile(r"[A-Za-z0-9_.-]+")
 _REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _COMMIT = re.compile(r"[0-9a-f]{40}")
@@ -98,7 +99,9 @@ def _request(method: str, path: str, payload: dict | None = None, accept: str = 
     try:
         body = json.loads(raw) if raw else None
     except (ValueError, RecursionError):
-        raise ValueError(f"{method} {path}: GitHub answered {status} with a body that is not JSON") from None
+        if 200 <= status < 300:
+            raise ValueError(f"{method} {path}: GitHub answered {status} with a body that is not JSON") from None
+        body = None
     return Answer(status, body, f"GitHub answered {status}")
 
 
