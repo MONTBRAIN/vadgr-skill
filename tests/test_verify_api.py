@@ -455,5 +455,68 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(public, {"get", "merge", "tag", "dispatch", "rerun", "check_run", "transport", "Answer"})
 
 
+class Cut(Body):
+    """A body whose read ends early, as http.client reports a connection closed mid-body."""
+
+    def read(self, size=-1):
+        self.sizes.append(size)
+        raise http.client.IncompleteRead(b"ab", 6)
+
+
+class CutStandIn(StandIn):
+    def https_open(self, req):
+        response = super().https_open(req)
+        return urllib.response.addinfourl(Cut(b"", self.sizes), response.headers, req.full_url, 200)
+
+
+class ShortBodyTests(unittest.TestCase):
+    """A body cut short is no answer, so the caller's one retry for no answer applies."""
+
+    setUp, answering = ApiTests.setUp, ApiTests.answering
+
+    def test_a_length_that_is_not_ascii_digits_is_read_as_no_length(self):
+        # A superscript two is a digit to str.isdigit, and int() refuses it.
+        self.answering((200, b"abc", {"Content-Length": "²"}))
+        answer = api.get("repos/o/r", accept=api.RAW)
+        self.assertEqual((answer.status, answer.body), (200, b"abc"))
+
+    def test_a_body_shorter_than_its_content_length_is_no_answer(self):
+        for accept, body in ((api.JSON, b'{"a":'), (api.RAW, b"abc")):
+            with self.subTest(accept=accept):
+                self.answering((200, body, {"Content-Length": "8"}))
+                answer = api.get("repos/o/r", accept=accept)
+                self.assertEqual((answer.status, answer.body), (None, None))
+                self.assertTrue(answer.said.startswith("no answer"), answer.said)
+
+    def test_a_read_that_ends_early_is_no_answer(self):
+        stand = CutStandIn(ok({"a": 1}, headers={"Content-Length": "8"}))
+        seam = mock.patch.object(api, "transport", lambda: stand)
+        seam.start()
+        self.addCleanup(seam.stop)
+        answer = api.get("repos/o/r")
+        self.assertEqual((answer.status, answer.body), (None, None))
+        self.assertIn("IncompleteRead", answer.said)
+
+    def test_a_body_of_exactly_its_content_length_is_an_answer(self):
+        self.answering((200, b'{"a":1}', {"Content-Length": "7"}))
+        answer = api.get("repos/o/r")
+        self.assertEqual((answer.status, answer.body), (200, {"a": 1}))
+        self.answering((200, b"raw", {"Content-Length": "3"}))
+        self.assertEqual(api.get("repos/o/r/contents/x", accept=api.RAW).body, b"raw")
+
+    def test_a_body_with_no_content_length_is_read_as_today(self):
+        self.answering((200, b'{"a":1}', {"Transfer-Encoding": "chunked"}))
+        self.assertEqual(api.get("repos/o/r").body, {"a": 1})
+        self.answering((404, b'{"message":"Not Found"}', {}))
+        self.assertEqual(api.get("repos/o/r").status, 404)
+
+    def test_a_body_over_most_is_still_refused_whatever_its_length_says(self):
+        for length in ("11", "5", None):
+            with self.subTest(length=length):
+                self.answering((200, b"x" * 11, {"Content-Length": length} if length else {}))
+                with self.assertRaises(ValueError):
+                    api.get("repos/o/r/contents/x", accept=api.RAW, most=10)
+
+
 if __name__ == "__main__":
     unittest.main()
