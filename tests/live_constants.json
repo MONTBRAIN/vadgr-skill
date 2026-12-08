@@ -1,94 +1,5 @@
 {
- "absence_window_s": 1814400,
- "action_allow": {
-  "actions/attest": "1e69f48acb82d1966a394da916b4c1698aa569d6",
-  "actions/attest-build-provenance": "4d101475d8b20a2381f78447822ac1eab6504dd8",
-  "actions/checkout": "3d3c42e5aac5ba805825da76410c181273ba90b1",
-  "actions/create-github-app-token": "f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc",
-  "actions/download-artifact": "9000827ccba6bdab643e8b6fd33ac0654aef8333",
-  "actions/setup-dotnet": "67a3573c9a986a3f9c594539f4ab511d57bb3ce9",
-  "actions/setup-java": "b6effb05e454b25005698d916606bdc6ffcbf961",
-  "actions/setup-node": "49933ea5288caeca8642d1e84afbd3f7d6820020",
-  "actions/setup-python": "6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
-  "actions/upload-artifact": "cf430e030ddbb5b0abf93d22962f4752f3646cd9"
- },
- "backoff_initial_s": 60,
- "backoff_max_s": 3600,
- "child_request_poll_s": 30,
- "cross_platform_fix_rounds": 5,
- "daily_spend_usd_per_host": 50,
- "decision_register": {
-  "heading": null,
-  "path": "DECISIONS.md",
-  "repo": "vadgr-docs"
- },
- "declared_duration_threshold_s": 600,
- "evidence_soak_attended_s": 604800,
- "evidence_soak_continuity_s": 1209600,
- "expiry_watch_lead_s": 5184000,
- "expression_allow": [
-  "github.repository",
-  "github.run_id",
-  "github.run_attempt",
-  "runner.temp",
-  "runner.os"
- ],
- "failed_start_limit": 3,
- "gate_repository": "vadgr-skill",
- "heartbeat_period_s": 120,
- "holder_safety_window_s": 480,
- "hung_holder_past_declared_s": 21600,
- "hung_holder_past_stuck_s": 7200,
- "item_attempts_per_state": 5,
- "item_working_clock_s": 86400,
- "lease_duration_s": 900,
- "lease_renewal_interval_s": 120,
- "ledger_push_retry_s": 120,
- "ledger_unreachable_window_s": 900,
- "longest_declared_duration_s": 43200,
- "observer_takeover_window_s": 900,
- "oracle_events_freeze": 2,
- "plan": {
-  "plans": "PLANS.md",
-  "progress": "PROGRESS.md",
-  "repo": "vadgr-docs"
- },
- "policy_documents": {
-  "vadgr": [
-   "AGENTS.md",
-   "CLAUDE.md"
-  ],
-  "vadgr-computer-use": [
-   "AGENTS.md",
-   "CLAUDE.md"
-  ],
-  "vadgr-docs": [
-   "general/ENGINEERING.md",
-   "AGENTS.md",
-   "CLAUDE.md"
-  ],
-  "vadgr-mobile": [
-   "AGENTS.md",
-   "CLAUDE.md"
-  ],
-  "vadgr-skill": [
-   "AGENTS.md",
-   "CLAUDE.md"
-  ]
- },
  "python": "3.12",
- "release_wait_continuity_s": 1209600,
- "repositories": {
-  "vadgr": "MONTBRAIN/vadgr",
-  "vadgr-computer-use": "MONTBRAIN/vadgr-computer-use",
-  "vadgr-docs": "MONTBRAIN/vadgr-docs",
-  "vadgr-mobile": "MONTBRAIN/vadgr-mobile",
-  "vadgr-skill": "MONTBRAIN/vadgr-skill"
- },
- "reprobe_interval_s": 3600,
- "restart_grace_s": 3600,
- "retirement_window_s": 604800,
- "revival_cadence_s": 900,
  "script_env": [
   "GH_TOKEN"
  ],
@@ -98,40 +9,10 @@
   "gh",
   "git"
  ],
- "session_restart_ticks": 200,
  "set_one_code": {
   "vadgr-skill": [
    "verify/",
    "oracle/"
   ]
- },
- "set_one_workflows": {
-  "vadgr": [
-   ".github/workflows/secret-scan.yml"
-  ],
-  "vadgr-computer-use": [
-   ".github/workflows/secret-scan.yml"
-  ],
-  "vadgr-docs": [
-   ".github/workflows/secret-scan.yml"
-  ],
-  "vadgr-mobile": [
-   ".github/workflows/secret-scan.yml"
-  ],
-  "vadgr-skill": [
-   ".github/workflows/secret-scan.yml"
-  ]
- },
- "set_two_environments": [],
- "stale_limit_s": 1200,
- "stuck_grace_s": 900,
- "stuck_threshold_s": 5400,
- "supervisor_call_timeout_s": 120,
- "supervisor_cycle_s": 60,
- "supervisor_hang_limit_s": 1200,
- "supervisor_restart_past_declared_s": 10800,
- "supervisor_restart_past_stuck_s": 3600,
- "tick_interval_idle_s": 300,
- "wip_snapshot_interval_s": 1800,
- "workflow_migration": {}
+ }
 }

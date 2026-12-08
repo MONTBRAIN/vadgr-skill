@@ -16,6 +16,9 @@ from verify.closure import Allow, File, closure, roots
 from verify.records import STATES, TRANSITIONS, Record, is_host_id
 
 # A copy of constants.json on the control branch, as the owner keeps it.
+# The keys of the control branch's constants.json that the closure of set one reads: the interpreter,
+# the set one code and the four script constants. A commit that changes any of them on the control
+# branch refreshes this copy in the same change of the skill.
 LIVE = SKILL_ROOT / "tests" / "live_constants.json"
 
 # Each name that moved into set one, by the host module that still reads it to its callers.
@@ -164,6 +167,8 @@ class PureTests(unittest.TestCase):
                     names = [a.name for a in node.names]
                 elif isinstance(node, ast.ImportFrom) and node.level == 0:
                     names = [node.module]
+                elif isinstance(node, ast.ImportFrom):
+                    names = ["(relative)"]          # no module of set one uses one, so none passes the rule
                 else:
                     continue
                 for name in names:
