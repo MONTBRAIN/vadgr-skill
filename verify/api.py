@@ -38,6 +38,7 @@ _TAG = re.compile(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 _BRANCH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 _CONCLUSIONS = ("success", "failure")
 _CANDIDATE = "candidate.yml"
+_DIGITS = re.compile(r"[0-9]+")
 
 
 @dataclass(frozen=True)
@@ -98,7 +99,7 @@ def _request(method: str, path: str, payload: dict | None = None, accept: str = 
     # A sized read can return fewer bytes, with no error, when the connection closes mid-body; a
     # body shorter than its Content-Length is that, and no answer. A body with no Content-Length,
     # as a chunked one, is read as before: its end is the stream's.
-    if length is not None and length.strip().isdigit() and len(raw) < int(length):
+    if length is not None and _DIGITS.fullmatch(length.strip()) and len(raw) < int(length):
         return Answer(None, None, "no answer (a body shorter than its Content-Length)")
     if accept != JSON:
         return Answer(status, raw, f"GitHub answered {status}")
