@@ -74,36 +74,25 @@ class CoverTests(unittest.TestCase):
 
 SCAN = ".github/workflows/secret-scan.yml"
 UNDER = ["oracle/a.py", "verify/b.py"]
-STEP = "job scan: step 2: "
-# The real scan step's refusals, as the closure words them; each line's text after its form is mine.
-EXACT = ([(SCAN, f"{STEP}env {k}: a name script_env does not name, dynamic")
-          for k in ("DEFAULT", "HEAD_SHA", "EVENT", "BEFORE", "BASE")]
-         + [(SCAN, f"{STEP}line {n}: {form}: does not fit: unresolved")
-            for n, form in ((12, "${ARGS[@]}"), (2, "["), (9, "("), (6, "$(x"), (8, "["), (1, "("), (11, "${ARGS[@]}"),
-                            (5, "["))])
+SCRIPTS = ["scripts/check_no_ai_attribution.py", "scripts/scan.py", "scripts/secret_patterns.py"]
 
 
 class SkillCellTests(unittest.TestCase):
-    def passes(self, listed=UNDER, outside=(), refused_under=(), refusals=EXACT):
+    def passes(self, listed=UNDER, outside=SCRIPTS, refused_under=(), refusals=()):
         return _cl4_passes(UNDER, list(listed), list(outside), list(refused_under), list(refusals))
 
-    def test_the_scan_step_s_refusals_and_no_other(self):
+    def test_the_scan_scripts_reached_and_nothing_refused(self):
         self.assertTrue(self.passes())
-        self.assertTrue(self.passes(refusals=list(reversed(EXACT))))
+        self.assertTrue(self.passes(outside=list(reversed(SCRIPTS))))
 
     def test_what_the_cell_does_not_allow(self):
-        moved = [(SCAN, w.replace("line 6: $(x", "line 7: $(x")) for _, w in EXACT]
-        other_form = [(SCAN, w.replace("line 2: [", "line 2: (")) for _, w in EXACT]
-        for case in ({"listed": UNDER[:1]}, {"outside": ["scripts/check_no_secrets.py"]},
-                     {"refused_under": ["verify/b.py"]}, {"refusals": EXACT[1:]}, {"refusals": EXACT[:-1]},
-                     {"refusals": EXACT + [EXACT[-1]]}, {"refusals": moved}, {"refusals": other_form},
-                     {"refusals": EXACT + [(SCAN, f"{STEP}line 3: pytest: runs repository files")]},
-                     {"refusals": EXACT + [(SCAN, f"{STEP}env PATH: a name script_env does not name, dynamic")]},
-                     {"refusals": [(".github/workflows/ci.yml", w) for _, w in EXACT]},
-                     {"refusals": [(SCAN, w.replace("job scan: step 2", "job scan: step 3")) for _, w in EXACT]},
-                     {"refusals": [(SCAN, w.replace(": unresolved", "")) if "line 5" in w else (SCAN, w) for _, w in EXACT]}):
+        for case in ({"listed": UNDER[:1]}, {"outside": SCRIPTS[1:]}, {"outside": SCRIPTS + ["scripts/check_style.py"]},
+                     {"outside": SCRIPTS + SCRIPTS[:1]}, {"outside": []}, {"refused_under": ["verify/b.py"]},
+                     {"refusals": [(SCAN, "job scan: step 3: line 1: pytest: runs repository files")]},
+                     {"refusals": [("scripts/scan.py", "line 9: subprocess.run(): git: not a tool script_tools names")]}):
             with self.subTest(case=case):
                 self.assertFalse(self.passes(**case))
+
 
 if __name__ == "__main__":
     unittest.main()
