@@ -19,7 +19,7 @@ from ledger.records import Record
 from oracle import signals as S
 from oracle import answers as A
 from oracle.brake import Brake, brake
-from oracle.read import Inputs, Reading, compute
+from oracle.read import PATCH_LOG, Inputs, Reading, compute
 from oracle.signals import Repo, Signal, number
 
 _TIMEOUT_S = 600
@@ -82,9 +82,9 @@ def fetched(home: Path, answers: HostAnswers, full: str) -> Repo:
 def _patch_log(home: Path, docs: str) -> str:
     clone = Path(home) / "repos" / docs.rpartition("/")[2]
     try:
-        return gitcmd.run(clone, "show", f"{_DOCS_REF}:general/PATCHES.md", timeout=_TIMEOUT_S).stdout
+        return gitcmd.run(clone, "show", f"{_DOCS_REF}:{PATCH_LOG}", timeout=_TIMEOUT_S).stdout
     except (gitcmd.GitError, OSError) as exc:
-        raise ValueError(f"PATCHES.md cannot be read: {exc}") from exc
+        raise ValueError(f"{PATCH_LOG} cannot be read: {exc}") from exc
 
 
 def read(home: Path, settings: dict, answers: HostAnswers, records: list[Record] | None, now: str,

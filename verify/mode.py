@@ -16,7 +16,7 @@ from oracle.plans import RULING, Iteration
 from verify.control import Mode
 
 FIVE = 5
-_BRANCH = re.compile(r"\Avadgr/(\d+)\.(\d+)/(.+)\Z")
+_BRANCH = re.compile(r"\Avadgr/([0-9]+)\.([0-9]+)/(.+)\Z")
 # A comment, or a review not yet sent, decides nothing; any other state, even one not known
 # here, ends an earlier approval.
 _UNDECIDED = ("COMMENTED", "PENDING")

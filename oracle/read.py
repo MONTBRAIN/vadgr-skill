@@ -12,6 +12,7 @@ from oracle.defects import defects
 from oracle.plans import iterations
 
 _CANDIDATE = ".github/workflows/candidate.yml"
+PATCH_LOG = "general/PATCHES.md"     # in the documents, read by the host and by the fetch job
 
 
 @dataclass(frozen=True)
@@ -25,7 +26,7 @@ class Reading:
 class Inputs:
     products: tuple             # each product's Repo
     plan: str                   # the text of PLANS.md
-    patch_log: str              # the text of general/PATCHES.md
+    patch_log: str              # the text of PATCH_LOG
     now: str
     first_seen: dict | None     # (repository, tag) -> when an untimed tag was first seen; None counts it now
 
@@ -56,4 +57,4 @@ def compute(answers: Answers, inputs: Inputs, extra=()) -> Reading:
     return Reading(tuple(defects(timed)), untimed, inputs.now)
 
 
-__all__ = ["Inputs", "Reading", "compute"]
+__all__ = ["PATCH_LOG", "Inputs", "Reading", "compute"]

@@ -9,8 +9,12 @@ from tests.test_effects_run import HOST
 from tests.test_verify_control import host_map
 from tests.test_verify_parts import BOOK
 
+from tests.github_from_git import GitHubFromGit
+
 from obligations import heads
 from verify import cells as C
+from verify.record import Recorder, read
+from verify.replay import manifest
 from verify.parts import PLATFORMS, parse
 from verify.records import Record
 
@@ -312,6 +316,24 @@ class EvidenceTreeTests(unittest.TestCase):
         git(self.tree, "update-index", "--add", "--cacheinfo", f"160000,{head},{self.FOLDER}module")
         git(self.tree, "commit", "-q", "-m", "a submodule")
         self.assertEqual(self.same(git(self.tree, "rev-parse", "HEAD").stdout.strip(), files), "")
+
+    def test_the_blob_ids_of_a_fetched_tree_give_the_gates_answer(self):
+        files = self.evidence()
+        head = self.commit(files)
+        later = self.commit({**files, f"{self.FOLDER}linux/A1.txt": b"changed\n"})
+        store = self.tree.parent / f"{self.tree.name}-store"
+        self.addCleanup(discard, store)
+        rec = Recorder(store, GitHubFromGit({"ORG/docs": (self.tree, "master")}))
+        for commit in (head, later):
+            tree = rec.ask(f"repos/ORG/docs/git/commits/{commit}").body["tree"]["sha"]
+            rec.ask(f"repos/ORG/docs/git/trees/{tree}?recursive=1")
+        record = read(store, rec.close({"repository": "ORG/docs", "id": 1, "attempt": 1, "sha": head,
+                                        "started": "2026-12-08T00:00:00Z"}, head))
+        for commit, answer in ((head, ""), (later, "not committed: linux A1")):
+            with self.subTest(commit=commit):
+                fetched = {f.blob for p, f in manifest(record, "ORG/docs", commit).items() if p.startswith(self.FOLDER)}
+                self.assertEqual(C.evidence(self.rows, "item-1", Q, fetched), answer)
+                self.assertEqual(fetched, set(heads.blobs(self.tree, commit, self.FOLDER).values()))
 
     def test_an_empty_folder_holds_nothing(self):
         self.assertEqual(heads.blobs(self.tree, self.commit({"README.md": b"x\n"}), self.FOLDER), {})
