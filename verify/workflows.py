@@ -20,6 +20,8 @@ ALLS = frozenset({"read-all", "write-all"})
 COMMIT = re.compile(r"[0-9a-f]{40}")
 EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
+ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+JDK_FILE = ("jdkfile", "jdk-file")
 # The keys GitHub's workflow syntax reads; a file with any other is one GitHub refuses to run.
 TOP_KEYS = frozenset({"name", "run-name", "on", "permissions", "env", "defaults", "concurrency", "jobs"})
 JOB_KEYS = frozenset({"name", "permissions", "needs", "if", "runs-on", "snapshot", "environment", "concurrency", "outputs",
@@ -222,8 +224,28 @@ def _shape(doc: dict):
             if given is not None and not isinstance(given, dict):
                 raise _Shape(f"{skey}.with", "must be a mapping")
             if isinstance(given, dict):
-                _string(given, "script", f"{skey}.with")
+                seen = {}
+                for k in given:
+                    if fold(k) in seen:
+                        raise _Shape(f"{skey}.with", f"keys {seen[fold(k)]} and {k} differ only in case")
+                    seen[fold(k)] = k
+                script = with_key(given, "script")
+                if script is not None:
+                    _string(given, script, f"{skey}.with")
     return events, jobs
+
+
+def fold(name) -> str:
+    """A with key as GitHub reads it: it hands an action its inputs by name with case ignored.
+
+    Only ASCII folds, because Python's case functions and the runner's differ outside it; set one refuses a
+    key outside ASCII."""
+    return str(name).translate(ASCII_LOWER)
+
+
+def with_key(given: dict, name: str):
+    """The key of a step's with that GitHub reads as the input name, or None."""
+    return next((k for k in given if fold(k) == name), None)
 
 
 def _levels(p, key: str) -> list:
@@ -292,10 +314,18 @@ def _set_one(doc: dict, jobs: dict, rules: Rules) -> list:
                 if step.get(field) is not None:
                     out += _expressions(step[field], f"{key}.{field}", rules)
             given = step.get("with") or {}
-            if given.get("script") is not None:
-                out += _expressions(given["script"], f"{key}.with.script", rules)
-            if "cache" in given:
-                out.append(f"{key}.with.cache: a cache is not allowed in set one")
+            out += [f"{key}.with.{k}: a key that holds a character outside ASCII" for k in given if not str(k).isascii()]
+            script = with_key(given, "script")
+            if script is not None and given[script] is not None:
+                out += _expressions(given[script], f"{key}.with.{script}", rules)
+            cache = with_key(given, "cache")
+            if cache is not None:
+                out.append(f"{key}.with.{cache}: a cache is not allowed in set one")
+            named = [with_key(given, n) for n in JDK_FILE]
+            distribution = with_key(given, "distribution")
+            if distribution is not None and fold(given[distribution]) == "jdkfile":
+                named.append(distribution)
+            out += [f"{key}.with.{k}: installs a file of the workspace as the JDK" for k in named if k is not None]
             action = step.get("uses")
             if action is None or action.startswith("./"):
                 continue
