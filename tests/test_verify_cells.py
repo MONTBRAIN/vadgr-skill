@@ -1,10 +1,15 @@
+import hashlib
+import tempfile
 import unittest
 from dataclasses import replace
+from pathlib import Path
 
+from tests.support import discard, git
 from tests.test_effects_run import HOST
 from tests.test_verify_control import host_map
 from tests.test_verify_parts import BOOK
 
+from obligations import heads
 from verify import cells as C
 from verify.parts import PLATFORMS, parse
 from verify.records import Record
@@ -75,13 +80,23 @@ class StateTests(unittest.TestCase):
 def proved(platform, part, q=Q, ids=None, result="pass", at="2026-12-01T00:00:01Z"):
     """A result of every cell of a part, each naming one file of evidence."""
     each = {i: {"result": "pass" if ids is None or i in ids else "elsewhere", "observed": "x",
-                "evidence": [{"name": f"{i}.txt", "sha256": evidence(platform, i)}]} for i in parse(BOOK).parts()[part]}
+                "evidence": [{"name": f"{i}.txt", "sha256": evidence(platform, i), "blob": blob(platform, i)}]} for i in parse(BOOK).parts()[part]}
     one = rec(part=part, platform=platform, result=result, q=q, at=at, each=each)
     return replace(one, body={**one.body, "artifact": "a" * 64}) if platform == "wsl" else one
 
 
 def evidence(platform, cell):
-    return f"{platform}{cell}".encode().hex().ljust(64, "0")[:64]
+    return hashlib.sha256(content(platform, cell)).hexdigest()
+
+
+def blob(platform, cell):
+    """The git blob id of the file, as git derives it."""
+    data = content(platform, cell)
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def content(platform, cell):
+    return f"{platform}{cell}\r\n".encode()
 
 
 def built(q=Q):
@@ -170,22 +185,153 @@ class ClosingTests(unittest.TestCase):
         self.assertEqual(self.closing(rows), "2 of 3 closing passes")
 
 
-class EvidenceTests(unittest.TestCase):
+def git_blob(data):
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+# The bytes of the .gitattributes that every evidence folder holds, so git stores its files as written.
+ATTRIBUTES = b"* -text\n"
+CONVERTED = "the evidence folder stores its files with line conversion: it needs a .gitattributes of '* -text' first"
+
+
+class EvidenceRuleTests(unittest.TestCase):
     def setUp(self):
         self.rows = [proved("windows", "A", ids=["A1"]), proved("linux", "A", ids=["A1"])]
-        self.files = {evidence(p, c) for p in ("windows", "linux") for c in ("A1", "AW2")}
+        self.files = {blob(p, c) for p in ("windows", "linux") for c in ("A1", "AW2")} | {git_blob(ATTRIBUTES)}
 
     def evidence(self, records, committed, q=Q):
         return C.evidence(records, "item-1", q, committed)
 
-    def test_every_file_that_a_result_names_is_committed(self):
+    def changed(self, platform, cell, **row):
+        """The rows with the evidence row of that cell changed; a value None drops its key."""
+        rows = []
+        for r in self.rows:
+            if r.body["platform"] == platform:
+                one = {k: v for k, v in {**r.body["cells"][cell]["evidence"][0], **row}.items() if v is not None}
+                r = replace(r, body={**r.body, "cells": {**r.body["cells"], cell: {**r.body["cells"][cell], "evidence": [one]}}})
+            rows.append(r)
+        return rows
+
+    def test_every_blob_that_a_result_names_is_in_the_evidence_tree(self):
         self.assertEqual(self.evidence(self.rows, self.files), "")
 
     def test_one_that_is_missing_or_changed(self):
-        self.assertEqual(self.evidence(self.rows, self.files - {evidence("linux", "A1")}), "not committed: linux A1")
+        self.assertEqual(self.evidence(self.rows, self.files - {blob("linux", "A1")}), "not committed: linux A1")
+
+    def test_the_sha256_of_a_committed_file_is_no_blob_id(self):
+        sha = {evidence(p, c) for p in ("windows", "linux") for c in ("A1", "AW2")} | {git_blob(ATTRIBUTES)}
+        self.assertEqual(self.evidence(self.rows, sha), "not committed: linux A1, linux AW2, windows A1, windows AW2")
+
+    def test_a_folder_with_no_attribute_file_is_refused(self):
+        self.assertEqual(self.evidence(self.rows, self.files - {git_blob(ATTRIBUTES)}), CONVERTED)
+        self.assertEqual(self.evidence(self.rows, {git_blob(b"* -text\r\n"), git_blob(b"* text\n")} | self.files - {git_blob(ATTRIBUTES)}),
+                         CONVERTED)
+
+    def test_the_attribute_file_is_asked_before_any_file_is_counted(self):
+        self.assertEqual(self.evidence(self.rows, set()), CONVERTED)
+        self.assertEqual(self.evidence(self.rows, set(), q="e" * 64), "no result of this head names any evidence")
+
+    def test_a_row_with_no_blob_id_is_recorded_again(self):
+        got = self.evidence(self.changed("linux", "AW2", blob=None), self.files)
+        self.assertEqual(got, "recorded with no git blob id beside its sha256, so its host records it again: linux AW2")
+
+    def test_a_blob_id_or_a_sha256_of_another_shape_is_recorded_again(self):
+        good = blob("linux", "A1")
+        for row in ({"blob": good.upper()}, {"blob": good[:39]}, {"blob": good + "0"}, {"blob": f"{good}\n"}, {"blob": 5},
+                    {"sha256": None}, {"sha256": evidence("linux", "A1")[:63]}, {"sha256": evidence("linux", "A1").upper()}):
+            got = self.evidence(self.changed("linux", "A1", **row), self.files | {row.get("blob")} - {None, 5})
+            self.assertEqual(got, "recorded with no git blob id beside its sha256, so its host records it again: linux A1", row)
+
+    def test_an_evidence_row_that_is_no_object_is_recorded_again(self):
+        rows = [replace(r, body={**r.body, "cells": {**r.body["cells"], "A1": {**r.body["cells"]["A1"], "evidence": ["a.txt"]}}})
+                for r in self.rows]
+        self.assertTrue(self.evidence(rows, self.files).startswith("recorded with no git blob id"))
 
     def test_no_result_of_this_head_is_no_pass(self):
         self.assertEqual(self.evidence(self.rows, self.files, q="e" * 64), "no result of this head names any evidence")
+
+    def test_the_blob_id_is_what_git_derives_from_the_bytes(self):
+        temp = Path(tempfile.mkdtemp(prefix="vadgr-blob-"))
+        self.addCleanup(discard, temp)
+        git(temp, "init", "-q")
+        for data in (b"", b"exit 0\n", content("linux", "A1"), bytes(range(256)), ATTRIBUTES):
+            (temp / "f").write_bytes(data)
+            self.assertEqual(C.blob(data), git(temp, "hash-object", "--no-filters", "f").stdout.strip(), data)
+
+
+class EvidenceTreeTests(unittest.TestCase):
+    """The host's gate reads the blob ids from git ls-tree of the evidence folder, on a real
+    repository, and gives the rule's answer over the ids of the same files."""
+
+    FOLDER = "e2e_evidence/vadgr-0.5.0/"
+
+    def setUp(self):
+        self.tree = Path(tempfile.mkdtemp(prefix="vadgr-evidence-"))
+        self.addCleanup(discard, self.tree)
+        git(self.tree, "init", "-q")
+        git(self.tree, "config", "core.autocrlf", "false")
+        self.rows = [proved("windows", "A", ids=["A1"]), proved("linux", "A", ids=["A1"])]
+
+    def evidence(self, attributes=True):
+        """The evidence files of every cell, with CRLF line ends, and the folder's attribute file."""
+        files = {f"{self.FOLDER}{p}/{c}.txt": content(p, c) for p in ("windows", "linux") for c in ("A1", "AW2")}
+        return {**files, f"{self.FOLDER}.gitattributes": ATTRIBUTES} if attributes else files
+
+    def commit(self, files: dict[str, bytes]) -> str:
+        for name, data in files.items():
+            (self.tree / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.tree / name).write_bytes(data)
+        git(self.tree, "add", "-A")
+        git(self.tree, "commit", "-q", "-m", "x")
+        return git(self.tree, "rev-parse", "HEAD").stdout.strip()
+
+    def same(self, head: str, files: dict[str, bytes]) -> str:
+        listed = heads.blobs(self.tree, head, self.FOLDER)
+        self.assertEqual(listed, {n: git_blob(d) for n, d in files.items() if n.startswith(self.FOLDER)})
+        got = C.evidence(self.rows, "item-1", Q, set(listed.values()))
+        self.assertEqual(got, C.evidence(self.rows, "item-1", Q, {git_blob(d) for n, d in files.items() if n.startswith(self.FOLDER)}))
+        return got
+
+    def test_the_files_of_the_folder_at_that_commit(self):
+        files = self.evidence()
+        files["README.md"] = content("linux", "A1")
+        head = self.commit(files)
+        self.assertEqual(self.same(head, files), "")
+        changed = {**files, f"{self.FOLDER}linux/A1.txt": b"changed\n"}
+        later = self.commit(changed)
+        self.assertEqual(self.same(later, changed), "not committed: linux A1")
+        self.assertEqual(self.same(head, files), "")
+
+    def test_a_file_outside_the_folder_is_not_committed_evidence(self):
+        files = {n.replace("0.5.0", "0.4.0") if "linux/A1" in n else n: d for n, d in self.evidence().items()}
+        self.assertEqual(self.same(self.commit(files), files), "not committed: linux A1")
+
+    def test_a_submodule_in_the_folder_is_no_file(self):
+        files = self.evidence()
+        head = self.commit(files)
+        git(self.tree, "update-index", "--add", "--cacheinfo", f"160000,{head},{self.FOLDER}module")
+        git(self.tree, "commit", "-q", "-m", "a submodule")
+        self.assertEqual(self.same(git(self.tree, "rev-parse", "HEAD").stdout.strip(), files), "")
+
+    def test_an_empty_folder_holds_nothing(self):
+        self.assertEqual(heads.blobs(self.tree, self.commit({"README.md": b"x\n"}), self.FOLDER), {})
+
+    def test_a_clone_that_converts_line_ends_stores_the_files_as_written_under_the_attribute(self):
+        git(self.tree, "config", "core.autocrlf", "true")
+        files = self.evidence()
+        head = self.commit(files)
+        name = f"{self.FOLDER}linux/A1.txt"
+        self.assertIn(b"\r\n", files[name])
+        self.assertEqual(git(self.tree, "rev-parse", f"{head}:{name}").stdout.strip(), C.blob(files[name]))
+        self.assertEqual(self.same(head, files), "")
+
+    def test_a_clone_that_converts_line_ends_changes_the_files_without_it(self):
+        git(self.tree, "config", "core.autocrlf", "true")
+        files = self.evidence(attributes=False)
+        head = self.commit(files)
+        name = f"{self.FOLDER}linux/A1.txt"
+        self.assertNotEqual(git(self.tree, "rev-parse", f"{head}:{name}").stdout.strip(), C.blob(files[name]))
+        self.assertEqual(C.evidence(self.rows, "item-1", Q, set(heads.blobs(self.tree, head, self.FOLDER).values())), CONVERTED)
 
 
 if __name__ == "__main__":

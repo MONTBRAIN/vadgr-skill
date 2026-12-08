@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import hashlib
 import tarfile
 import tempfile
 from pathlib import Path
 
 from ledger import gitcmd
-from supervisor.scan import read_blobs
 from verify import cells
 from verify.cells import OUTSIDE
 
@@ -32,10 +30,15 @@ def changed(tree: Path, old: str, new: str) -> list[str]:
     return [path for path in _git(tree, "diff", "--name-only", "-z", "--no-renames", old, new) if not path.startswith(OUTSIDE)]
 
 
-def hashes(tree: Path, head: str, folder: str) -> set[str]:
-    """The hash of each file that that commit has in that folder."""
-    blobs = [row.partition("\t")[0].split()[2] for row in _git(tree, "ls-tree", "-r", "-z", head, "--", folder)]
-    return {hashlib.sha256(data).hexdigest() for data in read_blobs(tree, blobs)} if blobs else set()
+def blobs(tree: Path, head: str, folder: str) -> dict[str, str]:
+    """The git blob id of each file that that commit has in that folder, by its path. No file is read."""
+    found = {}
+    for row in _git(tree, "ls-tree", "-r", "-z", head, "--", folder):
+        meta, _, path = row.partition("\t")
+        _, kind, blob = meta.split()
+        if kind == "blob":
+            found[path] = blob
+    return found
 
 
 def export(tree: Path, head: str, folder: Path) -> None:
