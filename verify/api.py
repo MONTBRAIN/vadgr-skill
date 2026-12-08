@@ -90,10 +90,16 @@ def _request(method: str, path: str, payload: dict | None = None, accept: str = 
     try:
         with opener.open(request, timeout=TIMEOUT_S) as response:
             status, raw = response.getcode(), response.read(most + 1)
+            length = response.headers.get("Content-Length")
     except (OSError, http.client.HTTPException) as exc:
         return Answer(None, None, f"no answer ({type(exc).__name__})")
     if len(raw) > most:
         raise ValueError(f"{method} {path}: the body is over {most} bytes")
+    # A sized read can return fewer bytes, with no error, when the connection closes mid-body; a
+    # body shorter than its Content-Length is that, and no answer. A body with no Content-Length,
+    # as a chunked one, is read as before: its end is the stream's.
+    if length is not None and length.strip().isdigit() and len(raw) < int(length):
+        return Answer(None, None, "no answer (a body shorter than its Content-Length)")
     if accept != JSON:
         return Answer(status, raw, f"GitHub answered {status}")
     try:
