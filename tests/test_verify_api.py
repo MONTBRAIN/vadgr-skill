@@ -1,0 +1,459 @@
+"""The one way a set one job reaches GitHub, over a transport stand-in that never opens a connection."""
+
+import ast
+import dataclasses
+import http.client
+import inspect
+import io
+import json
+import os
+import socket
+import ssl
+import unittest
+import urllib.error
+import urllib.request
+import urllib.response
+from pathlib import Path
+from unittest import mock
+
+from verify import api
+
+SKILL = Path(__file__).resolve().parents[1]
+TOKEN = "stand-in.token_one"
+HEAD = ("0123456789abcdef" * 3)[:40]
+REPOS = {"vadgr": "MONTBRAIN/vadgr", "vadgr-docs": "MONTBRAIN/vadgr-docs"}
+PROXIES = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy",
+           "NO_PROXY", "no_proxy")
+
+
+@dataclasses.dataclass
+class Seen:
+    method: str
+    url: str
+    host: str
+    timeout: object
+    headers: dict
+    data: bytes | None
+
+
+class Body(io.BytesIO):
+    """A body that records the size each read asks for."""
+
+    def __init__(self, data, sizes):
+        super().__init__(data)
+        self.sizes = sizes
+
+    def read(self, size=-1):
+        self.sizes.append(size)
+        return super().read(size)
+
+
+class StandIn(urllib.request.HTTPSHandler):
+    """Answers each request from its list, in order, and records it and the size of each read. An
+    answer is a status, a body and headers, or an exception to raise."""
+
+    def __init__(self, *answers):
+        super().__init__()
+        self.answers = list(answers)
+        self.seen: list[Seen] = []
+        self.sizes: list = []
+
+    def https_open(self, req):
+        self.seen.append(Seen(req.get_method(), req.full_url, req.host, req.timeout,
+                              {k.lower(): v for k, v in req.header_items()}, req.data))
+        answer = self.answers.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        status, body, headers = answer
+        message = http.client.HTTPMessage()
+        for name, value in headers.items():
+            message[name] = value
+        response = urllib.response.addinfourl(Body(body, self.sizes), message, req.full_url, status)
+        response.msg = "stand-in"
+        return response
+
+
+def ok(body=None, status=200, headers=None):
+    return status, b"" if body is None else json.dumps(body).encode("utf-8"), headers or {}
+
+
+def passes():
+    return True
+
+
+class ApiTests(unittest.TestCase):
+    def setUp(self):
+        env = mock.patch.dict(os.environ, {"GH_TOKEN": TOKEN})
+        env.start()
+        self.addCleanup(env.stop)
+        for name in PROXIES:
+            os.environ.pop(name, None)
+        # Whatever goes wrong, nothing reaches a network.
+        net = mock.patch.object(socket.socket, "connect", side_effect=AssertionError("a connection was opened"))
+        net.start()
+        self.addCleanup(net.stop)
+
+    def answering(self, *answers) -> StandIn:
+        stand = StandIn(*answers)
+        seam = mock.patch.object(api, "transport", lambda: stand)
+        seam.start()
+        self.addCleanup(seam.stop)
+        return stand
+
+    def assertNoToken(self, text):
+        self.assertNotIn(TOKEN, text)
+        self.assertNotIn(TOKEN[4:], text)
+
+    # -- the path ---------------------------------------------------------------------------------
+
+    def test_a_path_of_another_shape_is_refused_before_any_request(self):
+        stand = self.answering()
+        for path in ("/repos/o/r", "repos//o/r", "repos/o/../r", "repos/o/r/..", "https://evil.example/x",
+                     "repos/o/r://x", "repos/o r", "repos/o/r\n", "repos/o/r\t", "repos/o/r#x",
+                     "repos/o/r;x", "repos/o/r@x", "repos/o/r\\x", "repos/o/r~x", "repos/o/r+x",
+                     "repos/o/r\u00e9", "repos/o/r\u0660", ""):
+            with self.subTest(path=path), self.assertRaises(ValueError) as caught:
+                api.get(path)
+            self.assertNoToken(str(caught.exception))
+        self.assertEqual(stand.seen, [])
+
+    def test_a_percent_sign_is_refused_before_any_request(self):
+        stand = self.answering()
+        for path in ("repos/o/r/contents/%2e%2e/x", "repos/o/r/rules/branches/a%2Fb", "repos/o/r/%252e", "repos/o/r%"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                api.get(path)
+        self.assertEqual(stand.seen, [])
+
+    def test_a_path_of_the_allowed_characters_goes_to_the_one_host(self):
+        stand = self.answering(ok({"a": 1}))
+        path = "repos/MONTBRAIN/vadgr-docs/pulls?state=closed&per_page=100&page=2,x_y.z-"
+        answer = api.get(path)
+        self.assertEqual(answer.status, 200)
+        self.assertEqual(stand.seen[0].url, f"https://api.github.com/{path}")
+        self.assertEqual(stand.seen[0].host, api.HOST)
+        self.assertEqual(api.HOST, "api.github.com")
+        self.assertEqual(stand.seen[0].method, "GET")
+
+    def test_the_transport_is_https_with_the_default_tls_context(self):
+        handler = api.transport()
+        self.assertIsInstance(handler, urllib.request.HTTPSHandler)
+        context = handler._context
+        self.assertIsInstance(context, ssl.SSLContext)
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
+
+    # -- redirects and proxies --------------------------------------------------------------------
+
+    def test_a_301_and_a_307_are_returned_as_their_status_and_not_followed(self):
+        for status in (301, 307):
+            with self.subTest(status=status):
+                stand = self.answering(ok({"m": "moved"}, status, {"Location": "https://elsewhere.example/x"}),
+                                       ok({"followed": True}))
+                answer = api.get("repos/o/r")
+                self.assertEqual(answer.status, status)
+                self.assertEqual(len(stand.seen), 1)
+                self.assertEqual(answer.body, {"m": "moved"})
+
+    def test_a_proxy_in_the_environment_is_not_used(self):
+        for name in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY"):
+            with self.subTest(name=name), mock.patch.dict(os.environ, {name: "http://proxy.example:8080"}):
+                stand = self.answering(ok({}))
+                api.get("repos/o/r")
+                self.assertEqual(stand.seen[0].host, "api.github.com")
+                self.assertEqual(stand.seen[0].url, "https://api.github.com/repos/o/r")
+
+    # -- the token --------------------------------------------------------------------------------
+
+    def test_no_token_raises_with_no_request(self):
+        stand = self.answering(ok({}))
+        del os.environ["GH_TOKEN"]
+        with self.assertRaises(ValueError):
+            api.get("repos/o/r")
+        self.assertEqual(stand.seen, [])
+
+    def test_a_token_with_a_character_no_token_has_raises_without_it(self):
+        stand = self.answering(ok({}))
+        for token in ("", "ab cd", "ab\ncd", "ab\r\nX-Other: 1", "ab\u00e9"):
+            with self.subTest(token=token), mock.patch.dict(os.environ, {"GH_TOKEN": token}):
+                with self.assertRaises(ValueError) as caught:
+                    api.get("repos/o/r")
+                if token:
+                    self.assertNotIn(token, str(caught.exception))
+        self.assertEqual(stand.seen, [])
+
+    def test_the_token_is_read_at_each_request_and_sent_as_a_bearer(self):
+        stand = self.answering(ok({}), ok({}))
+        api.get("repos/o/r")
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "stand-in.token_two"}):
+            api.get("repos/o/r")
+        self.assertEqual(stand.seen[0].headers["authorization"], f"Bearer {TOKEN}")
+        self.assertEqual(stand.seen[1].headers["authorization"], "Bearer stand-in.token_two")
+
+    def test_the_token_is_in_no_answer_and_no_error(self):
+        stand = self.answering(ok({"message": "Bad credentials"}, 401),
+                               OSError(f"refused with {TOKEN}"),
+                               (200, b"x" * 11, {}),
+                               (200, b"not json", {}))
+        first = api.get("repos/o/r")
+        self.assertNoToken(repr(first))
+        second = api.get("repos/o/r")
+        self.assertIsNone(second.status)
+        self.assertNoToken(repr(second))
+        for most in (10, api.MOST):
+            with self.assertRaises(ValueError) as caught:
+                api.get("repos/o/r", most=most)
+            self.assertNoToken(str(caught.exception))
+            self.assertNoToken(repr(caught.exception.__cause__))
+        self.assertEqual(len(stand.seen), 4)
+        for guard in (lambda: False, lambda: "yes"):
+            with self.assertRaises(ValueError) as caught:
+                api.rerun(guard, REPOS, "MONTBRAIN/vadgr", 5)
+            self.assertNoToken(str(caught.exception))
+        with self.assertRaises(ValueError) as caught:
+            api.merge(passes, REPOS, "MONTBRAIN/vadgr", 7, HEAD.upper())
+        self.assertNoToken(str(caught.exception))
+
+    def test_no_module_that_holds_a_token_starts_a_process(self):
+        holders = []
+        for folder in ("verify", "oracle"):
+            for path in sorted((SKILL / folder).glob("*.py")):
+                text = path.read_text(encoding="utf-8")
+                tree = ast.parse(text)
+                imported = set()
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Import):
+                        imported |= {a.name for a in node.names}
+                    elif isinstance(node, ast.ImportFrom) and node.module:
+                        imported |= {node.module} | {f"{node.module}.{a.name}" for a in node.names}
+                if "GH_TOKEN" in text or "verify.api" in imported:
+                    holders.append(path.name)
+                    self.assertEqual({n for n in imported if n.split(".")[0] in ("subprocess", "pty")}, set(),
+                                     path.name)
+                    calls = {f"os.{n.attr}" for n in ast.walk(tree) if isinstance(n, ast.Attribute)
+                             and isinstance(n.value, ast.Name) and n.value.id == "os"
+                             and n.attr.startswith(("system", "popen", "exec", "spawn", "posix_spawn", "startfile"))}
+                    self.assertEqual(calls, set(), path.name)
+        self.assertIn("api.py", holders)
+
+    # -- the answer -------------------------------------------------------------------------------
+
+    def test_a_404_and_a_500_are_returned_with_their_status(self):
+        self.answering(ok({"message": "Not Found"}, 404), ok({"message": "Server Error"}, 500))
+        for status in (404, 500):
+            answer = api.get("repos/o/r")
+            self.assertEqual(answer.status, status)
+            self.assertEqual(answer.said, f"GitHub answered {status}")
+        self.assertIsInstance(answer.body, dict)
+
+    def test_no_answer_is_a_status_of_none(self):
+        self.answering(TimeoutError("timed out"), urllib.error.URLError("unreachable"),
+                       http.client.RemoteDisconnected("gone"))
+        for name in ("TimeoutError", "URLError", "RemoteDisconnected"):
+            answer = api.get("repos/o/r")
+            self.assertEqual((answer.status, answer.body), (None, None))
+            self.assertIn(name, answer.said)
+
+    def test_every_request_has_the_time_out(self):
+        stand = self.answering(ok({}), ok({}, 204))
+        api.get("repos/o/r")
+        api.rerun(passes, REPOS, "MONTBRAIN/vadgr", 5)
+        self.assertEqual([s.timeout for s in stand.seen], [api.TIMEOUT_S, api.TIMEOUT_S])
+        self.assertIsInstance(api.TIMEOUT_S, int)
+        self.assertGreater(api.TIMEOUT_S, 0)
+
+    def test_a_body_over_most_fails_the_reading_and_one_at_most_is_read(self):
+        self.answering((200, b'"' + b"x" * 8 + b'"', {}), (200, b'"' + b"x" * 9 + b'"', {}),
+                       (200, b"y" * 11, {}), (404, b"z" * 11, {}))
+        self.assertEqual(api.get("repos/o/r", most=10).body, "x" * 8)
+        for accept in (api.JSON, api.RAW, api.JSON):
+            with self.assertRaises(ValueError):
+                api.get("repos/o/r", accept=accept, most=10)
+
+    def test_no_read_asks_for_more_than_most_and_one_byte(self):
+        stand = self.answering((200, b"y" * 50, {}), ok({"a": 1}))
+        with self.assertRaises(ValueError):
+            api.get("repos/o/r", accept=api.RAW, most=10)
+        api.get("repos/o/r", most=10)
+        self.assertTrue(stand.sizes)
+        for size in stand.sizes:
+            self.assertIsInstance(size, int)
+            self.assertGreaterEqual(size, 0)
+            self.assertLessEqual(size, 11)
+
+    def test_most_is_a_positive_whole_number(self):
+        stand = self.answering()
+        for most in (0, -1, 1.5, True, "10"):
+            with self.subTest(most=most), self.assertRaises(ValueError):
+                api.get("repos/o/r", most=most)
+        self.assertEqual(stand.seen, [])
+
+    def test_no_header_is_in_an_answer(self):
+        self.assertEqual([f.name for f in dataclasses.fields(api.Answer)], ["status", "body", "said"])
+        link = '<https://api.github.com/repos/o/r/pulls?page=2>; rel="next"'
+        self.answering(ok([{"n": 1}], headers={"Link": link, "X-Secret-Header": "kept-out"}))
+        answer = api.get("repos/o/r/pulls?per_page=100&page=1")
+        self.assertEqual(answer, api.Answer(200, [{"n": 1}], "GitHub answered 200"))
+        self.assertNotIn("page=2", repr(answer))
+        self.assertNotIn("kept-out", repr(answer))
+
+    def test_json_is_parsed_and_a_raw_or_diff_body_is_bytes(self):
+        stand = self.answering(ok({"a": [1]}), (200, b"raw \x00 bytes", {}), (200, b"diff --git a b", {}),
+                               ok(status=204))
+        self.assertEqual(api.get("repos/o/r").body, {"a": [1]})
+        self.assertEqual(api.get("repos/o/r/contents/x", accept=api.RAW).body, b"raw \x00 bytes")
+        self.assertEqual(api.get("repos/o/r/pulls/1", accept=api.DIFF).body, b"diff --git a b")
+        self.assertIsNone(api.get("repos/o/r").body)
+        self.assertEqual([s.headers["accept"] for s in stand.seen], [api.JSON, api.RAW, api.DIFF, api.JSON])
+
+    def test_a_json_body_that_does_not_parse_fails_the_reading_of_a_2xx(self):
+        self.answering((200, b"<html>", {}), (204, b"<html>", {}))
+        for _ in range(2):
+            with self.assertRaises(ValueError):
+                api.get("repos/o/r")
+
+    def test_a_json_body_that_does_not_parse_keeps_the_status_outside_2xx(self):
+        self.answering((502, b"<html>bad gateway</html>", {}), (404, b"<html>", {}), (301, b"moved", {}))
+        for status in (502, 404, 301):
+            self.assertEqual(api.get("repos/o/r"), api.Answer(status, None, f"GitHub answered {status}"))
+
+    def test_another_media_type_is_refused_before_any_request(self):
+        stand = self.answering()
+        for accept in ("text/html", "application/vnd.github.raw+json\r\nX-A: b", ""):
+            with self.subTest(accept=accept), self.assertRaises(ValueError):
+                api.get("repos/o/r", accept=accept)
+        self.assertEqual(stand.seen, [])
+
+    # -- the writes -------------------------------------------------------------------------------
+
+    def writes(self):
+        """Each write with good fields, and what it must send."""
+        return {
+            "merge": (lambda g: api.merge(g, REPOS, "MONTBRAIN/vadgr", 7, HEAD),
+                      "PUT", "repos/MONTBRAIN/vadgr/pulls/7/merge", {"sha": HEAD, "merge_method": "squash"}),
+            "tag": (lambda g: api.tag(g, REPOS, "MONTBRAIN/vadgr", "v0.5.10", HEAD),
+                    "POST", "repos/MONTBRAIN/vadgr/git/refs", {"ref": "refs/tags/v0.5.10", "sha": HEAD}),
+            "dispatch": (lambda g: api.dispatch(g, REPOS, "MONTBRAIN/vadgr", "master"),
+                         "POST", "repos/MONTBRAIN/vadgr/actions/workflows/candidate.yml/dispatches",
+                         {"ref": "master"}),
+            "rerun": (lambda g: api.rerun(g, REPOS, "MONTBRAIN/vadgr", 123456789),
+                      "POST", "repos/MONTBRAIN/vadgr/actions/runs/123456789/rerun-failed-jobs", None),
+            "check_run": (lambda g: api.check_run(g, REPOS, "MONTBRAIN/vadgr-docs", HEAD, "failure", "fail",
+                                                  "two findings"),
+                          "POST", "repos/MONTBRAIN/vadgr-docs/check-runs",
+                          {"name": "review", "head_sha": HEAD, "status": "completed", "conclusion": "failure",
+                           "output": {"title": "fail", "summary": "two findings"}}),
+        }
+
+    def test_each_write_sends_its_fixed_method_path_and_fields(self):
+        for name, (call, method, path, payload) in self.writes().items():
+            with self.subTest(write=name):
+                stand = self.answering(ok({"done": True}, 201))
+                answer = call(passes)
+                self.assertEqual(answer.status, 201)
+                self.assertEqual(len(stand.seen), 1)
+                seen = stand.seen[0]
+                self.assertEqual((seen.method, seen.url), (method, f"https://api.github.com/{path}"))
+                self.assertEqual(json.loads(seen.data) if seen.data else None, payload)
+                self.assertEqual(seen.headers["authorization"], f"Bearer {TOKEN}")
+                self.assertEqual(seen.timeout, api.TIMEOUT_S)
+
+    def test_a_guard_that_fails_sends_nothing(self):
+        def raises():
+            raise RuntimeError("the tip moved")
+
+        for name, (call, *_) in self.writes().items():
+            for guard in (lambda: False, lambda: None, lambda: "yes", lambda: 1, raises):
+                with self.subTest(write=name, guard=guard):
+                    stand = self.answering(ok({}, 201))
+                    with self.assertRaises((ValueError, RuntimeError)):
+                        call(guard)
+                    self.assertEqual(stand.seen, [])
+
+    def test_the_guard_is_called_before_anything_else(self):
+        order = []
+        stand = self.answering(ok({}, 201))
+
+        def guard():
+            order.append(len(stand.seen))
+            return True
+
+        for name, (call, *_) in self.writes().items():
+            with self.subTest(write=name):
+                stand.answers.append(ok({}, 201))
+                call(guard)
+        self.assertEqual(order, [0, 1, 2, 3, 4])
+
+    def test_a_field_off_its_pattern_is_refused_and_nothing_is_sent(self):
+        bad = {
+            "repository": [
+                lambda: api.merge(passes, REPOS, "MONTBRAIN/other", 7, HEAD),
+                lambda: api.merge(passes, REPOS, "vadgr", 7, HEAD),
+                lambda: api.tag(passes, {"x": "MONTBRAIN/../x"}, "MONTBRAIN/../x", "v1.2.3", HEAD),
+                lambda: api.tag(passes, {"x": "o/r?x=1"}, "o/r?x=1", "v1.2.3", HEAD),
+                lambda: api.dispatch(passes, {"x": "o/r/actions"}, "o/r/actions", "main"),
+                lambda: api.rerun(passes, {"x": "o"}, "o", 5),
+                lambda: api.check_run(passes, REPOS, None, HEAD, "success", "pass", "ok"),
+                lambda: api.check_run(passes, ["MONTBRAIN/vadgr"], "MONTBRAIN/vadgr", HEAD, "success", "pass", "ok"),
+            ],
+            "pull request number": [
+                lambda n=n: api.merge(passes, REPOS, "MONTBRAIN/vadgr", n, HEAD) for n in (0, -7, True, "7", 7.0, None)
+            ],
+            "run id": [
+                lambda n=n: api.rerun(passes, REPOS, "MONTBRAIN/vadgr", n) for n in (0, -1, False, "5", 5.5)
+            ],
+            "commit id": [
+                lambda c=c: api.merge(passes, REPOS, "MONTBRAIN/vadgr", 7, c) for c in
+                (HEAD.upper(), HEAD[:39], HEAD + "0", HEAD[:39] + "g", None, "", "\u0660" * 40)
+            ] + [
+                lambda: api.tag(passes, REPOS, "MONTBRAIN/vadgr", "v1.2.3", HEAD[:7]),
+                lambda: api.check_run(passes, REPOS, "MONTBRAIN/vadgr", "main", "success", "pass", "ok"),
+            ],
+            "tag": [
+                lambda t=t: api.tag(passes, REPOS, "MONTBRAIN/vadgr", t, HEAD) for t in
+                ("1.2.3", "v1.2", "v1.2.3.4", "v01.2.3", "v1.02.3", "v1.2.03", "v1.2.3-rc1", "V1.2.3",
+                 "v\u0661.2.3", "x", "", None, "v1.2.3\n")
+            ],
+            "branch": [
+                lambda b=b: api.dispatch(passes, REPOS, "MONTBRAIN/vadgr", b) for b in
+                ("", "a/b", "a..b", "-x", "refs/heads/main", HEAD, "a b", "main\n", None)
+            ],
+            "check run": [
+                lambda c=c: api.check_run(passes, REPOS, "MONTBRAIN/vadgr", HEAD, c, "pass", "ok") for c in
+                ("neutral", "skipped", "success\n", "", None)
+            ] + [
+                lambda: api.check_run(passes, REPOS, "MONTBRAIN/vadgr", HEAD, "success", "", "ok"),
+                lambda: api.check_run(passes, REPOS, "MONTBRAIN/vadgr", HEAD, "success", "pass", ""),
+                lambda: api.check_run(passes, REPOS, "MONTBRAIN/vadgr", HEAD, "success", None, "ok"),
+                lambda: api.check_run(passes, REPOS, "MONTBRAIN/vadgr", HEAD, "success", "pass",
+                                      "x" * (api.SUMMARY + 1)),
+                lambda: api.check_run(passes, REPOS, "MONTBRAIN/vadgr", HEAD, "success", "x" * (api.TITLE + 1), "ok"),
+            ],
+        }
+        stand = self.answering()
+        for field, calls in bad.items():
+            for k, call in enumerate(calls):
+                with self.subTest(field=field, case=k), self.assertRaises(ValueError) as caught:
+                    call()
+                self.assertNoToken(str(caught.exception))
+        self.assertEqual(stand.seen, [])
+
+    def test_the_longest_check_run_text_is_sent(self):
+        stand = self.answering(ok({}, 201))
+        api.check_run(passes, REPOS, "MONTBRAIN/vadgr", HEAD, "success", "t" * api.TITLE, "s" * api.SUMMARY)
+        self.assertEqual(json.loads(stand.seen[0].data)["output"],
+                         {"title": "t" * api.TITLE, "summary": "s" * api.SUMMARY})
+
+    def test_no_write_takes_a_method_or_a_path(self):
+        for name in ("get", "merge", "tag", "dispatch", "rerun", "check_run"):
+            params = set(inspect.signature(getattr(api, name)).parameters)
+            self.assertEqual(params & {"method", "url"}, set(), name)
+            if name != "get":
+                self.assertNotIn("path", params, name)
+                self.assertEqual(next(iter(inspect.signature(getattr(api, name)).parameters)), "guard", name)
+        public = {n for n, v in vars(api).items() if callable(v) and not n.startswith("_")
+                  and getattr(v, "__module__", None) == api.__name__}
+        self.assertEqual(public, {"get", "merge", "tag", "dispatch", "rerun", "check_run", "transport", "Answer"})
+
+
+if __name__ == "__main__":
+    unittest.main()
