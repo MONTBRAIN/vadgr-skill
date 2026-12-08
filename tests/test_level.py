@@ -12,7 +12,7 @@ from tests.control_support import ControlCase
 from tests.support import git
 from tests.test_commands_stop import HostCase
 
-from commands import host, level
+from commands import level
 from gates import mode as M
 from ledger.control import CEILING, MODE, ceiling_of, mode_of
 from owner import level as owner_level

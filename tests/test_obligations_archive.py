@@ -6,7 +6,6 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.support import git
 from tests.test_effects_run import HOST
 from tests.test_obligations_handoff import WSL, HandoffCase, Other
 

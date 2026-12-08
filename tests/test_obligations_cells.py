@@ -3,10 +3,8 @@ import hashlib
 import io
 import json
 import unittest
-from pathlib import Path
 from unittest import mock
 
-from tests.support import git
 from tests.test_effects_run import HOST
 from tests.test_gates_plan import TOKEN
 from tests.test_obligations_owed import RaiseCase
