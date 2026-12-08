@@ -11,6 +11,7 @@ from verify.parts import PLATFORMS, Runbook
 from verify.records import Record
 
 SHA = re.compile(r"\A[0-9a-f]{64}\Z")
+BLOB = re.compile(r"\A[0-9a-f]{40}\Z")
 _FILE = re.compile(r"\A[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
 
 _FIELDS = {"platform": str, "head": str, "qualified": str, "part": str, "result": str, "cells": dict, "definitions": dict}
@@ -141,14 +142,29 @@ def closing(book: Runbook, records: list[Record], item: str, qualified: str, hos
     return ""
 
 
+def blob(data: bytes) -> str:
+    """The git blob id of those bytes, as `git hash-object --no-filters` gives it."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def _whole_evidence(one: object) -> bool:
+    return isinstance(one, dict) and isinstance(one.get("sha256"), str) and bool(SHA.match(one["sha256"])) \
+        and isinstance(one.get("blob"), str) and bool(BLOB.match(one["blob"]))
+
+
 def evidence(records: list[Record], item: str, qualified: str, committed: set[str]) -> str:
-    """Every file that a result of that head names is committed, by the sha256 of its bytes."""
-    named = [(platform, name, one["sha256"]) for platform in PLATFORMS
+    """Every file that a result of that head names is committed, by its git blob id: committed
+    holds the blob ids of the files of the evidence folder at the evidence commit. A row with no
+    blob id beside its sha256 is refused, and its host records the part again."""
+    named = [(f"{platform} {cell}", one) for platform in PLATFORMS
              for body in newest_results(records, item, platform, qualified).values()
-             for name, row in body["cells"].items() for one in row["evidence"]]
+             for cell, row in body["cells"].items() for one in row["evidence"]]
     if not named:
         return "no result of this head names any evidence"
-    left = sorted({f"{platform} {name}" for platform, name, sha in named if sha not in committed})
+    old = sorted({who for who, one in named if not _whole_evidence(one)})
+    if old:
+        return "recorded with no git blob id beside its sha256, so its host records it again: " + ", ".join(old)
+    left = sorted({who for who, one in named if one["blob"] not in committed})
     if left:
         return "not committed: " + ", ".join(left)
     return ""

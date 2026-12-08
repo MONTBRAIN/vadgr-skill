@@ -62,7 +62,7 @@ def _evidence(folder: Path, scanner: Scanner, named: object) -> list[dict]:
         why = scanner.found(path.name, data)
         if why is not None:
             raise Unjudged(why)
-        kept.append({"name": place.as_posix(), "sha256": hashlib.sha256(data).hexdigest()})
+        kept.append({"name": place.as_posix(), "sha256": hashlib.sha256(data).hexdigest(), "blob": rules.blob(data)})
     same = carry.case_clash([one["name"] for one in kept])
     if same is not None:
         raise Unjudged(f"{same} is one file on Windows and macOS with another name")
@@ -164,7 +164,7 @@ class Cells:
         if not found or found[0].item != self.item.item or found[0].repo != self.desk.config.home_repo.rpartition("/")[2]:
             raise Unjudged(f"{docs_key} is no worktree of the documents of this item")
         folder = f"e2e_evidence/{self.item.repo.rpartition('/')[2]}-{self.item.minor}/"
-        committed = heads.hashes(Path(found[0].path), "HEAD", folder)
+        committed = heads.blobs(Path(found[0].path), "HEAD", folder)
         why = rules.evidence(self.records, self.item.item, self.qualified, committed)
         if why:
             raise Refused(why)

@@ -285,6 +285,13 @@ class EvidenceTreeTests(unittest.TestCase):
         files = {n.replace("0.5.0", "0.4.0") if "linux/A1" in n else n: d for n, d in files.items()}
         self.assertEqual(self.same(self.commit(files), files), "not committed: linux A1")
 
+    def test_a_submodule_in_the_folder_is_no_file(self):
+        files = {f"{self.FOLDER}{p}/{c}.txt": content(p, c) for p in ("windows", "linux") for c in ("A1", "AW2")}
+        head = self.commit(files)
+        git(self.tree, "update-index", "--add", "--cacheinfo", f"160000,{head},{self.FOLDER}module")
+        git(self.tree, "commit", "-q", "-m", "a submodule")
+        self.assertEqual(self.same(git(self.tree, "rev-parse", "HEAD").stdout.strip(), files), "")
+
     def test_an_empty_folder_holds_nothing(self):
         files = {"README.md": b"x\n"}
         self.assertEqual(heads.blobs(self.tree, self.commit(files), self.FOLDER), set())
