@@ -9,12 +9,12 @@ from tests.control_support import VERSION_ONE
 from tests.support import git
 from tests.test_effects_run import HOST, REPO
 from tests.test_gates_plan import TOKEN, PlanCase
-from tests.test_obligations_runbook import BOOK
+from tests.test_verify_parts import BOOK
 
 from gates import items
 from ledger import lease as L
 from obligations import heads, owed
-from obligations.runbook import PLATFORMS, parse
+from verify.parts import PLATFORMS, parse
 
 RULES = {"schema": 1, "repos": {"vadgr": [
     {"path": "^docs/.*\\.md$", "owes": [], "why": "no code"},
@@ -150,7 +150,7 @@ class RaiseTests(RaiseCase):
         self.assertEqual({r["qualified"] for r in rows.values()}, {heads.qualified(self.path, self.head)})
 
     def test_each_obligation_names_the_definitions_of_what_it_owes(self):
-        from obligations.runbook import parse
+        from verify.parts import parse
         self.owes()
         book = parse(BOOK)
         for row in (r for r in self.recorded() if r["what"] == "cells"):

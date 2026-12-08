@@ -1,0 +1,18 @@
+{
+ "python": "3.12",
+ "script_env": [
+  "GH_TOKEN"
+ ],
+ "script_expressions": [],
+ "script_modules": [],
+ "script_tools": [
+  "gh",
+  "git"
+ ],
+ "set_one_code": {
+  "vadgr-skill": [
+   "verify/",
+   "oracle/"
+  ]
+ }
+}

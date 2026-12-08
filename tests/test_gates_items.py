@@ -9,24 +9,11 @@ from tests.test_effects_run import HOST, OTHER, REPO, TokenCase
 from gates import items, mode
 from ledger.control import MODE
 from gates.items import REQUIRED, STATES, TRANSITIONS
-from ledger.records import Record
 
 TOKEN, HEAD, NEXT = "a" * 32, "1" * 40, "2" * 40
 
 
-def record(host, kind, body, n=0):
-    return Record(id=f"{host}-{kind}-{n}", host=host, kind=kind, at="2026-11-30T12:00:00Z", body=body)
-
-
 class MachineTests(unittest.TestCase):
-    def test_the_machine_is_the_one_of_the_design(self):
-        self.assertEqual(STATES, ("planned", "designed", "implementing", "gated", "proving", "ready", "merged", "released", "closed",
-                                  "blocked"))
-        self.assertEqual({(a, b) for a, bs in TRANSITIONS.items() for b in bs}, {
-            ("planned", "designed"), ("designed", "implementing"), ("implementing", "gated"), ("gated", "proving"),
-            ("proving", "ready"), ("ready", "merged"), ("merged", "released"), ("released", "closed"),
-            ("gated", "implementing"), ("proving", "implementing"), ("ready", "implementing")})
-
     def test_every_move_forward_needs_something_and_every_move_back_needs_nothing(self):
         for a, bs in TRANSITIONS.items():
             for b in bs:
@@ -38,29 +25,6 @@ class MachineTests(unittest.TestCase):
         self.assertEqual(REQUIRED[("designed", "implementing")], ("design-review", "owner-design"))
         self.assertEqual(REQUIRED[("ready", "merged")], ("owner-merge", "merged-upstream"))
         self.assertEqual(REQUIRED[("merged", "released")], ("released-upstream",))
-
-
-class CurrentTests(unittest.TestCase):
-    def now(self, *records):
-        return items.current(list(records), "item-1")
-
-    def body(self, state, epoch=1, **kw):
-        return {"item": "item-1", "epoch": epoch, "state": state, "head": "", "from": "", "why": "", "phase": 1, "iteration": 14,
-                "repo": REPO, "minor": "0.4.9", **kw}
-
-    def test_the_last_one_of_the_newest_epoch(self):
-        got = self.now(record(HOST, "item", self.body("planned")), record(HOST, "item", self.body("designed")),
-                       record(OTHER, "item", self.body("implementing", 2)), record(HOST, "item", self.body("gated")))
-        self.assertEqual((got.state, got.epoch), ("implementing", 2))
-
-    def test_none_and_another_item(self):
-        self.assertIsNone(self.now())
-        self.assertIsNone(self.now(record(HOST, "item", {**self.body("planned"), "item": "item-2"})))
-
-    def test_one_that_cannot_be_read_is_an_error(self):
-        for change in ({"state": "done"}, {"epoch": "1"}, {"head": 5}, {"iteration": "x"}, {"repo": None}):
-            with self.assertRaises(ValueError):
-                self.now(record(HOST, "item", {**self.body("planned"), **change}))
 
 
 class ItemCase(TokenCase):

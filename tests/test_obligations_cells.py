@@ -3,80 +3,18 @@ import hashlib
 import io
 import json
 import unittest
-from dataclasses import replace
-from pathlib import Path
 from unittest import mock
 
-from tests.support import git
 from tests.test_effects_run import HOST
 from tests.test_gates_plan import TOKEN
 from tests.test_obligations_owed import RaiseCase
-from tests.test_obligations_runbook import BOOK
+from tests.test_verify_parts import BOOK
 
 from gates.items import REQUIRED
-from ledger.records import Record
-from obligations import cells, heads, owed, state
-from obligations.runbook import PLATFORMS, parse
+from obligations import cells, heads, owed
+from verify.parts import PLATFORMS, parse
 
 DEFS = {c.id: c.definition for c in parse(BOOK).cells}
-
-
-def rec(part="A", platform="windows", result="pass", q="q1", head="h1", at="2026-12-01T00:00:00Z", host=HOST, item="item-1", definitions=None,
-        each=None, **kw):
-    ids = parse(BOOK).parts()[part]
-    body = {"item": item, "epoch": 4, "platform": platform, "head": head, "qualified": q, "part": part, "result": result,
-            "cells": each or {i: {"result": "pass", "observed": "", "evidence": []} for i in ids},
-            "definitions": {i: DEFS[i] for i in ids} if definitions is None else definitions}
-    return Record(id=f"{at}{part}{platform}{result}", host=host, kind="cell", at=at, body=body, **kw)
-
-
-class StateTests(unittest.TestCase):
-    def test_the_newest_result_of_a_part_counts(self):
-        rows = [rec(at="2026-12-01T00:00:02Z", result="fail"), rec(at="2026-12-01T00:00:01Z")]
-        self.assertEqual(state.newest(rows, "item-1", "windows", "q1")["A"]["result"], "fail")
-        self.assertEqual(state.unproved(parse(BOOK), rows, "item-1", "windows", "q1", ["A"]), ["A"])
-        self.assertEqual(state.unproved(parse(BOOK), rows[1:], "item-1", "windows", "q1", ["A"]), [])
-
-    def test_another_head_platform_or_item_proves_nothing(self):
-        for kw in ({"q": "q2"}, {"platform": "linux"}, {"item": "item-2"}, {"result": "blocked"}):
-            self.assertEqual(state.unproved(parse(BOOK), [rec(**kw)], "item-1", "windows", "q1", ["A"]), ["A"], kw)
-
-    def test_a_changed_or_missing_definition_proves_nothing(self):
-        for definitions in ({**DEFS, "A1": "x"}, {"A1": DEFS["A1"]}):
-            self.assertEqual(state.unproved(parse(BOOK), [rec(definitions=definitions)], "item-1", "windows", "q1", ["A"]), ["A"])
-
-    def test_a_record_that_cannot_be_read_is_an_error(self):
-        for one in (rec(opaque=True), replace(rec(), body={"item": "item-1", "platform": "windows", "qualified": "q1"})):
-            with self.assertRaises(ValueError):
-                state.newest([one], "item-1", "windows", "q1")
-
-    def test_a_builder_that_an_earlier_epoch_asked_for_builds_nothing(self):
-        q = "f" * 64
-        archive = {"item": "item-1", "epoch": 3, "head": "h", "qualified": q, "name": "n.tar.gz", "place": f"artifacts/{q[:16]}/n.tar.gz",
-                   "sha256": "a" * 64, "size": 1}
-        asked = {"item": "item-1", "qualified": q, "what": "wsl-archive", "host": "vadgr-linux-01"}
-        rows = [Record(id="1", host="x", kind="assignment", at="2026-12-01T00:00:01Z", body={"item": "item-1", "epoch": 3, "host": HOST}),
-                Record(id="2", host=HOST, kind="obligation", at="2026-12-01T00:00:02Z", body={**asked, "epoch": 3}),
-                Record(id="3", host="vadgr-linux-01", kind="archive", at="2026-12-01T00:00:03Z", body=archive),
-                Record(id="4", host="x", kind="assignment", at="2026-12-01T00:00:04Z", body={"item": "item-1", "epoch": 4, "host": HOST})]
-        self.assertIsNone(state.archive(rows, "item-1", q))
-        rows.append(Record(id="5", host=HOST, kind="obligation", at="2026-12-01T00:00:05Z", body={**asked, "epoch": 4}))
-        self.assertEqual(state.archive(rows, "item-1", q).id, "3")
-
-    def test_the_last_head_that_was_proved(self):
-        rows = [rec(at="2026-12-01T00:00:01Z", q="q1", head="h1"), rec(at="2026-12-01T00:00:02Z", q="q1", head="h1b", part="CU"),
-                rec(at="2026-12-01T00:00:03Z", q="q2", head="h2")]
-        self.assertEqual(state.last_proved(rows[:2], "item-1", "windows"), ("h1b", DEFS))
-        self.assertEqual(state.last_proved(rows, "item-1", "windows"), ("h2", {i: DEFS[i] for i in ("A1", "AW2")}))
-        self.assertIsNone(state.last_proved(rows, "item-1", "macos"))
-
-    def test_a_failure_takes_back_what_it_is_of(self):
-        rows = [rec(at="2026-12-01T00:00:01Z"), rec(at="2026-12-01T00:00:02Z", part="CU"), rec(at="2026-12-01T00:00:03Z", part="CU", result="fail")]
-        self.assertEqual(state.last_proved(rows, "item-1", "windows")[1], {i: DEFS[i] for i in ("A1", "AW2")})
-
-    def test_a_failure_of_a_later_head_proves_no_head(self):
-        rows = [rec(at="2026-12-01T00:00:01Z"), rec(at="2026-12-01T00:00:02Z", q="q2", head="h2", result="fail")]
-        self.assertEqual(state.last_proved(rows, "item-1", "windows")[0], "h1")
 
 
 class CellCase(RaiseCase):

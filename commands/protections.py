@@ -9,13 +9,13 @@ import binascii
 import json
 import re
 from dataclasses import dataclass
-from datetime import date
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 from commands import probes
 from ledger.control import CEILING, ceiling_of
+from verify.control import RECORDED, settings  # noqa: F401  RECORDED is read by callers
 
 _API_TIMEOUT_S = 60
 _PAGE = 100
@@ -23,13 +23,6 @@ _SCOPES = {"repo", "workflow"}
 _LOCK = ("creation", "update", "deletion")
 _PR_FLAGS = ("require_code_owner_review", "dismiss_stale_reviews_on_push", "require_last_push_approval")
 _WORKFLOW_PATHS = {".github/workflows/**", ".github/workflows/**/*", ".github/**", ".github/**/*"}
-_REPOSITORY = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-
-# What a machine token cannot read, so the owner records the date he checked.
-RECORDED = ("bypass_actors", "collaborators", "members_cannot_create", "fork_workflows_read_only",
-            "store_actions_off", "secretless_trusts", "tailnet_copy_rule", "tailnet_host_policy",
-            "agent_login_dedicated")
 
 
 @dataclass(frozen=True)
@@ -73,57 +66,12 @@ class Api:
 
 # -- the owner's records ------------------------------------------------------
 
-def _record(view, path: str, keys: set[str]) -> tuple[dict | None, str]:
-    text = view.control_text(path)
-    if text is None:
-        return None, f"{path} is missing on the control branch"
-    try:
-        obj = json.loads(text)
-    except (ValueError, RecursionError):
-        return None, f"{path} is not valid JSON"
-    if not isinstance(obj, dict) or set(obj) != keys or type(obj["schema"]) is not int or obj["schema"] != 1:
-        return None, f"{path} must have exactly {', '.join(sorted(keys))}, with schema 1"
-    return obj, ""
-
-
-def _is_date(value: Any) -> bool:
-    if not isinstance(value, str) or not _DATE.match(value):
-        return False
-    try:
-        date.fromisoformat(value)
-    except ValueError:
-        return False
-    return True
-
-
 def check_records(view) -> tuple[dict | None, list[str]]:
     # No ceiling is the default, L4; one that cannot be read is a reason.
     why = ceiling_of(view.control_text(CEILING)).why
     reasons = [f"{why}: it must have exactly ceiling, frozen and schema 1, with a ceiling of L0 to L4"] if why else []
-
-    name = "authority/settings.json"
-    settings, why = _record(view, name, {"schema", "owner", "docs", "store", "skill", "products", "recorded"})
-    if settings is None:
-        return None, reasons + [why]
-    products = settings["products"]
-    repositories = [settings["docs"], settings["store"], settings["skill"],
-                    *(products if isinstance(products, list) else [])]
-    if not isinstance(settings["owner"], str) or not settings["owner"].strip():
-        return None, reasons + [f"{name}: owner is missing"]
-    if (not isinstance(products, list) or not products
-            or not all(isinstance(r, str) and _REPOSITORY.match(r) for r in repositories)
-            or len({r.lower() for r in repositories}) != len(repositories)):
-        return None, reasons + [f"{name}: docs, store, skill and products must be different repositories"]
-    recorded = settings["recorded"]
-    if not isinstance(recorded, dict):
-        return None, reasons + [f"{name}: recorded is not an object"]
-    for key in RECORDED:
-        if not _is_date(recorded.get(key)):
-            reasons.append(f"{name}: recorded.{key} has no date of the owner's check")
-    for key in recorded:
-        if key not in RECORDED:
-            reasons.append(f"{name}: a recorded setting is unknown")
-    return settings, reasons
+    found, more = settings(view.control_text("authority/settings.json"))
+    return found, reasons + more
 
 
 # -- reading lists, safely ------------------------------------------------------

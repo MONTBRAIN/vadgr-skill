@@ -124,7 +124,7 @@ def regressions(records: list[Record], releases: dict[tuple[str, str], str]) -> 
                 released[item.item] = item
     results: dict[str, dict[tuple[str, str], tuple[str, str]]] = {}
     for name in released:
-        # The oldest first by when each was written, as obligations/state.py reads them: records of
+        # The oldest first by when each was written, as verify/cells.py reads them: records of
         # several hosts come in no order of time.
         rows = [r for r in records if r.kind == "cell" and not r.opaque and r.body.get("item") == name
                 and isinstance(r.body.get("cells"), dict) and isinstance(r.body.get("definitions"), dict)]

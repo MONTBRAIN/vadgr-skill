@@ -9,8 +9,8 @@ from dataclasses import dataclass
 
 from ledger.lease import place as lease_place
 from ledger.records import Record
-from obligations import state
-from obligations.runbook import PLATFORMS
+from verify import cells
+from verify.parts import PLATFORMS
 
 _HEAD = re.compile(r"\A[0-9a-f]{40}\Z")
 _PLACE = re.compile(r"\A[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\Z")
@@ -51,7 +51,7 @@ def named(records: list[Record], me: str) -> list[Asked]:
             place = (r.kind, r.body["item"], r.body["what"], r.body.get("platform"))
             if _rebuild(records, r):
                 rebuild[place] = r
-            elif r.host == state.holder(records, r.body["item"], r.body["epoch"]):
+            elif r.host == cells.holder(records, r.body["item"], r.body["epoch"]):
                 newest[place] = r
     # What the WSL host refused is owed again, as long as the same head is asked for.
     for place, r in rebuild.items():
@@ -64,7 +64,7 @@ def _rebuild(records: list[Record], r: Record) -> bool:
     """The host that the holder asked for WSL cells of this head says that its archive is bad."""
     b = r.body
     return b["what"] == "wsl-archive" and bool(b.get("refused")) and any(
-        one.kind == "obligation" and not one.opaque and one.host == state.holder(records, b["item"], b["epoch"])
+        one.kind == "obligation" and not one.opaque and one.host == cells.holder(records, b["item"], b["epoch"])
         and (one.body.get("what"), one.body.get("platform"), one.body.get("host"), one.body.get("qualified")) == (
             "cells", "wsl", r.host, b["qualified"]) for one in records)
 
@@ -72,7 +72,7 @@ def _rebuild(records: list[Record], r: Record) -> bool:
 def _left(records: list[Record], me: str, r: Record) -> list[str]:
     b, mine = r.body, [one for one in records if one.host == me and not one.opaque and one.body.get("item") == r.body["item"]]
     if b["what"] == "cells":
-        now, want = state.newest(records, b["item"], b["platform"], b["qualified"]), b.get("definitions") or {}
+        now, want = cells.newest_results(records, b["item"], b["platform"], b["qualified"]), b.get("definitions") or {}
         return [part for part in b["parts"] if part not in now or now[part]["result"] != "pass"
                 or (part in want and now[part]["definitions"] != want[part])]
     if b["what"] == "wsl-archive":

@@ -25,17 +25,19 @@ from gates.repo import Context  # noqa: E402
 from ledger import gitcmd  # noqa: E402
 from ledger import lease as L  # noqa: E402
 from ledger.store import PushOutcome  # noqa: E402
-from obligations import carry, heads, state  # noqa: E402
+from obligations import carry, heads  # noqa: E402
 from obligations.archive import local as archive_path  # noqa: E402
 from obligations.handoff import context, find  # noqa: E402
 from obligations.named import Asked  # noqa: E402
 from obligations.owed import planned  # noqa: E402
-from obligations.runbook import PLATFORMS, Runbook  # noqa: E402
 from supervisor.scan import Scanner  # noqa: E402
 from supervisor.worktrees import Registry  # noqa: E402
+from verify import cells as rules  # noqa: E402
+from verify.cells import CLOSINGS  # noqa: E402,F401  read by callers
+from verify.parts import PLATFORMS  # noqa: E402
 
 RESULTS = ("pass", "fail", "blocked", "elsewhere")
-_OBSERVED, CLOSINGS = 2000, 3
+_OBSERVED = 2000
 
 
 def conducts(desk: Desk) -> bool:
@@ -96,7 +98,7 @@ class Cells:
 
     def record(self, part: str, results: Path, artifact: str) -> dict:
         platform = host_platform()
-        found = state.archive(self.records, self.item.item, self.qualified) if platform == "wsl" else None
+        found = rules.archive(self.records, self.item.item, self.qualified) if platform == "wsl" else None
         if platform == "wsl" and found is None:
             raise Unjudged("no producer for the WSL archive")
         if found is not None and artifact != found.body["sha256"]:
@@ -136,49 +138,25 @@ class Cells:
     def own(self) -> str:
         platform = host_platform()
         rows = [r.body for r in self.records if r.kind == "obligation" and not r.opaque and r.body.get("item") == self.item.item
-                and r.host == state.holder(self.records, self.item.item, self.item.epoch) and r.body.get("epoch") == self.item.epoch
+                and r.host == rules.holder(self.records, self.item.item, self.item.epoch) and r.body.get("epoch") == self.item.epoch
                 and r.body.get("what") == "cells" and r.body.get("platform") == platform and r.body.get("qualified") == self.qualified]
         if not rows:
             raise Refused("the obligations of this head are not raised")
-        left = state.unproved(self.book, self.records, self.item.item, platform, self.qualified, rows[-1]["parts"])
+        left = rules.unproved(self.book, self.records, self.item.item, platform, self.qualified, rows[-1]["parts"])
         if left:
             raise Refused(f"owed and not passed here: {', '.join(left)}")
         return ""
 
     def every(self) -> str:
-        left, ran = [], set()
-        for platform in PLATFORMS:
-            parts = self.book.owed(platform)
-            left += [f"{platform} {part}" for part in state.unproved(self.book, self.records, self.item.item, platform, self.qualified, parts)]
-            for body in state.newest(self.records, self.item.item, platform, self.qualified).values():
-                ran |= {name for name, row in body["cells"].items() if row.get("result") == "pass"}
-        if left:
-            raise Refused("not passed on this head: " + ", ".join(left))
-        parts = {part for platform in PLATFORMS for part in self.book.owed(platform)}
-        nobody = [cell.id for cell in self.book.cells if cell.part in parts and cell.id not in ran]
-        if nobody:
-            raise Refused("run by nobody: " + ", ".join(nobody))
-        approved = {(b.get("part"), b.get("platform"), b.get("why")) for b in (r.body for r in self.records if r.kind == "judgement" and not r.opaque)
-                    if b.get("what") == "not-needed" and b.get("item") == self.item.item}
-        alone = [f"{platform} {part}" for (part, platform), why in self.book.excluded.items() if (part, platform, why) not in approved]
-        if alone:
-            raise Refused("excluded and not approved: " + ", ".join(alone))
+        why = rules.every(self.book, self.records, self.item.item, self.qualified)
+        if why:
+            raise Refused(why)
         return ""
 
     def closing(self) -> str:
-        machines = {h["host_id"]: h["machine_id"] for h in (self.desk.view.host_map() or {"hosts": []})["hosts"]}
-        able = {h["machine_id"] for h in (self.desk.view.host_map() or {"hosts": []})["hosts"] if self.book.owed(h["platform"])}
-        rows = [r for r in self.records if r.kind == "closing" and not r.opaque and r.body.get("item") == self.item.item
-                and r.body.get("qualified") == self.qualified]
-        failed = [r.host for r in rows if r.body.get("result") != "pass"]
-        if failed:
-            raise Refused(f"a closing pass failed on this head: {', '.join(failed)}")
-        runs = {(r.host, r.body.get("run")) for r in rows}
-        if len(runs) < CLOSINGS:
-            raise Refused(f"{len(runs)} of {CLOSINGS} closing passes")
-        over = {machines.get(r.host) for r in rows} - {None}
-        if len(over) < min(CLOSINGS, len(able)):
-            raise Refused(f"the passes are of {len(over)} machines, and {len(able)} can run it")
+        why = rules.closing(self.book, self.records, self.item.item, self.qualified, self.desk.view.host_map() or {"hosts": []})
+        if why:
+            raise Refused(why)
         return ""
 
     def evidence(self, docs_key: str) -> str:
@@ -187,14 +165,9 @@ class Cells:
             raise Unjudged(f"{docs_key} is no worktree of the documents of this item")
         folder = f"e2e_evidence/{self.item.repo.rpartition('/')[2]}-{self.item.minor}/"
         committed = heads.hashes(Path(found[0].path), "HEAD", folder)
-        named = [(platform, name, one["sha256"]) for platform in PLATFORMS
-                 for body in state.newest(self.records, self.item.item, platform, self.qualified).values()
-                 for name, row in body["cells"].items() for one in row["evidence"]]
-        if not named:
-            raise Refused("no result of this head names any evidence")
-        left = sorted({f"{platform} {name}" for platform, name, sha in named if sha not in committed})
-        if left:
-            raise Refused("not committed: " + ", ".join(left))
+        why = rules.evidence(self.records, self.item.item, self.qualified, committed)
+        if why:
+            raise Refused(why)
         return ""
 
 

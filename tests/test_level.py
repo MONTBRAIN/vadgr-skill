@@ -12,7 +12,7 @@ from tests.control_support import ControlCase
 from tests.support import git
 from tests.test_commands_stop import HostCase
 
-from commands import host, level
+from commands import level
 from gates import mode as M
 from ledger.control import CEILING, MODE, ceiling_of, mode_of
 from owner import level as owner_level
@@ -22,46 +22,6 @@ NOW = datetime(2026, 12, 5, 9, 30, 15, tzinfo=timezone.utc)
 
 def text(obj) -> str:
     return obj if isinstance(obj, str) else json.dumps(obj)
-
-
-class RecordTests(unittest.TestCase):
-    def test_an_absent_ceiling_is_L4_and_not_frozen(self):
-        got = ceiling_of(None)
-        self.assertEqual((got.level, got.frozen, got.why), ("L4", False, ""))
-
-    def test_every_level_of_the_ladder(self):
-        for n in range(5):
-            for frozen in (False, True):
-                got = ceiling_of(text({"schema": 1, "ceiling": f"L{n}", "frozen": frozen}))
-                self.assertEqual((got.level, got.frozen, got.why), (f"L{n}", frozen, ""))
-
-    def test_a_ceiling_that_cannot_be_read_is_L0_and_frozen(self):
-        good = {"schema": 1, "ceiling": "L3", "frozen": False}
-        for bad in ("{", "[]", "null", {}, dict(good, ceiling="L5"), dict(good, ceiling="l3"), dict(good, ceiling=3),
-                    dict(good, schema=2), dict(good, schema=True), dict(good, frozen="no"), dict(good, frozen=0),
-                    dict(good, extra=1), {"schema": 1, "ceiling": "L3"}):
-            got = ceiling_of(text(bad))
-            self.assertEqual((got.level, got.frozen), ("L0", True), bad)
-            self.assertIn("cannot be read", got.why)
-
-    def test_an_absent_mode_is_the_schedule(self):
-        got = mode_of(None)
-        self.assertEqual((got.mode, got.since, got.why), ("schedule", None, ""))
-
-    def test_every_mode(self):
-        for mode in ("A", "B", "schedule"):
-            got = mode_of(text({"schema": 1, "mode": mode, "since": "2026-12-05T09:30:15Z"}))
-            self.assertEqual((got.mode, got.since, got.why), (mode, "2026-12-05T09:30:15Z", ""))
-
-    def test_a_mode_that_cannot_be_read_is_A(self):
-        good = {"schema": 1, "mode": "B", "since": "2026-12-05T09:30:15Z"}
-        for bad in ("{", "[]", "null", {}, dict(good, mode="b"), dict(good, mode="C"), dict(good, mode=None),
-                    dict(good, schema=2), dict(good, schema=True), dict(good, since="2026-12-05"),
-                    dict(good, since="2026-12-05T09:30:15"), dict(good, since="2026-13-05T09:30:15Z"),
-                    dict(good, since=1), dict(good, extra=1), {"schema": 1, "mode": "B"}):
-            got = mode_of(text(bad))
-            self.assertEqual((got.mode, got.since), ("A", None), bad)
-            self.assertIn("cannot be read", got.why)
 
 
 class HostLevelTests(HostCase):

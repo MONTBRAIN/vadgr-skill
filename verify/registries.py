@@ -17,14 +17,14 @@ CONCLUSIONS = ("action_required", "cancelled", "failure", "neutral", "skipped", 
 REVIEW_STATES = ("APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED", "PENDING")
 
 TABLE = {
-    "gates/items.py": [("STATES", "value"), ("TRANSITIONS", "value"), ("REQUIRED", "value"), ("STEPS", "value"),
-                       ("BY_ANOTHER", "value")],
+    "verify/records.py": [("STATES", "value"), ("TRANSITIONS", "value")],
+    "gates/items.py": [("REQUIRED", "value"), ("STEPS", "value"), ("BY_ANOTHER", "value")],
     "gates/repo.py": [("GATES", "keys"), ("CELL_GATES", "value"), ("NONE", "value"), ("PUBLIC", "value"),
                       ("_SUBJECT", "pattern"), ("_PRIVATE", "pattern"), ("_NO_CODE", "pattern"), ("_TESTS", "pattern")],
     "gates/plan.py": [("GATES", "keys"), ("_SECTIONS", "value"), ("_STANDS_IN", "pattern")],
     "gates/delivery.py": [("GATES", "keys"), ("_GREEN", "value")],
     "gates/review.py": [("QUESTIONS", "value")],
-    "gates/mode.py": [("FIVE", "value"), ("_UNDECIDED", "value")],
+    "verify/mode.py": [("FIVE", "value"), ("_UNDECIDED", "value")],
 }
 
 FLAGS = frozenset({"ASCII", "DOTALL", "IGNORECASE", "MULTILINE", "VERBOSE"})
@@ -199,16 +199,19 @@ def _pairs(value, name: str) -> dict[tuple[str, str], object]:
     raise Unreadable(f"{name} is not a mapping from pairs of strings")
 
 
-def _items(v: dict) -> set[tuple[str, ...]]:
+def _records(v: dict) -> set[tuple[str, ...]]:
     states = _texts(v["STATES"], "STATES")
     transitions = v["TRANSITIONS"]
     if not isinstance(transitions, dict) or not all(type(k) is str for k in transitions):
         raise Unreadable("TRANSITIONS is not a mapping from states")
     joined = {(a, b) for a, to in transitions.items() for b in _texts(to, "TRANSITIONS")}
+    return {("refused-move", a, b) for a in states for b in states
+            if a != b and "blocked" not in (a, b) and (a, b) not in joined}
+
+
+def _items(v: dict) -> set[tuple[str, ...]]:
     required = _pairs(v["REQUIRED"], "REQUIRED")
     out = {("move", a, b, gate) for (a, b), gates in required.items() for gate in _texts(gates, "REQUIRED")}
-    out |= {("refused-move", a, b) for a in states for b in states
-            if a != b and "blocked" not in (a, b) and (a, b) not in joined}
     out |= {("step", s) for s in _texts(v["STEPS"], "STEPS")}
     return out | {("by-another", gate) for gate in _texts(v["BY_ANOTHER"], "BY_ANOTHER")}
 
@@ -256,5 +259,5 @@ def _mode(v: dict) -> set[tuple[str, ...]]:
     return {("successful-a-iterations", five)} | {("decides", s) for s in REVIEW_STATES if s not in undecided}
 
 
-_DERIVE = {"gates/items.py": _items, "gates/repo.py": _repo, "gates/plan.py": _plan, "gates/delivery.py": _delivery,
-           "gates/review.py": _review, "gates/mode.py": _mode}
+_DERIVE = {"verify/records.py": _records, "gates/items.py": _items, "gates/repo.py": _repo, "gates/plan.py": _plan,
+           "gates/delivery.py": _delivery, "gates/review.py": _review, "verify/mode.py": _mode}

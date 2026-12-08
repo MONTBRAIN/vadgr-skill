@@ -89,7 +89,7 @@ class LessonTests(LessonCase):
         # The product compares the commit's date with the lesson's exactly; this proves that the
         # tests' commits are dated after the lesson by its record, not by the machine's clock.
         ahead = (datetime.now(timezone.utc) + timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        with mock.patch("ledger.records._utc_now", return_value=ahead):
+        with mock.patch("verify.records._utc_now", return_value=ahead):
             name = self.lesson()
         commit = self.merged(self.docs_seed, self.docs, {"scripts/tests/test_y.py": "def test_y(): pass\n"})
         code, got = self.encode(name, commit, "scripts/tests/test_y.py")

@@ -22,8 +22,9 @@ from gates.items import Item, current  # noqa: E402
 from gates.repo import Context  # noqa: E402
 from ledger import gitcmd  # noqa: E402
 from ledger.records import Record  # noqa: E402
-from obligations import heads, state  # noqa: E402
-from obligations.runbook import PLATFORMS, Runbook, parse  # noqa: E402
+from obligations import heads  # noqa: E402
+from verify import cells  # noqa: E402
+from verify.parts import PLATFORMS, Runbook, parse  # noqa: E402
 
 RULES = Path(__file__).resolve().parent / "rules.json"
 # A dependency, a lock file, a toolchain pin, a packaging input or a CI change: the diff
@@ -130,7 +131,7 @@ def raised(desk: Desk, c: Context, final: bool = False) -> list[dict]:
     name, rules, hosts, qualified = c.worktree.repo, read_rules(), _primary(desk), heads.qualified(c.tree, c.head)
     rows = []
     for platform in PLATFORMS:
-        last = state.last_proved(records, item.item, platform)
+        last = cells.last_proved(records, item.item, platform)
         changed = None if last is None else _since(c.tree, last[0], c.head)
         parts, why = parts_of(book, rules, name, platform, changed, last[1] if last else {})
         if book.owed(platform) and any(not fix or last is None or not heads.holds(c.tree, last[0], fix)

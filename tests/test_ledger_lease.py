@@ -5,11 +5,8 @@ from unittest import mock
 
 from tests.support import FakeClock, RemoteCase, git
 
-from tests.test_oracle_brake import brake_record
-
 from ledger import lease as L
-from oracle.brake import OFF
-from ledger.records import Lease, Record
+from ledger.records import Lease
 from ledger.store import LedgerConflict, PushOutcome
 
 
@@ -518,15 +515,6 @@ class ClockTests(unittest.TestCase):
         self.assertTrue(holder.may_act())
         clock.now = 480
         self.assertFalse(holder.may_act())
-
-
-class NewestTests(unittest.TestCase):
-    def test_the_newest_brake_by_its_place_in_the_lease(self):
-        rows = [brake_record(5, "off", minors=()), brake_record(2, "on")]
-        self.assertEqual(L.newest(rows), OFF)
-        self.assertIsNone(L.newest([]))
-        unread = Record("h-9", "vadgr-win-01", "brake", "", {"state": "on", "lease": [3, 9]}, opaque=True)
-        self.assertIsNone(L.newest([unread]))
 
 
 if __name__ == "__main__":
