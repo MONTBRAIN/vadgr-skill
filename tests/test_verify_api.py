@@ -474,6 +474,12 @@ class ShortBodyTests(unittest.TestCase):
 
     setUp, answering = ApiTests.setUp, ApiTests.answering
 
+    def test_a_length_that_is_not_ascii_digits_is_read_as_no_length(self):
+        # A superscript two is a digit to str.isdigit, and int() refuses it.
+        self.answering((200, b"abc", {"Content-Length": "²"}))
+        answer = api.get("repos/o/r", accept=api.RAW)
+        self.assertEqual((answer.status, answer.body), (200, b"abc"))
+
     def test_a_body_shorter_than_its_content_length_is_no_answer(self):
         for accept, body in ((api.JSON, b'{"a":'), (api.RAW, b"abc")):
             with self.subTest(accept=accept):
