@@ -16,7 +16,7 @@ from pathlib import Path
 
 from verify.owners import PLACES, Owners, matches
 from verify.workflow_yaml import Refused, load
-from verify.workflows import Rules, tree as workflow_tree
+from verify.workflows import Rules, tree as workflow_tree, with_key
 
 ROOT = "root"
 _LINK, _SUBMODULE, _EXECUTABLE = "120000", "160000", "100755"
@@ -658,8 +658,9 @@ class _Walk:
                     if uses.startswith("./"):
                         self.refuse(path, f"{at}a local action, refused until a set one file needs one")
                     elif uses.split("@")[0] == "actions/setup-python":
-                        ready = given.get("python-version") == self.pin      # the last one decides
-                    elif uses.split("@")[0] == "actions/github-script" and "script" in given:
+                        version = with_key(given, "python-version")
+                        ready = version is not None and given[version] == self.pin      # the last one decides
+                    elif uses.split("@")[0] == "actions/github-script" and with_key(given, "script") is not None:
                         self.refuse(path, f"{at}with.script: JavaScript that no rule parses")
                 folder = self.folder(path, s.get("working-directory", job_folder), at)
                 if folder is None:

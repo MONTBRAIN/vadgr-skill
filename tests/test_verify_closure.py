@@ -153,6 +153,8 @@ class WorkflowTests(unittest.TestCase):
         doc = ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: ubuntu-24.04\n"
                "    steps:\n      - uses: actions/github-script@x\n        with:\n          script: console.log(1)\n")
         self.assertIn("JavaScript", flow(doc)[1].get(WF, ""))
+        # GitHub hands an action its inputs with case ignored, so Script is the same input.
+        self.assertIn("JavaScript", flow(doc.replace("script: console", "Script: console"))[1].get(WF, ""))
 
     def test_the_shell_of_a_runner(self):
         windows = ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: windows-2025\n"
@@ -237,6 +239,7 @@ class WorkflowTests(unittest.TestCase):
     def test_a_job_that_runs_python_sets_up_the_pinned_one_first(self):
         more = {"t.py": ""}
         self.assertEqual(flow(step("python t.py"), more)[1], {})
+        self.assertEqual(flow(step("python t.py"), more, steps_prefix=SETUP.replace("python-version", "Python-Version"))[1], {})
         self.assertIn("setup-python", flow(step("python t.py"), more, steps_prefix="")[1][WF])
         self.assertIn("setup-python", flow(step("python t.py"), more, steps_prefix=SETUP.replace("3.12", "3.13"))[1][WF])
         self.assertIn("setup-python", flow(step("python t.py") + SETUP, more, steps_prefix="")[1][WF])
