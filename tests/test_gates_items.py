@@ -77,6 +77,14 @@ class PlanTests(ItemCase):
             self.assertEqual(self.plan(**kw)[1]["result"], "refused", kw)
         self.assertEqual(self.call("show", "--item", "item-1")[1]["item"], None)
 
+    def test_a_reserved_id_is_refused_though_it_is_held(self):
+        for item in ("design", "patch-x", "patch-1.2"):
+            self.assign(item=item, epoch=3)
+            code, got = self.plan(item=item)
+            self.assertEqual((code, got["result"]), (1, "refused"), item)
+            self.assertIn(item, got["why"])
+        self.assertEqual([r for r in self.mine.records(HOST) if r.kind == "item"], [])
+
 
 class MoveTests(ItemCase):
     def setUp(self):

@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from commands import host as H  # noqa: E402
 from commands.probes import run_tool  # noqa: E402
 from commands.protections import Api  # noqa: E402
+from effects.branches import design_branch, item_branch  # noqa: E402
 from effects.github import Unreadable, branch_repo  # noqa: E402
 from effects.run import tools  # noqa: E402
 from gates.desk import Desk, Refused, Unjudged  # noqa: E402
@@ -179,11 +180,11 @@ class Delivery:
         self.more = {"mode": digest(record)}
         return f"a B iteration: {self._iteration()} needs no approval of the owner"
 
-    def _approved(self, repo: str, pull: dict, branch: re.Pattern) -> str:
+    def _approved(self, repo: str, pull: dict, branch: str) -> str:
         if pull.get("state") != "open" and pull.get("merged") is not True:
             raise Refused(f"#{self.number} is closed")
-        if not branch.match(str(pull["head"].get("ref", ""))):
-            raise Refused(f"#{self.number} is not on a branch of iteration {self._iteration()}")
+        if pull["head"].get("ref") != branch:
+            raise Refused(f"#{self.number} is not on {branch}, its branch of iteration {self._iteration()}")
         merged, record = pull.get("merged_at"), mode_of(self.desk.view.control_text(MODE))
         if pull.get("merged") is True and record.mode == "A" and isinstance(merged, str) and merged < str(record.since) \
                 and self.found.schedule.get(self._iteration()) == "B":
@@ -203,13 +204,13 @@ class Delivery:
         if why is not None:
             return why
         docs = settings_of(self.desk.view)["docs"]
-        return self._approved(docs, self.pull(docs), re.compile(rf"\Avadgr/{re.escape(self._iteration())}/design\Z"))
+        return self._approved(docs, self.pull(docs), design_branch(self.item.phase, self.item.iteration))
 
     def owner_merge(self) -> str:
         why = self._b_iteration()
         if why is not None:
             return why
-        return self._approved(self.item.repo, self.pull(), re.compile(rf"\Avadgr/{re.escape(self._iteration())}/.+\Z"))
+        return self._approved(self.item.repo, self.pull(), item_branch(self.item.phase, self.item.iteration, self.item.item))
 
     def clean(self) -> str:
         left = [w.key for w in Registry(self.desk.home).read() if w.item == self.item.item]

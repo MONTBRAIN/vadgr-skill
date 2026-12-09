@@ -26,6 +26,7 @@ from commands import host as H  # noqa: E402
 from commands.machine_lock import host_platform  # noqa: E402
 from commands.view import LedgerView  # noqa: E402
 from effects.authority import LABEL  # noqa: E402
+from effects.branches import DESIGN, parsed  # noqa: E402
 from gates.desk import Unjudged  # noqa: E402
 from gates.findings import findings, still_open  # noqa: E402
 from gates.items import Item, current  # noqa: E402
@@ -41,7 +42,6 @@ FINDING, REQUEST, ANSWER = "owner-finding", "owner-request", "owner-answer"
 # Before the merge a request can still change what is built.
 OPEN_STATES = ("planned", "designed", "implementing", "gated", "proving", "ready", "blocked")
 SESSION = "the conductor's session"
-_BRANCH = re.compile(r"\Avadgr/(\d+)\.(\d+)/(.+)\Z")
 _WORDS = re.compile(r"\b(windows|wsl2?|linux|mac ?os|mac)\b", re.IGNORECASE)
 _DETAIL = 4000
 
@@ -139,12 +139,13 @@ class Relay:
         for repo in (docs, *settings["products"]):
             for pull in listed(self._api, f"repos/{repo}/pulls?state=open&sort=created&direction=desc&"):
                 head = pull.get("head") if isinstance(pull.get("head"), dict) else {}
-                named = _BRANCH.match(str(head.get("ref", "")))
+                named = parsed(str(head.get("ref", "")))
                 if named is None or not isinstance(pull.get("number"), int):
                     continue
-                phase, number, rest = int(named.group(1)), int(named.group(2)), named.group(3)
+                phase, number, rest = named
                 of = [i for i in live.values() if (i.phase, i.iteration) == (phase, number)]
-                targets = [i for i in of if (rest == "design" if repo == docs else rest == i.item)]
+                # The design in the documents is of every item of the iteration; any other branch, of its item.
+                targets = of if (repo, rest) == (docs, DESIGN) else [i for i in of if i.item == rest]
                 if not targets:
                     continue
                 for said_id, text in self._said(repo, pull["number"], owner):
