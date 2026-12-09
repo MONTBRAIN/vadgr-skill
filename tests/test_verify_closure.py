@@ -9,6 +9,7 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+from verify.cells import blob
 from verify.closure import Allow, File, closure, covered, lines, roots
 from verify.owners import Owners
 from verify.workflow_yaml import load
@@ -25,12 +26,51 @@ TOOLS = Allow(tools=frozenset({"echo", "tool", "tee", "git"}))
 
 
 class FileTests(unittest.TestCase):
-    def test_a_file_has_its_git_blob_id_beside_its_mode_and_bytes(self):
-        blob = ("0123456789abcdef" * 3)[:40]
-        self.assertIsNone(File("100644", b"x").blob)
-        self.assertEqual(File("100644", b"x", blob), File(mode="100644", data=b"x", blob=blob))
-        self.assertNotEqual(File("100644", None, blob), File("100644", None, blob[::-1]))
-        self.assertIsNone(File("100644", None, blob).data)
+    BLOB = ("0123456789abcdef" * 3)[:40]
+
+    def test_a_file_needs_its_git_blob_id(self):
+        with self.assertRaises(TypeError):
+            File("100644", b"x")
+        self.assertEqual(File("100644", b"x", self.BLOB), File(mode="100644", data=b"x", blob=self.BLOB))
+        self.assertIsNone(File("100644", None, self.BLOB).data)
+
+    def test_two_files_are_equal_by_mode_and_blob_whatever_their_data(self):
+        one, other = self.BLOB, self.BLOB[::-1]
+        for a, b in ((File("100644", b"x", one), File("100644", b"y", one)),
+                     (File("100644", None, one), File("100644", b"x", one))):
+            with self.subTest(a=a, b=b):
+                self.assertEqual(a, b)
+                self.assertEqual(hash(a), hash(b))
+        self.assertNotEqual(File("100644", None, one), File("100644", None, other))
+        self.assertNotEqual(File("100644", b"x", one), File("100755", b"x", one))
+
+    def test_two_unread_evidence_files_of_different_blobs_differ(self):
+        """compare finds a differing path by File equality, so two unread files are told apart by blob."""
+        base = {"e2e_evidence/1/run.log": File("100644", None, self.BLOB)}
+        head = {"e2e_evidence/1/run.log": File("100644", None, self.BLOB[::-1])}
+        self.assertNotEqual(base["e2e_evidence/1/run.log"], head["e2e_evidence/1/run.log"])
+        self.assertEqual(base, {"e2e_evidence/1/run.log": File("100644", b"read", self.BLOB)})
+
+    def test_the_manifest_gives_each_file_the_blob_id_git_gives(self):
+        from verify.closure import _manifest
+        bodies = {"a.py": ("100644", b"print(1)\n"), "run.sh": ("100755", b"#!/bin/sh\necho x\n"),
+                  "empty": ("100644", b"")}
+        with tempfile.TemporaryDirectory() as tmp:
+            store, manifest = Path(tmp) / "store", Path(tmp) / "manifest.json"
+            store.mkdir()
+            entries = {}
+            for name, (mode, data) in bodies.items():
+                digest = hashlib.sha256(data).hexdigest()
+                (store / digest).write_bytes(data)
+                entries[name] = {"mode": mode, "sha256": digest}
+            manifest.write_text(json.dumps(entries), encoding="utf-8")
+            got = _manifest(manifest, store)
+        for name, (mode, data) in bodies.items():
+            git = subprocess.run(["git", "hash-object", "--no-filters", "--stdin"], input=data,
+                                 capture_output=True, check=True).stdout.decode("ascii").strip()
+            with self.subTest(name=name):
+                self.assertEqual(got[name].blob, git)
+                self.assertEqual((got[name].mode, got[name].data), (mode, data))
 
 
 class PublicClassTests(unittest.TestCase):
@@ -62,7 +102,7 @@ class BytesOfTests(unittest.TestCase):
     def test_bytes_of_gives_the_bytes_or_raises_not_fetched(self):
         from verify.closure import bytes_of
         from verify.record import NotFetched
-        files = {"a": File("100644", b"x"), "b": File("100644", None, "0" * 40)}
+        files = {"a": file_of("100644", b"x"), "b": File("100644", None, "0" * 40)}
         self.assertEqual(bytes_of(files, "a"), b"x")
         with self.assertRaises(NotFetched):
             bytes_of(files, "b")
@@ -85,8 +125,24 @@ class BytesOfTests(unittest.TestCase):
         constants = CheckTests().constants()
         good = mk({WF: CheckTests.REL, "verify/a.py": "", ".github/CODEOWNERS": "* @owner\n"})
         for path in (WF, ".github/CODEOWNERS"):
-            with self.subTest(path=path), self.assertRaises(NotFetched):
+            out = io.StringIO()
+            with self.subTest(path=path), contextlib.redirect_stdout(out), self.assertRaises(NotFetched):
                 check("r", {**good, path: File("100644", None, "0" * 40)}, good, constants, "owner", None)
+            self.assertEqual(out.getvalue(), "")
+
+    def test_a_set_one_workflow_that_runs_an_evidence_script_raises_and_prints_nothing(self):
+        """The fetch job reads no blob under e2e_evidence/, so a set one workflow that runs one fails
+        the reading of that pull request rather than read the script as empty."""
+        from verify.closure import check
+        from verify.record import NotFetched
+        constants = CheckTests().constants()
+        runs = CheckTests.REL.replace("python verify/a.py", "python e2e_evidence/1/run.py")
+        good = mk({WF: CheckTests.REL, "verify/a.py": "", ".github/CODEOWNERS": "* @owner\n"})
+        head = {**good, WF: mk({WF: runs})[WF], "e2e_evidence/1/run.py": File("100644", None, "0" * 40)}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(NotFetched):
+            check("r", head, good, constants, "owner", None)
+        self.assertEqual(out.getvalue(), "")
 
 
 def mk(files):
@@ -95,8 +151,12 @@ def mk(files):
         if isinstance(value, File):
             out[path] = value
         else:
-            out[path] = File("100644", value.encode("utf-8") if isinstance(value, str) else value)
+            out[path] = file_of("100644", value.encode("utf-8") if isinstance(value, str) else value)
     return out
+
+
+def file_of(mode: str, data: bytes) -> File:
+    return File(mode, data, blob(data))
 
 
 def run(files, roots_, workflows=None, allow=EMPTY):
@@ -134,9 +194,9 @@ class TreeTests(unittest.TestCase):
     def test_a_link_and_a_submodule(self):
         for mode in ("120000", "160000"):
             with self.subTest(mode=mode):
-                _, refused = py({"m.py": "import a\n", "a.py": File(mode, b"other.py")})
+                _, refused = py({"m.py": "import a\n", "a.py": file_of(mode, b"other.py")})
                 self.assertIn("a.py", refused)
-                _, refused = flow(step("sh tools/x.sh"), {"tools/x.sh": File(mode, b"x")})
+                _, refused = flow(step("sh tools/x.sh"), {"tools/x.sh": file_of(mode, b"x")})
                 self.assertIn("tools/x.sh", refused)
 
 
@@ -275,7 +335,7 @@ class WorkflowTests(unittest.TestCase):
     def test_the_last_setup_python_decides_and_python_reached_through_files(self):
         later = SETUP + SETUP.replace("3.12", "3.13")
         self.assertIn("setup-python", flow(step("python t.py"), {"t.py": ""}, steps_prefix=later)[1][WF])
-        more = {"t/a.sh": "python t/x.py\n", "t/x.py": "", "t/tool": File("100755", b"#!/usr/bin/env python3\n")}
+        more = {"t/a.sh": "python t/x.py\n", "t/x.py": "", "t/tool": file_of("100755", b"#!/usr/bin/env python3\n")}
         self.assertIn("setup-python", flow(step("sh t/a.sh"), more, steps_prefix="")[1][WF])
         self.assertIn("setup-python", flow(step("./t/tool"), more, steps_prefix="")[1][WF])
         self.assertEqual(flow(step("sh t/a.sh"), more)[1], {})
@@ -584,7 +644,7 @@ class ScriptWordTests(Text):
 
 class DataTests(Text):
     def test_what_a_tool_could_run(self):
-        more = {"t/x.py": "", "t/x.sh": "", "t/data": "x", "t/tool.cmd": "", "t/run.bin": File("100755", b"x"),
+        more = {"t/x.py": "", "t/x.sh": "", "t/data": "x", "t/tool.cmd": "", "t/run.bin": file_of("100755", b"x"),
                 "t/hook": "#!/bin/sh\n"}
         tools = Allow(tools=frozenset({"sudo", "xargs", "tool", "trap", "find"}))
         for text, shell in (("sudo python t/x.py", "bash"), ("xargs bash", "bash"), ("trap '. t/data' EXIT", "bash"),
@@ -961,7 +1021,7 @@ class ProcessTests(unittest.TestCase):
         self.assertIn("unresolved", self.refused("import subprocess\nsubprocess.run(['git', 'a b\"c\\'d'])\n", allow=git))
 
     def test_every_argument_of_exec_and_spawn(self):
-        more = {"scripts/deploy": File("100755", b"#!/bin/sh\n")}
+        more = {"scripts/deploy": file_of("100755", b"#!/bin/sh\n")}
         # The wrappers are tools here, so what refuses each call is the argument after them.
         wrappers = Allow(tools=frozenset({"env", "nice"}))
         for text in ("import os\nos.execlp('env', 'env', 'sh', 'scripts/deploy')\n",
@@ -1457,7 +1517,7 @@ class LinkAsDataTests(Text):
         sudo = Allow(tools=frozenset({"sudo", "tool"}))
         for mode in ("120000", "160000"):
             with self.subTest(mode=mode):
-                self.unfit("sudo t/l", more={"t/l": File(mode, b"x")}, allow=sudo)
+                self.unfit("sudo t/l", more={"t/l": file_of(mode, b"x")}, allow=sudo)
 
 
 
@@ -1661,7 +1721,7 @@ class PieceTests(Text):
         # A trailing dot of a value is dropped on both sides, so the word that spells a tree path reaches it.
         for name in ("t/a.+b.sh", "t/a.,b.sh", "t/run.", "t/v1.=x"):
             with self.subTest(name=name):
-                more = {name: File("100755", b"x")}
+                more = {name: file_of("100755", b"x")}
                 self.unfit(f"tool {name}", more=more)
                 self.unfit(f"tool --x={name}", more=more)
 
@@ -1754,7 +1814,7 @@ class PieceTests(Text):
 
     def test_a_folder_run_ends_where_a_value_ends(self):
         # `scripts/a` runs, so reaching it would refuse the step.
-        found, refused = flow(step("tool a/b", working_directory="scripts"), {"scripts/a": File("100755", b"x")},
+        found, refused = flow(step("tool a/b", working_directory="scripts"), {"scripts/a": file_of("100755", b"x")},
                               allow=TOOLS)
         self.assertEqual(refused, {})
 
@@ -1766,7 +1826,7 @@ class PieceTests(Text):
         self.assertNotEqual(self.read("tool --x=npm xyz", more=self.MORE)[1], {})
 
     def test_a_dot_dot_across_a_cut_is_read_as_the_whole_path_too(self):
-        run = File("100755", b"#!/bin/sh\n")
+        run = file_of("100755", b"#!/bin/sh\n")
         for text, more, shell in (
                 ("tool src/c++/../run.sh", {"src/c++/main.cc": "x", "src/run.sh": run}, "bash"),
                 ("tool t/a+b/../x.sh", {"t/x.sh": run}, "bash"),
@@ -1808,7 +1868,7 @@ class PieceTests(Text):
                 self.assertLess(time.monotonic() - began, 2.0)
 
     def test_a_word_that_needs_two_readings_at_once(self):
-        run = File("100755", b"#!/bin/sh\n")
+        run = file_of("100755", b"#!/bin/sh\n")
         src = {"src/c++/main.cc": "x", "src/run.sh": run}
         for text, more, shell, folder in (
                 ("tool src/c++/../run.sh,v/..", src, "bash", None),
@@ -1842,7 +1902,7 @@ class PieceTests(Text):
                 self.unfit(text, more=self.MORE)
 
     def test_dots_left_in_an_option_form_do_not_fit(self):
-        more = {"t/x.sh": File("100755", b"#!/bin/sh\n"), "t/u/y": "x"}
+        more = {"t/x.sh": file_of("100755", b"#!/bin/sh\n"), "t/u/y": "x"}
         for text, shell in (("tool -e../x.sh", "bash"), ("tool --o=-e../x.sh", "bash"), ("tool +e../x.sh", "bash"),
                             ("tool -9../x.sh", "bash"), ("tool /F..\\x.sh", "pwsh"), ("echo x > -e../x.sh", "bash"),
                             ("tool -e...", "bash"), ("tool //F../x.sh", "bash"), ("tool x=//F../x.sh", "bash"),
@@ -1857,12 +1917,12 @@ class PieceTests(Text):
                 self.fits(text, more=self.MORE)
 
     def test_a_folder_run_starts_only_where_a_value_starts(self):
-        refused = flow(step("tool a/x.sh", working_directory="scripts"), {"scripts/x.sh": File("100755", b"x")},
+        refused = flow(step("tool a/x.sh", working_directory="scripts"), {"scripts/x.sh": file_of("100755", b"x")},
                        allow=TOOLS)[1]
         self.assertEqual(refused, {})
 
     def test_an_absolute_word_with_no_option_form_from_the_working_folder(self):
-        refused = flow(step("tool /_x.sh", working_directory="t"), {"t/_x.sh": File("100755", b"x")}, allow=TOOLS)[1]
+        refused = flow(step("tool /_x.sh", working_directory="t"), {"t/_x.sh": file_of("100755", b"x")}, allow=TOOLS)[1]
         self.assertIn("line 1:", refused.get(WF, ""))
 
     def test_source_is_not_read_in_an_option_form(self):

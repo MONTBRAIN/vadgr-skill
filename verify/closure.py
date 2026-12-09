@@ -14,6 +14,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from verify.cells import blob
 from verify.owners import PLACES, Owners, matches
 from verify.record import NotFetched
 from verify.workflow_yaml import Refused, load
@@ -95,9 +96,11 @@ _RUNS_OTHERS = _INTERPRETER_WORDS | {"env", "xargs", "sudo"}
 
 @dataclass(frozen=True)
 class File:
+    """A file of a tree, equal to another by mode and git blob id: its bytes are left out of
+    equality, so a file read and the same file unread are equal and two unread files differ."""
     mode: str
-    data: bytes | None              # None for a file whose bytes were not read
-    blob: str | None = None         # its git blob id, which tells two files apart unread
+    data: bytes | None = field(compare=False)   # None for a file whose bytes were not read
+    blob: str
 
 
 def bytes_of(files: dict, path: str) -> bytes:
@@ -1490,7 +1493,7 @@ def _manifest(path: Path, store: Path) -> dict:
         data = (store / digest).read_bytes()
         if hashlib.sha256(data).hexdigest() != digest:
             raise ValueError(f"{name}: the stored file does not have its hash")
-        out[name] = File(mode, data)
+        out[name] = File(mode, data, blob(data))
     return out
 
 

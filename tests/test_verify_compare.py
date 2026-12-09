@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from verify.cells import blob
 from verify.closure import File
 from verify.compare import compare, lines, main
 
@@ -119,8 +120,12 @@ class FakeFacts:
 
 
 def files(spec: dict) -> dict:
-    return {p: v if isinstance(v, File) else File("100644", v.encode("utf-8") if isinstance(v, str) else v)
+    return {p: v if isinstance(v, File) else file_of("100644", v.encode("utf-8") if isinstance(v, str) else v)
             for p, v in spec.items()}
+
+
+def file_of(mode: str, data: bytes) -> File:
+    return File(mode, data, blob(data))
 
 
 def changed(tree: dict, **edits) -> dict:
@@ -236,7 +241,7 @@ class SetOneTests(unittest.TestCase):
         self.assertEqual(self.owners({"verify/b.py": "x = 1\n"}), [["verify/b.py", "changes a set one path"]])
         self.assertEqual(self.owners({REL: REL_TEXT + "\n"}), [[REL, "changes a set one path"]])
         self.assertEqual(self.owners({".github/CODEOWNERS": "* @owner\n# more\n"}), [[".github/CODEOWNERS", "changes a set one path"]])
-        self.assertEqual(self.owners({"verify/b.py": File("100755", b"")}), [["verify/b.py", "changes a set one path"]])
+        self.assertEqual(self.owners({"verify/b.py": file_of("100755", b"")}), [["verify/b.py", "changes a set one path"]])
         self.assertEqual(self.owners({"verify/c.py": "", "verify/a.py": "from verify import b, c\n"}),
                          [["verify/a.py", "changes a set one path"], ["verify/c.py", "changes a set one path"]])
 
@@ -336,11 +341,23 @@ class NotFetchedTests(unittest.TestCase):
         for path, base, repo in ((CI, TREE, "r"), ("AGENTS.md", TREE, "r"), (BOOK, TREE, "r"),
                                  ("PLANS.md", DOCS, "docs"), ("PROGRESS.md", DOCS, "docs")):
             for side in ("base", "head"):
-                with self.subTest(path=path, side=side), self.assertRaises(NotFetched):
+                out = io.StringIO()
+                with self.subTest(path=path, side=side), contextlib.redirect_stdout(out), \
+                        self.assertRaises(NotFetched):
                     if side == "head":
                         run({path: unread}, base=base, repo=repo)
                     else:
                         run({path: base[path]}, base=changed(base, **{path: unread}), repo=repo)
+                self.assertEqual(out.getvalue(), "", f"{path} {side}")
+
+    def test_a_set_one_workflow_that_runs_an_evidence_script_raises_and_prints_nothing(self):
+        from verify.record import NotFetched
+        edits = {REL: REL_TEXT.replace("python verify/a.py", "python e2e_evidence/1/run.py"),
+                 "e2e_evidence/1/run.py": File("100644", None, "0" * 40)}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(NotFetched):
+            run(edits)
+        self.assertEqual(out.getvalue(), "")
 
     def test_an_unread_file_that_no_reader_needs_raises_nothing(self):
         one, other = File("100644", None, "1" * 40), File("100644", None, "2" * 40)

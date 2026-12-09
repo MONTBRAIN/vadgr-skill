@@ -186,7 +186,7 @@ class PureTests(unittest.TestCase):
         for path, mode, blob in entries:
             header_end = batch.index(b"\n", at)
             size = int(batch[at:header_end].split()[2])
-            files[path] = File(mode, batch[header_end + 1:header_end + 1 + size])
+            files[path] = File(mode, batch[header_end + 1:header_end + 1 + size], blob)
             at = header_end + 1 + size + 1
         return files
 

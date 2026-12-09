@@ -128,7 +128,7 @@ SCRIPTS = REL_TEXT.replace("      - run: python verify/a.py\n",
                            "      - run: python verify/a.py\n      - run: bash tools/build.sh\n"
                            "      - run: ./scripts/deploy\n      - run: pwsh tools/x.PS1\n")
 WIDE = {**TREE, REL: SCRIPTS, "tools/build.sh": "python tools/gen.py\n", "tools/gen.py": "import json\n",
-        "tools/x.PS1": "Write-Output 1\n", "scripts/deploy": File("100755", b"#!/bin/sh\necho deploy\n"),
+        "tools/x.PS1": "Write-Output 1\n", "scripts/deploy": File("100755", b"#!/bin/sh\necho deploy\n", git_blob(b"#!/bin/sh\necho deploy\n")),
         "tools/notes.txt": "not read\n", "data/big.bin": b"\x00" * 64}
 
 

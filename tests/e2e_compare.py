@@ -39,6 +39,7 @@ from oracle.plans import _IN_PHASE, iterations, rows  # noqa: E402
 from tests.e2e_closure import ACTIONS, EXPRESSIONS, _git_blob  # noqa: E402
 from tests.pair_world import head  # noqa: E402
 from verify import runbooks  # noqa: E402
+from verify.cells import blob  # noqa: E402
 from verify.closure import File, check  # noqa: E402
 from verify.compare import compare, lines  # noqa: E402
 from verify.documents import Unreadable, compare_plan, fenced, tables, text  # noqa: E402
@@ -92,7 +93,7 @@ class Blob:
         if isinstance(other, Blob):
             return (self.mode, self.sha) == (other.mode, other.sha)
         if isinstance(other, File):
-            return self.mode == other.mode and self.data == other.data
+            return (self.mode, self.sha) == (other.mode, other.blob)
         return NotImplemented
 
     def __ne__(self, other) -> bool:
@@ -559,7 +560,7 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
                     files.pop(path, None)
                 else:
                     mode = files[path].mode if path in files else "100644"
-                    files[path] = File(mode, value.encode("utf-8"))
+                    files[path] = File(mode, value.encode("utf-8"), blob(value.encode("utf-8")))
             return files
 
         def plant(name: str, edits: dict, base_edits: dict | None = None):
