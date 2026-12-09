@@ -97,9 +97,10 @@ def _tree_of(record: Record, full: str, commit: str, known_history: dict | None 
     return _object(tree.get("sha") if isinstance(tree, dict) else None)
 
 
-def listing(body: Any, what: str) -> list[tuple[str, str, str, str]]:
-    """(path, mode, type, id) of each entry of a recursive tree listing's answer, trees included;
-    a listing GitHub marks truncated fails the reading."""
+def listing(body: Any, what: str) -> list[tuple[str, str, str, str, int | None]]:
+    """(path, mode, type, id, size) of each entry of a recursive tree listing's answer, trees
+    included; size is None for a tree or a submodule. A listing GitHub marks truncated, or a blob
+    entry without a whole size of 0 or more, fails the reading."""
     if not isinstance(body, dict) or body.get("truncated") is not False or not isinstance(body.get("tree"), list):
         raise ValueError(f"{what} is not whole")
     out = []
@@ -107,11 +108,16 @@ def listing(body: Any, what: str) -> list[tuple[str, str, str, str]]:
         if (not isinstance(e, dict) or type(e.get("path")) is not str or not e["path"] or type(e.get("mode")) is not str
                 or e.get("type") not in _KINDS):
             raise ValueError(f"an entry of {what} cannot be read")
-        out.append((e["path"], e["mode"], e["type"], _object(e.get("sha"))))
+        size = None
+        if e["type"] == "blob":
+            size = e.get("size")
+            if type(size) is not int or size < 0:
+                raise ValueError(f"a blob of {what} has no size")
+        out.append((e["path"], e["mode"], e["type"], _object(e.get("sha")), size))
     return out
 
 
-def _entries(record: Record, full: str, tree: str) -> list[tuple[str, str, str, str]]:
+def _entries(record: Record, full: str, tree: str) -> list[tuple[str, str, str, str, int | None]]:
     if tree == _EMPTY_TREE:
         return []
     path = f"repos/{full}/git/trees/{tree}?recursive=1"
@@ -122,7 +128,7 @@ def _bytes_order(path: str) -> bytes:
     return path.encode("utf-8", "surrogateescape")
 
 
-def _files(record: Record, full: str, commit: str) -> list[tuple[str, str, str, str]]:
+def _files(record: Record, full: str, commit: str) -> list[tuple[str, str, str, str, int | None]]:
     """The entries of a commit's tree that are no tree, in the byte order of their paths."""
     return sorted((e for e in _entries(record, full, _tree_of(record, full, commit)) if e[2] != "tree"),
                   key=lambda e: _bytes_order(e[0]))
@@ -132,7 +138,7 @@ def manifest(record: Record, full: str, commit: str) -> dict[str, File]:
     """Each file of the commit by its path, with its mode, its bytes when the fetch job read them
     and its blob id; a submodule and a file whose blob was not read have data None."""
     out = {}
-    for path, mode, kind, sha in _files(record, full, commit):
+    for path, mode, kind, sha, _ in _files(record, full, commit):
         data = None
         if kind == "blob":
             try:
@@ -149,7 +155,7 @@ def manifest(record: Record, full: str, commit: str) -> dict[str, File]:
 
 def rows(record: Record, full: str, commit: str) -> list[str]:
     """The commit's files as `git ls-tree -r -z` prints them, for `verify.cells.qualified`."""
-    return [f"{mode} {kind} {sha}\t{path}" for path, mode, kind, sha in _files(record, full, commit)]
+    return [f"{mode} {kind} {sha}\t{path}" for path, mode, kind, sha, _ in _files(record, full, commit)]
 
 
 class Replay:
@@ -219,7 +225,7 @@ class Replay:
         if ref == _EMPTY_TREE:
             return {}
         sha, known = self._commit(product, ref)
-        return {path: (mode, obj) for path, mode, kind, obj in _entries(self.record, product.full, known.tree)
+        return {path: (mode, obj) for path, mode, kind, obj, _ in _entries(self.record, product.full, known.tree)
                 if kind != "tree"}
 
     def git(self, repo: str, *args: str) -> Run:

@@ -10,16 +10,24 @@ the oracle's start. Every other file it reads it stores without reading. It asks
 oracle's and the mode's questions instead of running them, and pages each list with the oracle's
 own helpers, so the compute job's replay fails closed on any question the record lacks.
 
+The questions of the whole run come first: the documents' tip, the oracle and the mode. Then each
+repository's base and each considered pull request is read as a unit with a budget of its own. A
+unit that passes it, or meets a reading error, stops; the record names its pull requests as not
+fetched whole, and the run goes on. Of each tree a unit reads only the blobs `chosen` names; the
+rest stay in the manifest by path, mode and blob id.
+
     python -B -m verify.fetch --store DIR      prints record=<sha256>; exit 1 when a reading fails
 """
 
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import re
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -29,10 +37,10 @@ from oracle.answers import PAGE, PAGES
 from oracle.plans import RULING
 from oracle.read import PATCH_LOG
 from oracle.signals import START, Line, Repo
-from verify import api
+from verify import api, closure, registries, runbooks
 from verify.control import settings, validate_constants, validate_hosts
 from verify.facts import wanted
-from verify.record import Recorder
+from verify.record import Recorder, Spent
 from verify.records import is_host_id
 from verify.replay import Replay, history, listing
 
@@ -44,10 +52,35 @@ _CANDIDATE = ".github/workflows/candidate.yml"
 _ENV = ("GITHUB_RUN_ATTEMPT", "GITHUB_REPOSITORY", "GITHUB_SHA", "GITHUB_RUN_ID")
 ITEM = re.compile(r"\Avadgr/([0-9]+)\.([0-9]+)/(.+)\Z")     # the oracle's and the mode's iteration branch
 _RUN_ID = re.compile(r"[0-9]{1,18}")
+_OWNERS_FILES = ("CODEOWNERS", "docs/CODEOWNERS")
+_LINK = "120000"
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+UNITS_FOR_S = 1200          # units are read only in the first 20 minutes from the check
 
 
 class Ended(Exception):
     """The run ends with no record, and that is no failure."""
+
+
+def chosen(name: str, path: str, mode: str, constants: dict) -> bool:
+    """Whether the fetch job reads a blob of a considered tree: a path a reader names, or a file the
+    closure could run. `name` is the repository's key in the constants. Only the listing's fields and
+    the owner's values decide; no file is parsed."""
+    if path.startswith(EVIDENCE):
+        return False
+    register, plan = constants["decision_register"], constants["plan"]
+    named = (path.startswith(".github/") or path in _OWNERS_FILES or runbooks.PATH.fullmatch(path) is not None
+             or path in constants["policy_documents"].get(name, [])
+             or (name == register["repo"] and path == register["path"])
+             or (name == plan["repo"] and path in (plan["plans"], plan["progress"]))
+             or (name == constants["gate_repository"] and path in registries.TABLE)
+             or any(path == entry or (entry.endswith("/") and path.startswith(entry))
+                    for entry in constants["set_one_code"].get(name, [])))
+    if named:
+        return True
+    if mode == _LINK:             # the closure refuses a link unread, so only a path above reads one
+        return False
+    return path.translate(_ASCII_LOWER).endswith(closure.RUNNABLE) or mode == closure.EXECUTABLE
 
 
 def _field(obj: Any, *keys: str) -> Any:
@@ -115,7 +148,7 @@ class _Job:
         self.rec, self.docs = rec, docs
         self.branch: dict[str, str] = {docs: _default_branch(rec.ask, docs)}
         self.tip: dict[str, str] = {docs: _head(rec.ask, docs, self.branch[docs])}
-        self.whole: set[tuple[str, str]] = set()      # (repository, commit) whose every blob was read
+        self.got: set[tuple[str, str]] = set()        # (repository, blob id) of every blob read
 
     # -- trees ----------------------------------------------------------------------------------
 
@@ -127,18 +160,29 @@ class _Job:
         path = f"repos/{full}/git/trees/{_object(tree)}?recursive=1"
         return listing(self.rec.ask(path).body, f"the tree {tree[:12]} of {full}")
 
-    def read_whole(self, full: str, commit: str) -> None:
-        """A commit's tree and every blob of it, but an evidence file's; a submodule is not read."""
-        if (full, commit) in self.whole:
-            return
-        for path, _, kind, sha in self.commit_tree(full, commit):
-            if kind == "blob" and not path.startswith(EVIDENCE):
-                self.rec.blob(full, sha)
-        self.whole.add((full, commit))
+    def blob(self, full: str, sha: str) -> bytes:
+        data = self.rec.blob(full, sha)
+        self.got.add((full, sha))
+        return data
+
+    def read_chosen(self, full: str, commit: str) -> None:
+        """A commit's tree, then the blobs `chosen` names that no unit read yet: reserved first by
+        their count and listed sizes, so a unit that cannot hold them asks none. The id fixes a
+        blob's size, so a size the listing gives wrong fails the unit."""
+        name = self.names[full]
+        todo: dict[str, int] = {}
+        for path, mode, kind, sha, size in self.commit_tree(full, commit):
+            if kind == "blob" and (full, sha) not in self.got and chosen(name, path, mode, self.constants):
+                if todo.setdefault(sha, size) != size:
+                    raise ValueError(f"the blob {sha[:12]} of {full} is listed with two sizes")
+        self.rec.reserve(len(todo), sum(todo.values()))
+        for sha, size in todo.items():
+            if len(self.blob(full, sha)) != size:
+                raise ValueError(f"the blob {sha[:12]} of {full} is not the size its listing gives")
 
     def by_path(self, full: str, commit: str, paths: tuple) -> dict[str, bytes]:
         """The blobs at those fixed paths of a commit's tree; a path absent from it is not asked."""
-        return {path: self.rec.blob(full, sha) for path, _, kind, sha in self.commit_tree(full, commit)
+        return {path: self.blob(full, sha) for path, _, kind, sha, _ in self.commit_tree(full, commit)
                 if kind == "blob" and path in paths}
 
     # -- the owner's files, the repositories, the ledger ----------------------------------------
@@ -159,6 +203,7 @@ class _Job:
         if problems or found is None or reasons:
             raise ValueError("the owner's files refuse: " + "; ".join(problems + reasons))
         self.constants, self.settings, self.machine = constants, found, hosts["machine_account"]
+        self.names = {full: name for name, full in constants["repositories"].items()}
 
     def repositories(self) -> None:
         named = set(self.constants["repositories"].values())
@@ -170,11 +215,11 @@ class _Job:
             self.tip[full] = _head(self.rec.ask, full, self.branch[full])
 
     def ledger(self) -> None:
-        for path, _, kind, sha in self.commit_tree(self.docs, _head(self.rec.ask, self.docs, LEDGER)):
+        for path, _, kind, sha, _ in self.commit_tree(self.docs, _head(self.rec.ask, self.docs, LEDGER)):
             parts = path.split("/")
             if kind == "blob" and len(parts) == 3 and parts[0] == "hosts" and is_host_id(parts[1]) \
                     and parts[2] == "records.jsonl":
-                self.rec.blob(self.docs, sha)
+                self.blob(self.docs, sha)
 
     # -- the pull requests ----------------------------------------------------------------------
 
@@ -202,25 +247,49 @@ class _Job:
         if field is not None:
             raise ValueError(f"{path} has more than {PAGES} pages")
 
-    def pull_requests(self, considered: list[tuple[str, int, str]]) -> None:
-        names = {full: name for name, full in self.constants["repositories"].items()}
-        bases: set[str] = set()
-        for full, number, head in considered:
-            self.rec.listed(f"repos/{full}/pulls/{number}/commits?")
-            self.read_whole(full, head)
-            if full not in bases:
-                bases.add(full)
-                self.read_whole(full, self.tip[full])
-                self.rec.ask(f"repos/{full}/codeowners/errors?ref={self.tip[full]}", statuses=(200, 404))
-            for path, how in wanted(self.constants["repositories"], names[full], self.branch[full], head, full == self.docs):
-                if how is None:
-                    self.rec.ask(path)
-                else:
-                    self.cut(path, None if how == "cut" else how)
-
     def documents(self) -> None:
-        if (self.docs, self.tip[self.docs]) not in self.whole:
-            self.by_path(self.docs, self.tip[self.docs], (self.constants["plan"]["plans"], PATCH_LOG))
+        self.by_path(self.docs, self.tip[self.docs], (self.constants["plan"]["plans"], PATCH_LOG))
+
+    # -- the units ------------------------------------------------------------------------------
+
+    def read_unit(self, part: str, full: str, numbers: list[int], body: Callable[[], None]) -> bool:
+        """One unit inside its budget; when it stops, each pull request it serves is recorded as not
+        fetched whole, and False."""
+        try:
+            with self.rec.unit(self.until):
+                body()
+            return True
+        except Spent as stop:
+            limit = stop.limit
+        except ValueError as exc:
+            print(f"the {part} of {full} {', '.join(f'#{n}' for n in numbers)} is not fetched whole: {exc}",
+                  file=sys.stderr)
+            limit = "unreadable"
+        for number in numbers:
+            self.rec.unfetched(full, number, part, limit)
+        return False
+
+    def base(self, full: str) -> None:
+        self.read_chosen(full, self.tip[full])
+        self.rec.ask(f"repos/{full}/codeowners/errors?ref={self.tip[full]}", statuses=(200, 404))
+
+    def pull(self, full: str, number: int, head: str) -> None:
+        self.read_chosen(full, head)
+        self.rec.listed(f"repos/{full}/pulls/{number}/commits?")
+        for path, how in wanted(self.constants["repositories"], self.names[full], self.branch[full], head, full == self.docs):
+            if how is None:
+                self.rec.ask(path)
+            else:
+                self.cut(path, None if how == "cut" else how)
+
+    def units(self, considered: list[tuple[str, int, str]], until: float) -> None:
+        """In the order of row 10: each repository's base, then each of its pull requests."""
+        self.until = until
+        for full in dict.fromkeys(f for f, _, _ in considered):
+            pulls = [(number, head) for f, number, head in considered if f == full]
+            if self.read_unit("base", full, [n for n, _ in pulls], functools.partial(self.base, full)):
+                for number, head in pulls:
+                    self.read_unit("head", full, [number], functools.partial(self.pull, full, number, head))
 
     # -- the oracle and the mode ----------------------------------------------------------------
 
@@ -276,10 +345,12 @@ class _Job:
                     self.rec.listed(f"repos/{full}/pulls/{_number(row.get('number'))}/reviews?")
 
 
-def fetch(env: Mapping[str, str], store: Path, now: str, get: Callable = api.get) -> str:
+def fetch(env: Mapping[str, str], store: Path, now: str, get: Callable = api.get,
+          clock: Callable[[], float] = time.monotonic) -> str:
     """Every question, in order, into the store; the record's sha256. Ended when the run is not
     the first attempt at the documents' tip."""
-    rec = Recorder(store, get)
+    rec = Recorder(store, get, clock)
+    start = clock()
     if not first_attempt_at_tip(env, rec.ask):
         raise Ended("not the first attempt at the documents' tip")
     if not _RUN_ID.fullmatch(env.get("GITHUB_RUN_ID") or ""):
@@ -291,11 +362,11 @@ def fetch(env: Mapping[str, str], store: Path, now: str, get: Callable = api.get
     job.ledger()
     considered = job.considered()
     if considered:
-        job.pull_requests(considered)
         job.documents()
         for full in job.products:
             job.oracle(full)
         job.mode()
+        job.units(considered, start + UNITS_FOR_S)
     run = {"repository": docs, "id": int(env["GITHUB_RUN_ID"]), "attempt": 1, "sha": env["GITHUB_SHA"], "started": now}
     return rec.close(run, job.tip[job.skill])
 

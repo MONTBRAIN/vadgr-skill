@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from verify import runbooks
-from verify.closure import Closure, _manifest, check
+from verify.closure import Closure, _manifest, bytes_of, check
 from verify.documents import Unreadable, compare_plan, compare_progress, kept, lines as split, part, text
 from verify.facts import Facts, Stored
 from verify.owners import PLACES
@@ -36,7 +36,7 @@ def side(repo: str, files: dict, base: dict, constants: dict, login: str, errors
     """One tree read with the workflow enumerator and the closure, the sets of its workflows read
     from `base`, and the base's code owners errors."""
     def flows(of: dict) -> dict:
-        return {p: f.data for p, f in of.items() if p.startswith(_FOLDER) and p.endswith((".yml", ".yaml"))}
+        return {p: bytes_of(of, p) for p in of if p.startswith(_FOLDER) and p.endswith((".yml", ".yaml"))}
 
     workflows = tree(repo, flows(files), flows(base), Rules.of(constants))
     found, refused = check(repo, files, base, constants, login, errors)
@@ -69,8 +69,9 @@ def lines(result: Result) -> list:
 
 
 def _text(files: dict, path: str) -> str | None:
-    """The text of a file of the tree, or None when the tree lacks it; Unreadable when it is not UTF-8."""
-    return text(files[path].data) if path in files else None
+    """The text of a file of the tree, or None when the tree lacks it; Unreadable when it is not UTF-8,
+    NotFetched when its bytes were not read."""
+    return text(bytes_of(files, path)) if path in files else None
 
 
 def compare(repo: str, base: dict, head: dict, facts, branch: str, head_sha: str, constants: dict, login: str,

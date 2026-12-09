@@ -15,15 +15,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from verify.owners import PLACES, Owners, matches
+from verify.record import NotFetched
 from verify.workflow_yaml import Refused, load
 from verify.workflows import Rules, tree as workflow_tree, with_key
 
 ROOT = "root"
-_LINK, _SUBMODULE, _EXECUTABLE = "120000", "160000", "100755"
-_MODES = frozenset({"100644", _EXECUTABLE, _LINK, _SUBMODULE})
+_LINK, _SUBMODULE, EXECUTABLE = "120000", "160000", "100755"
+_MODES = frozenset({"100644", EXECUTABLE, _LINK, _SUBMODULE})
 
-_SCRIPT_EXT = (".py", ".sh", ".bash", ".zsh", ".ps1", ".psm1", ".psd1", ".js", ".mjs", ".cjs", ".ts", ".bat",
-               ".cmd", ".dart", ".rb", ".pl")
+# The extensions of a file the walk counts as runnable; the fetch job reads every blob that has one.
+RUNNABLE = (".py", ".sh", ".bash", ".zsh", ".ps1", ".psm1", ".psd1", ".js", ".mjs", ".cjs", ".ts", ".bat",
+            ".cmd", ".dart", ".rb", ".pl", ".exe", ".com")
 _SHELL_EXT = (".sh", ".bash", ".zsh", ".ps1", ".psm1", ".bat", ".cmd")
 _LOADABLE = (".py", ".pyc", ".pyd", ".so")
 _PYTHONS = frozenset({"python", "python3", "py"})
@@ -96,6 +98,15 @@ class File:
     mode: str
     data: bytes | None              # None for a file whose bytes were not read
     blob: str | None = None         # its git blob id, which tells two files apart unread
+
+
+def bytes_of(files: dict, path: str) -> bytes:
+    """The bytes of a file of the tree; NotFetched when the fetch job did not read them, so the
+    reading fails rather than read the file as empty or refuse it."""
+    data = files[path].data
+    if data is None:
+        raise NotFetched(f"{path}: its bytes were not fetched")
+    return data
 
 
 @dataclass
@@ -477,7 +488,7 @@ class _Walk:
 
     def text_of(self, path: str) -> str | None:
         try:
-            return self.files[path].data.decode("utf-8")
+            return bytes_of(self.files, path).decode("utf-8")
         except UnicodeDecodeError:
             self.refuse(path, "not UTF-8")
             return None
@@ -486,7 +497,7 @@ class _Walk:
         """By the extension; a `#!` line decides only for a file with no script extension. The system
         runs what a `#!` line names, so it must name one interpreter in a system folder, with no
         argument, and of the extension's kind when there is one; else the file is refused."""
-        data = self.files[path].data
+        data = bytes_of(self.files, path)
         by_extension = "python" if path.endswith(".py") else "shell" if path.endswith(_SHELL_EXT) else None
         if not data.startswith(b"#!"):
             return by_extension or "other"
@@ -536,6 +547,8 @@ class _Walk:
                         self.python(path, text, ctx, path)
                 elif what == "shell":
                     self.reach_shell(path, ctx)
+            except NotFetched:
+                raise                         # a file not fetched fails the reading, never a refusal
             except Exception as exc:          # an input of a shape no rule expects is refused, never raised
                 self.refuse(path, f"cannot be read by any rule: {exc.__class__.__name__}")
         self.out.edges = {k: sorted(v) for k, v in self._edges.items()}
@@ -929,8 +942,8 @@ class _Walk:
         only for a file a word reaches, so no other file is read."""
         if path not in self._runnable:
             f = self.files[path]
-            self._runnable[path] = (path.lower().endswith(_SCRIPT_EXT + (".exe", ".com"))
-                                    or f.mode in (_EXECUTABLE, _LINK, _SUBMODULE) or f.data.startswith(b"#!"))
+            self._runnable[path] = (path.lower().endswith(RUNNABLE) or f.mode in (EXECUTABLE, _LINK, _SUBMODULE)
+                                    or bytes_of(self.files, path).startswith(b"#!"))
         return self._runnable[path]
 
     def lookup(self, word: str, folder: str):
@@ -982,7 +995,7 @@ class _Walk:
         def fits(path: str, kind: str) -> bool:
             if dialect == "sh":
                 # The shell reads a file with no #! line as its own text.
-                return (kind == "python" and self.files[path].data.startswith(b"#!")) or (
+                return (kind == "python" and bytes_of(self.files, path).startswith(b"#!")) or (
                     kind == "shell" and _file_dialect(path) == "sh")
             if dialect == "cmd":
                 return path.endswith((".bat", ".cmd"))
@@ -1495,8 +1508,8 @@ def check(repo: str, head: dict, base: dict, constants: dict, login: str, errors
     base's code owners errors among them. Another command reads a side with exactly these rules."""
     pin, rules, allow, code = _settings(constants, repo)
     folder = ".github/workflows/"
-    texts = {p: f.data for p, f in head.items() if p.startswith(folder) and p.endswith((".yml", ".yaml"))}
-    bases = {p: f.data for p, f in base.items() if p.startswith(folder) and p.endswith((".yml", ".yaml"))}
+    texts = {p: bytes_of(head, p) for p in head if p.startswith(folder) and p.endswith((".yml", ".yaml"))}
+    bases = {p: bytes_of(base, p) for p in base if p.startswith(folder) and p.endswith((".yml", ".yaml"))}
     workflows = workflow_tree(repo, texts, bases, rules)
     docs = {}
     for w in workflows:
@@ -1514,7 +1527,7 @@ def check(repo: str, head: dict, base: dict, constants: dict, login: str, errors
             if p in files and files[p].mode in (_LINK, _SUBMODULE):
                 refusals.append((p, f"a link or a submodule on the {side}"))
             elif p in files:
-                kept[p] = files[p].data
+                kept[p] = bytes_of(files, p)
         refusals += covered(paths, Owners.read(kept), side_errors, login, side)
     return found, refusals
 

@@ -20,12 +20,14 @@ from tests.oracle_record import LocalAnswers
 from tests.set_one import full_constants
 from tests.support import SKILL_ROOT, discard
 from tests.test_verify_api import ApiTests
+from tests.test_verify_record import Clock
 
 from oracle.plans import iterations
 from oracle.read import Inputs, compute
 from oracle import signals as signals_module
 from oracle.signals import Repo
 from verify import api, fetch as F
+from verify import record as record_module
 from verify.cells import blob as git_blob
 from verify import mode as mode_module
 from verify.mode import read_facts
@@ -198,6 +200,27 @@ class FetchCase(unittest.TestCase):
 
     def blob_of(self, text: str) -> str:
         return git_blob(text.encode("utf-8"))
+
+    def head_with(self, changes: dict, name: str) -> str:
+        """A commit on the product's tip with those changes, on a branch of its own; the clone's files
+        are put back at once."""
+        clone = self.w["clones"][VADGR]
+        kept = dict(clone.files)
+        try:
+            return clone.commit(changes, f"head {name}", parents=[self.w["c5"]], branch=f"vadgr/4.2/{name}")
+        finally:
+            clone.files = kept
+
+    def tree_of(self, commit: str) -> str:
+        return self.w["clones"][VADGR].run("rev-parse", commit + "^{tree}")
+
+    def quiet(self, store: Path | None = None, **options) -> tuple[Record, str]:
+        """The record of one fetch, and what it printed to its log."""
+        store = store or self.store
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            digest = F.fetch(self.env, store, NOW, **options)
+        return read(store, digest), err.getvalue()
 
 
 class CheckTests(FetchCase):
@@ -414,23 +437,25 @@ class PullTests(FetchCase):
         self.assertEqual(self.asked(), first)
         self.assertFalse(any(p.startswith("repos/fork/") for p in first))
 
-    def test_base_and_head_blobs_are_read_once_each_and_evidence_is_listed_not_read(self):
+    def test_chosen_blobs_are_read_once_each_and_every_other_blob_is_listed_not_read(self):
         self.consider()
         record = self.fetched()
         blobs = [p for p in self.gh.asked if p.startswith(f"repos/{VADGR}/git/blobs/")]
         self.assertEqual(len(blobs), len(set(blobs)))
-        clone = self.w["clones"][VADGR]
+        constants = full_constants(repositories=REPOSITORIES)
         for commit in (self.w["head"], self.w["c5"]):
-            for row in filter(None, clone.run("ls-tree", "-r", "-z", commit).split("\0")):
-                sha, path = row.split()[2], row.partition("\t")[2]
-                with self.subTest(commit=commit, path=path):
-                    if path.startswith("e2e_evidence/") or path == "sub":
-                        self.assertNotIn(sha, self.blobs(VADGR))
-                        tree = clone.run("rev-parse", commit + "^{tree}")
-                        listed = record.answer(f"repos/{VADGR}/git/trees/{tree}?recursive=1").body["tree"]
-                        self.assertIn(path, [e["path"] for e in listed])
+            listed = record.answer(f"repos/{VADGR}/git/trees/{self.tree_of(commit)}?recursive=1").body["tree"]
+            for entry in listed:
+                if entry["type"] != "blob":
+                    continue
+                with self.subTest(commit=commit, path=entry["path"]):
+                    if F.chosen("vadgr", entry["path"], entry["mode"], constants):
+                        self.assertIn(entry["sha"], self.blobs(VADGR))
                     else:
-                        self.assertIn(sha, self.blobs(VADGR))
+                        self.assertNotIn(entry["sha"], self.blobs(VADGR))
+        self.assertIn(self.blob_of("on: push\n"), self.blobs(VADGR))
+        for text in ("vadgr\n", "3\n", "evidence\n"):
+            self.assertNotIn(self.blob_of(text), self.blobs(VADGR))
 
     def test_every_path_of_wanted_is_asked_and_a_codeowners_404_is_recorded(self):
         self.consider()
@@ -451,11 +476,12 @@ class PullTests(FetchCase):
         rows = record.answer(f"repos/{VADGR}/{OPEN}per_page=100&page=1").body
         self.assertEqual(rows[0]["head"]["ref"], "vadgr-win-01/odd name")
 
-    def test_a_check_run_list_full_at_page_20_ends_the_run(self):
+    def test_a_check_run_list_full_at_page_20_cuts_the_pull_request_as_unreadable(self):
         self.consider()
         self.gh.checks[f"repos/{VADGR}/commits/{self.w['head']}/check-runs?"] = [{"name": "x", "app": None}] * 2000
-        with self.assertRaises(ValueError):
-            F.fetch(self.env, self.store, NOW)
+        record, log = self.quiet()
+        self.assertEqual(record.unfetched, {(VADGR, 5): ("head", "unreadable")})
+        self.assertIn("more than 20 pages", log)
 
 
 class BlobTests(FetchCase):
@@ -561,6 +587,205 @@ class ChoiceTests(FetchCase):
         self.assertEqual(blobs(after) - blobs(before), {f"repos/{DOCS}/git/blobs/{self.blob_of('new' + chr(10))}"})
         self.assertEqual(blobs(before) - blobs(after), set())
 
+    def test_moving_a_path_across_a_row_of_the_rule_changes_exactly_that_blobs_question(self):
+        def asked_for(path: str, name: str) -> set[str]:
+            head = self.head_with({path: "same\n"}, name)
+            tree = self.tree_of(head)
+            asked = self.asked_with(lambda gh: gh.lists.__setitem__(f"repos/{VADGR}/{OPEN}", [open_pull(self.w, head=head)]))
+            return {p.replace(head, "<head>").replace(tree, "<tree>") for p in asked}
+        plain, runnable = asked_for("tools/x.txt", "moved-a"), asked_for("tools/x.py", "moved-b")
+        self.assertEqual(runnable - plain, {f"repos/{VADGR}/git/blobs/{self.blob_of('same' + chr(10))}"})
+        self.assertEqual(plain - runnable, set())
+
+    def test_an_owners_value_that_names_a_path_adds_exactly_that_blobs_question(self):
+        control = self.w["clones"][DOCS]
+        before = self.asked_with(lambda gh: None)
+        noise = {control.tip("control"), control.run("rev-parse", "control^{tree}"),
+                 self.blob_of(owner_files()["constants.json"])}
+        constants = full_constants(repositories=REPOSITORIES, set_one_code={"vadgr-skill": ["verify/"], "vadgr": ["README.md"]})
+        changed = owner_files(**{"constants.json": json.dumps(constants)})
+        self.on_branch("control", changed)
+        after = self.asked_with(lambda gh: None)
+        noise |= {control.tip("control"), control.run("rev-parse", "control^{tree}"), self.blob_of(changed["constants.json"])}
+        quiet = lambda paths: {p for p in paths if not any(n in p for n in noise)}
+        self.assertEqual(quiet(after) - quiet(before), {f"repos/{VADGR}/git/blobs/{self.blob_of('vadgr' + chr(10))}"})
+        self.assertEqual(quiet(before) - quiet(after), set())
+
+
+class UnitTests(FetchCase):
+    """Each base and each pull request read as a unit with its own budget; a unit that stops is
+    recorded and the run goes on."""
+
+    def test_a_head_of_1001_new_chosen_blobs_asks_no_blob_and_the_next_unit_starts_at_once(self):
+        big = self.head_with({f"tools/n{n}.py": f"{n}\n" for n in range(1001)}, "big")
+        self.consider(number=5, head=big)
+        self.consider(number=6)
+        record, _ = self.quiet()
+        self.assertEqual(record.unfetched, {(VADGR, 5): ("head", "requests")})
+        tree = self.tree_of(big)
+        mine = [p for p in self.gh.asked if big in p or tree in p or "/pulls/5/" in p]
+        self.assertEqual(mine, [f"repos/{VADGR}/git/commits/{big}", f"repos/{VADGR}/git/trees/{tree}?recursive=1"])
+        at = self.gh.asked.index(mine[1])
+        self.assertEqual(self.gh.asked[at + 1], f"repos/{VADGR}/git/commits/{self.w['head']}")
+        self.assertEqual({self.blob_of(f"{n}\n") for n in range(1001)} & self.blobs(VADGR), set())
+        self.assertIn(f"repos/{VADGR}/pulls/6/commits?per_page=100&page=1", self.asked())
+
+    def test_chosen_blobs_whose_listed_sizes_pass_the_bytes_left_are_none_of_them_asked(self):
+        texts = [f"# {n}\n" + "x" * 20000 for n in range(3)]
+        head = self.head_with({f"tools/b{n}.py": t for n, t in enumerate(texts)}, "bytes")
+        self.consider(head=head)
+        with mock.patch.object(record_module, "UNIT_BYTES", 30000):
+            record, _ = self.quiet()
+        self.assertEqual(record.unfetched, {(VADGR, 5): ("head", "bytes")})
+        self.assertEqual({self.blob_of(t) for t in texts} & self.blobs(VADGR), set())
+        self.assertNotIn(f"repos/{VADGR}/pulls/5/commits?per_page=100&page=1", self.asked())
+        self.assertIn(self.blob_of("on: push\n"), self.blobs(VADGR))
+
+    def test_a_json_body_past_the_bytes_left_is_not_stored(self):
+        head = self.head_with({f"notes/n{n}.txt": f"{n}\n" for n in range(60)}, "listing")
+        self.consider(head=head)
+        path = f"repos/{VADGR}/git/trees/{self.tree_of(head)}?recursive=1"
+        with mock.patch.object(record_module, "UNIT_BYTES", 4000):
+            record, _ = self.quiet()
+        self.assertEqual(record.unfetched, {(VADGR, 5): ("head", "bytes")})
+        self.assertIn(path, self.asked())
+        self.assertNotIn(path, [r.path for r in record.rows])
+        for stored in self.store.iterdir():
+            self.assertFalse(stored.read_bytes().startswith(b'{"sha":"' + self.tree_of(head).encode()), stored.name)
+
+    def test_a_retry_that_passes_the_requests_left_stops_the_unit_with_requests(self):
+        self.consider()
+        with mock.patch.object(record_module, "UNIT_REQUESTS", 5):
+            self.assertEqual(self.quiet()[0].unfetched, {})
+            self.gh = github(self.w)
+            self.consider()
+            checks = f"repos/{VADGR}/commits/{self.w['head']}/check-runs?per_page=100&page=1"
+            self.gh.faults[checks] = [(502, {"message": "x"})]
+            store = Path(tempfile.mkdtemp())
+            self.addCleanup(discard, store)
+            record, _ = self.quiet(store)
+        self.assertEqual(record.unfetched, {(VADGR, 5): ("head", "requests")})
+        self.assertEqual(self.gh.asked.count(checks), 1)
+
+    def test_the_clock_at_the_end_cuts_the_next_unit_with_time_and_no_request(self):
+        self.consider()
+        clock = Clock()
+
+        def later(path, body):
+            if "/codeowners/" in path:
+                clock.now = float(F.UNITS_FOR_S)
+            return body
+        self.gh.rewrite = later
+        record, _ = self.quiet(clock=clock)
+        self.assertEqual(record.unfetched, {(VADGR, 5): ("head", "time")})
+        self.assertIn(f"repos/{VADGR}/codeowners/errors?ref={self.w['c5']}", self.asked())
+        self.assertNotIn(f"repos/{VADGR}/git/commits/{self.w['head']}", self.asked())
+        self.assertEqual(F.UNITS_FOR_S, 1200)
+
+    def test_a_window_of_0_cuts_every_unit_with_time_and_the_record_is_written(self):
+        self.consider()
+        self.consider(DOCS, number=8, head=self.w["docs_tip"])
+        with mock.patch.object(F, "UNITS_FOR_S", 0):
+            record, _ = self.quiet()
+        self.assertEqual(record.unfetched, {(DOCS, 8): ("base", "time"), (VADGR, 5): ("base", "time")})
+        for path in (f"repos/{DOCS}/codeowners/errors?ref={self.w['docs_tip']}", f"repos/{VADGR}/git/commits/{self.w['c5']}",
+                     f"repos/{VADGR}/pulls/5/commits?per_page=100&page=1"):
+            self.assertNotIn(path, self.asked())
+
+    def test_a_run_allowance_smaller_than_a_unit_is_run_and_no_over(self):
+        self.consider()
+        self.consider(DOCS, number=8, head=self.w["docs_tip"])
+        self.fetched()
+        first = self.gh.asked.index(f"repos/{DOCS}/codeowners/errors?ref={self.w['docs_tip']}")
+        self.gh = github(self.w)
+        self.consider()
+        self.consider(DOCS, number=8, head=self.w["docs_tip"])
+        store = Path(tempfile.mkdtemp())
+        self.addCleanup(discard, store)
+        with mock.patch.object(record_module, "REQUESTS", first):
+            record, _ = self.quiet(store)
+        self.assertEqual(record.unfetched, {(DOCS, 8): ("base", "run"), (VADGR, 5): ("base", "run")})
+        self.assertEqual(len(self.gh.asked), first)
+
+    def test_a_reading_error_cuts_the_unit_as_unreadable_and_the_run_goes_on(self):
+        text = "print(1)\n"
+        for fault in ("truncated", "404", "other bytes"):
+            with self.subTest(fault=fault):
+                self.gh = github(self.w)
+                head = self.head_with({"tools/u.py": text}, f"unreadable-{fault.replace(' ', '-')}")
+                if fault == "truncated":
+                    self.gh.truncated.add(self.tree_of(head))
+                elif fault == "404":
+                    self.gh.faults[f"repos/{VADGR}/git/commits/{head}"] = [(404, {"message": "Not Found"})]
+                else:
+                    self.gh.raw[f"repos/{VADGR}/git/blobs/{self.blob_of(text)}"] = b"other"
+                self.consider(number=5, head=head)
+                self.consider(number=6)
+                store = Path(tempfile.mkdtemp())
+                self.addCleanup(discard, store)
+                record, log = self.quiet(store)
+                self.assertEqual(record.unfetched, {(VADGR, 5): ("head", "unreadable")})
+                self.assertIn(f"repos/{VADGR}/pulls/6/commits?per_page=100&page=1", self.asked())
+                self.assertEqual(len(log.splitlines()), 1)
+                self.assertIn("not fetched whole", log)
+
+    def test_a_listed_size_other_than_the_bytes_of_its_blob_cuts_the_unit_and_the_next_is_read(self):
+        text = "print(2)\n" + "y" * 5000
+        for case in ("under", "over", "two sizes"):
+            with self.subTest(case=case):
+                self.gh = github(self.w)
+                head = self.head_with({"tools/s.py": text, "tools/t.py": text}, f"size-{case.replace(' ', '-')}")
+                self.consider(number=5, head=head)
+                self.consider(number=6)
+                tree = self.tree_of(head)
+                sha = self.blob_of(text)
+
+                def lying(path, body, tree=tree, sha=sha, case=case):
+                    if path == f"repos/{VADGR}/git/trees/{tree}?recursive=1":
+                        hits = [e for e in body["tree"] if e.get("sha") == sha]
+                        if case == "under":
+                            for e in hits:
+                                e["size"] = 1
+                        elif case == "over":
+                            for e in hits:
+                                e["size"] += 1
+                        else:
+                            hits[1]["size"] = 1
+                    return body
+                self.gh.rewrite = lying
+                store = Path(tempfile.mkdtemp())
+                self.addCleanup(discard, store)
+                record, log = self.quiet(store)
+                self.assertEqual(record.unfetched, {(VADGR, 5): ("head", "unreadable")})
+                self.assertNotIn(f"repos/{VADGR}/pulls/5/commits?per_page=100&page=1", self.asked())
+                self.assertIn(f"repos/{VADGR}/pulls/6/commits?per_page=100&page=1", self.asked())
+                self.assertEqual(len(log.splitlines()), 1)
+                self.assertIn("not fetched whole", log)
+
+    def test_a_base_cut_names_each_pull_request_of_that_repository_and_asks_no_pull_unit(self):
+        self.consider(SKILL, number=7, head=self.w["skill"])
+        self.consider(number=5)
+        self.consider(number=6, head=self.w["c4"])
+        self.gh.faults[f"repos/{VADGR}/git/commits/{self.w['c5']}"] = [(404, {"message": "Not Found"})]
+        record, _ = self.quiet()
+        self.assertEqual(record.unfetched, {(VADGR, 5): ("base", "unreadable"), (VADGR, 6): ("base", "unreadable")})
+        for path in (f"repos/{VADGR}/pulls/5/commits?per_page=100&page=1", f"repos/{VADGR}/pulls/6/commits?per_page=100&page=1",
+                     f"repos/{VADGR}/git/commits/{self.w['head']}", f"repos/{VADGR}/git/commits/{self.w['c4']}"):
+            self.assertNotIn(path, self.asked())
+        self.assertIn(f"repos/{SKILL}/pulls/7/commits?per_page=100&page=1", self.asked())
+
+    def test_a_blob_read_by_a_cut_unit_is_taken_by_the_next_one_at_no_request(self):
+        shared, bad = "import os\n", "import sys\n"
+        first = self.head_with({"a/new.py": shared, "z/bad.py": bad}, "first")
+        second = self.head_with({"a/new.py": shared}, "second")
+        self.gh.raw[f"repos/{VADGR}/git/blobs/{self.blob_of(bad)}"] = b"other"
+        self.consider(number=5, head=first)
+        self.consider(number=6, head=second)
+        record, _ = self.quiet()
+        self.assertEqual(record.unfetched, {(VADGR, 5): ("head", "unreadable")})
+        self.assertEqual(self.gh.asked.count(f"repos/{VADGR}/git/blobs/{self.blob_of(shared)}"), 1)
+        self.assertIn(f"repos/{VADGR}/pulls/6/commits?per_page=100&page=1", self.asked())
+
 
 class OracleCoverageTests(FetchCase):
     def inputs(self) -> Inputs:
@@ -609,7 +834,9 @@ class OrderTests(FetchCase):
     def rank(self, path: str) -> float | None:
         """The row of the table a question belongs to, in the order the job asks the rows; None for a
         commit, tree or blob, which several rows ask. Rows 7 and 8, and 25 and 26, are asked in pairs
-        for each repository, so each pair has one rank."""
+        for each repository, so each pair has one rank. The rows of a unit come after the run-wide
+        part: the base's code owners errors, then the pull request's commits and the answers of
+        `wanted`."""
         tip = self.w["docs_tip"]
         exact = {f"repos/{DOCS}": 1, f"repos/{DOCS}/git/ref/heads/main": 2, f"repos/{DOCS}/git/ref/heads/control": 3,
                  f"repos/{SKILL}": 7, f"repos/{VADGR}": 7, f"repos/{SKILL}/git/ref/heads/main": 7,
@@ -617,25 +844,57 @@ class OrderTests(FetchCase):
                  f"repos/{DOCS}/git/blobs/{self.blob_of(PLAN)}": 13.5, f"repos/{DOCS}/git/blobs/{self.blob_of(PATCHES)}": 13.5}
         if path in exact:
             return exact[path]
-        ordered = ((OPEN, 10), ("/pulls/5/commits?", 11), ("/codeowners/", 12), ("/rules/", 13), ("/check-runs?", 13),
+        ordered = ((OPEN, 10), ("/pulls/5/commits?", 31), ("/codeowners/", 30), ("/rules/", 32), ("/check-runs?", 32),
                    ("/commits?sha=", 14), ("/tags?", 15), ("/releases?", 16), ("/pulls", 17), (CLOSED, 18),
                    ("/pulls/3/commits?", 19), ("/pulls/3/files?", 20), ("/actions/runs?branch=", 21),
                    ("/candidate.yml/runs?", 22), ("/attempts/1", 23), (ALL, 24), ("/reviews?", 24))
         found = [r for key, r in ordered if (path.endswith(key) if key == "/pulls" else key in path)]
         return found[-1] if found and not path.startswith(f"repos/{DOCS}/git/commits/{tip}") else None
 
-    def test_the_questions_follow_the_table_in_order(self):
+    def test_the_questions_follow_the_table_in_order_and_the_units_come_last(self):
         self.consider()
         self.fetched()
         ranks = [(r, p) for p in self.gh.asked if (r := self.rank(p)) is not None]
         self.assertEqual([r for r, _ in ranks], sorted(r for r, _ in ranks), [p for _, p in ranks])
-        self.assertEqual({r for r, _ in ranks}, {1, 2, 3, 7, 9, 10, 11, 12, 13, 13.5, *range(14, 25)})
+        self.assertEqual({r for r, _ in ranks}, {1, 2, 3, 7, 9, 10, 13.5, *range(14, 25), 30, 31, 32})
         for full in (SKILL, VADGR):
             pair = [p for p in self.gh.asked if p in (f"repos/{full}", f"repos/{full}/git/ref/heads/main")]
             self.assertEqual(pair, [f"repos/{full}", f"repos/{full}/git/ref/heads/main"])
         for full in (DOCS, VADGR):
             mode = [ALL in p for p in self.gh.asked if p.startswith(f"repos/{full}/") and (ALL in p or "/reviews?" in p)]
             self.assertEqual(mode, [True, False], full)
+
+    def test_the_documents_tip_the_oracle_and_the_mode_come_before_the_first_unit(self):
+        self.consider()
+        self.fetched()
+        asked = self.gh.asked
+        first = asked.index(f"repos/{VADGR}/git/commits/{self.w['c5']}")
+        tip = (f"repos/{DOCS}/git/commits/{self.w['docs_tip']}", f"repos/{DOCS}/git/blobs/{self.blob_of(PLAN)}",
+               f"repos/{DOCS}/git/blobs/{self.blob_of(PATCHES)}")
+        wide = [n for n, p in enumerate(asked)
+                if p in tip or any(k in p for k in ("/commits?sha=", "/tags?", "/releases?", CLOSED, "/actions/", ALL, "/reviews?"))]
+        self.assertGreater(len(wide), 10)
+        self.assertLess(max(wide), first)
+        self.assertLess(asked.index(f"repos/{DOCS}/git/commits/{self.w['docs_tip']}"),
+                        min(n for n, p in enumerate(asked) if "/commits?sha=" in p))
+
+    def test_over_in_the_run_wide_part_still_ends_the_run_with_exit_1_and_no_record(self):
+        self.consider()
+        self.fetched()
+        at = next(n for n, p in enumerate(self.gh.asked) if "/commits?sha=" in p)
+        self.gh = github(self.w)
+        self.consider()
+        store = Path(tempfile.mkdtemp())
+        self.addCleanup(discard, store)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(record_module, "REQUESTS", at + 1), mock.patch.dict(os.environ, self.env), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = F.main(["--store", str(store)])
+        self.assertEqual((code, out.getvalue()), (1, ""))
+        self.assertIn(f"more than {at + 1} requests", err.getvalue())
+        self.assertEqual(len(self.gh.asked), at + 1)
+        for stored in store.iterdir():
+            self.assertNotIn(b'"unfetched":', stored.read_bytes(), stored.name)
 
 
 class BranchPatternTests(unittest.TestCase):
