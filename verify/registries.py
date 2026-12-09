@@ -22,9 +22,10 @@ TABLE = {
     "gates/repo.py": [("GATES", "keys"), ("CELL_GATES", "value"), ("NONE", "value"), ("PUBLIC", "value"),
                       ("_SUBJECT", "pattern"), ("_PRIVATE", "pattern"), ("_NO_CODE", "pattern"), ("_TESTS", "pattern")],
     "gates/plan.py": [("GATES", "keys"), ("_SECTIONS", "value"), ("_STANDS_IN", "pattern")],
-    "gates/delivery.py": [("GATES", "keys"), ("_GREEN", "value")],
+    "gates/delivery.py": [("GATES", "keys")],
     "gates/review.py": [("QUESTIONS", "value")],
     "verify/mode.py": [("FIVE", "value"), ("_UNDECIDED", "value")],
+    "verify/checks.py": [("GREEN", "value")],
 }
 
 FLAGS = frozenset({"ASCII", "DOTALL", "IGNORECASE", "MULTILINE", "VERBOSE"})
@@ -237,8 +238,12 @@ def _plan(v: dict) -> set[tuple[str, ...]]:
 
 
 def _delivery(v: dict) -> set[tuple[str, ...]]:
-    green = _texts(v["_GREEN"], "_GREEN")
-    return {("gate", name) for name in v["GATES"]} | {("not-green", c) for c in CONCLUSIONS if c not in green}
+    return {("gate", name) for name in v["GATES"]}
+
+
+def _checks(v: dict) -> set[tuple[str, ...]]:
+    green = _texts(v["GREEN"], "GREEN")
+    return {("not-green", c) for c in CONCLUSIONS if c not in green}
 
 
 def _review(v: dict) -> set[tuple[str, ...]]:
@@ -260,4 +265,5 @@ def _mode(v: dict) -> set[tuple[str, ...]]:
 
 
 _DERIVE = {"verify/records.py": _records, "gates/items.py": _items, "gates/repo.py": _repo, "gates/plan.py": _plan,
-           "gates/delivery.py": _delivery, "gates/review.py": _review, "verify/mode.py": _mode}
+           "gates/delivery.py": _delivery, "gates/review.py": _review, "verify/mode.py": _mode,
+           "verify/checks.py": _checks}
