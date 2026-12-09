@@ -190,9 +190,9 @@ class PureTests(unittest.TestCase):
         files = {}
         for row in filter(None, listed.split(b"\0")):
             meta, path = row.split(b"\t", 1)
-            mode = meta.split()[0].decode()
+            mode, sha = meta.split()[0].decode(), meta.split()[1].decode()
             name = path.decode("utf-8")
-            files[name] = File(mode, (SKILL_ROOT / name).read_bytes() if mode in ("100644", "100755") else b"")
+            files[name] = File(mode, (SKILL_ROOT / name).read_bytes() if mode in ("100644", "100755") else b"", sha)
         found, refused = roots(files, [], constants["set_one_code"]["vadgr-skill"])
         self.assertEqual(refused, [])
         got = closure(files, found, {}, constants["python"], Allow.of(constants))

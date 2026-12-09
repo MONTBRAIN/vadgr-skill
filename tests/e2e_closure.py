@@ -88,7 +88,7 @@ class Lazy(dict):
     def __getitem__(self, path):
         value = dict.__getitem__(self, path)
         if isinstance(value, tuple):
-            value = File(value[0], self._fetch(value[1]))
+            value = File(value[0], self._fetch(value[1]), value[1])
             dict.__setitem__(self, path, value)
         return value
 
