@@ -4,6 +4,7 @@ store holds private bodies, so it lives in a folder the driver removes, and the 
 hashes, counts and sizes.
 
     VADGR_E2E_FETCH=1 python tests/e2e_fetch.py --evidence <dir> --fixture <file> [--home <dir>]
+                      [--unit-requests N] [--units-for-s S]
 
 It does nothing and exits 0 unless `VADGR_E2E_FETCH` is 1 and `GH_TOKEN` is set. `--fixture` is a JSON
 file with `files`, the owner's files that the control branch does not hold yet, by their path, each
@@ -15,10 +16,13 @@ by their path, which stand in for the ledger branch only while the real one answ
 ids git computes. The results mark what stood in. A failed run still writes its results, with F1
 failed, its reason without the fixture's logins, its request count and its time. `--home` names a host's home with the clones
 under `repos/`, for the cells that compare with the host's reading and with git.
+`--unit-requests` gives each pull request's unit that budget of requests, and `--units-for-s` sets
+the window of the units; either one forces cuts, and the run then also judges E2E-F7.
 
     E2E-F1 a real run's size and growth        E2E-F2 the oracle equals the host
     E2E-F3 the mode equals the host            E2E-F4 the manifests equal git
-    E2E-F5 no process, no socket
+    E2E-F5 no process, no socket               E2E-F6 the rule covers the readers
+    E2E-F7 a cut does not end the run
 """
 
 from __future__ import annotations
@@ -49,7 +53,8 @@ from verify import api  # noqa: E402
 from verify import record as record_module  # noqa: E402
 from verify.cells import blob as git_blob  # noqa: E402
 from verify.cells import qualified  # noqa: E402
-from verify.fetch import CONTROL, LEDGER, SETTINGS, fetch  # noqa: E402
+from verify import fetch as fetch_module  # noqa: E402
+from verify.fetch import CONTROL, LEDGER, SETTINGS, chosen, fetch  # noqa: E402
 from verify.mode import read_facts  # noqa: E402
 from verify.record import BYTES, REQUESTS, read  # noqa: E402
 from verify.replay import Replay, manifest, rows  # noqa: E402
@@ -62,6 +67,9 @@ _PAGE = re.compile(r"(?P<list>.*[?&])per_page=100&page=(?P<page>[0-9]+)\Z")
 # The lists of the growth table, by what their paths hold.
 GROWTH = {"history": "/commits?sha=", "tags": "/tags?", "releases": "/releases?", "closed": "state=closed",
           "all": "state=all", "files": "/files?", "check runs": "/check-runs?"}
+# The chosen blobs and MiB of each tree as the design measured them on 2026-12-08, for E2E-F6.
+MEASURED = {"vadgr": [131, 1.89], "vadgr-computer-use": [326, 5.93], "vadgr-mobile": [176, 1.33],
+            "vadgr-skill": [305, 2.83], "vadgr-docs": [43, 1.47], "the vadgr head measured": [221, 3.14]}
 
 
 class Pacer:
@@ -191,11 +199,12 @@ class Overlay:
         self.log: list[tuple[str, str, int, float, bool]] = []   # row, repository, bytes, seconds, a retry
         self._read_trees: set[str] = set()
         self._history = False
-        self.pull: str | None = None                     # the considered pull request being read
+        self.unit: str | None = None                     # the unit being read, by its name
+        self.units: dict[str, dict] = {}
+        self.served: dict[str, tuple[str, list[int]]] = {}    # each unit's repository and numbers, kept out of the results
         self.named = (pull["repo"], int(pull["number"])) if pull else None
         self.machine = json.loads(files["hosts.json"])["machine_account"] if pull and "hosts.json" in files else None
         self.pull_author = False
-        self.per_pull: dict[str, dict[str, dict]] = {}
 
     def _authored(self, row):
         """The named pull request's row with the synthetic machine account as its author; any
@@ -207,8 +216,8 @@ class Overlay:
 
     def row_of(self, path: str) -> str:
         """The row of the question table a request belongs to. A tree is row 5 when a commit read
-        by row 4 named it, else row 21; a pull request's commits are row 11 before the first
-        history list, row 18 after; a list of every repository is row 13 before it."""
+        by row 4 named it, else row 21; a pull request's commits are row 11 inside a unit, row 18
+        after the first history list outside one; a list of every repository is row 13 there."""
         m = re.fullmatch(r"repos/([^/]+/[^/?]+)(.*)", path)
         if m is None:
             return "other"
@@ -219,7 +228,7 @@ class Overlay:
             name = rest[len("/git/ref/heads/"):]
             return {CONTROL: "3 control ref", LEDGER: "9 ledger ref"}.get(
                 name, "2 docs tip" if full == self.docs else "8 tip")
-        later = self._history
+        later = self._history and self.unit is None
         rules = ((r"/git/commits/[0-9a-f]{40}", "4 commit"), (r"/git/blobs/[0-9a-f]{40}", "6 blob"),
                  (r"/pulls\?state=open&.*", "10 open pull requests"),
                  (r"/pulls\?state=closed&.*", "17 closed pull requests" if later else "13 closed pull requests of every repository"),
@@ -243,23 +252,33 @@ class Overlay:
                 return label
         return "other"
 
-    PULL_ROWS = ("4 ", "5 ", "6 ", "11 ", "12 ", "13 ")
+    def open_unit(self, part: str, full: str, numbers: list[int]) -> None:
+        """A unit starts: a base by its repository's name, a pull request by its order there."""
+        repo = full.rpartition("/")[2]
+        if part == "base":
+            name = f"{repo} base"
+        else:
+            name = f"{repo} pull {sum(1 for n in self.units if n.startswith(repo + ' pull ')) + 1}"
+        self.unit = name
+        self.units[name] = {"requests": 0, "bytes": 0, "seconds": 0.0, "rows": {}, "cut": None}
+        self.served[name] = (full, list(numbers))
 
-    def _count_pull(self, row: str, path: str, size: int) -> None:
-        """A considered pull request's rows come together: its commits' first page opens it, the
-        next one's or the first history list closes it. It is named by its repository and its
-        order there, never by its number."""
-        if row == "11 a considered pull's commits" and path.endswith("&page=1"):
-            repo = path.split("/")[2]
-            self.pull = f"{repo} pull {sum(1 for name in self.per_pull if name.rpartition(' pull ')[0] == repo) + 1}"
-            self.per_pull[self.pull] = {}
-        elif row == "14 history":
-            self.pull = None
-        if self.pull is not None and row.startswith(self.PULL_ROWS):
-            for key in (row, "total"):
-                one = self.per_pull[self.pull].setdefault(key, {"requests": 0, "bytes": 0})
-                one["requests"] += 1
-                one["bytes"] += size
+    def _count_unit(self, row: str, size: int, seconds: float) -> None:
+        one = self.units[self.unit]
+        one["requests"] += 1
+        one["bytes"] += size
+        one["seconds"] += seconds
+        by_row = one["rows"].setdefault(row, {"requests": 0, "bytes": 0})
+        by_row["requests"] += 1
+        by_row["bytes"] += size
+
+    def cuts(self, record) -> None:
+        """Each unit's limit from the record, when it stopped."""
+        for name, (full, numbers) in self.served.items():
+            got = record.unfetched.get((full, numbers[0])) if numbers else None
+            part = "base" if name.endswith(" base") else "head"
+            self.units[name]["cut"] = got[1] if got and got[0] == part else None
+            self.units[name]["seconds"] = float(round(self.units[name]["seconds"], 2))
 
     def table(self) -> dict:
         """Requests, bytes, retries and seconds by row, and each row's bytes by repository name."""
@@ -302,8 +321,10 @@ class Overlay:
         size = len(body) if isinstance(body, bytes) else 0 if body is None else len(
             json.dumps(body, separators=(",", ":"), ensure_ascii=True))
         self.bytes += size
-        self.log.append((row, path.split("/")[2], size, time.monotonic() - began, self.seen[path] > 1))
-        self._count_pull(row, path, size)
+        seconds = time.monotonic() - began
+        self.log.append((row, path.split("/")[2], size, seconds, self.seen[path] > 1))
+        if self.unit is not None:
+            self._count_unit(row, size, seconds)
         if answer.status == 200 and row == "4 commit" and isinstance(body, dict) and isinstance(body.get("tree"), dict):
             self._read_trees.add(body["tree"].get("sha"))
         if (self.named and self.machine and answer.status == 200 and isinstance(body, list)
@@ -390,27 +411,158 @@ def compare_trees(record, home: Path, overlay: Overlay) -> dict:
     return out
 
 
-def considered(record, docs: str) -> dict[str, int]:
-    """How many open pull requests of each repository the fetch considered: the machine account's,
-    case ignored, to the default branch; counts alone."""
+def considered_pulls(record, docs: str) -> list[tuple[str, int, str]]:
+    """The open pull requests the fetch considered, in its order: the machine account's, case
+    ignored, to the default branch; each as its repository, number and head."""
     control = record.answer(f"repos/{docs}/git/ref/heads/{CONTROL}").body["object"]["sha"]
     files = manifest(record, docs, control)
     machine = json.loads(files["hosts.json"].data)["machine_account"].casefold()
     settings = json.loads(files[SETTINGS].data)
-    out = {}
+    out = []
     for full in (docs, settings["skill"], *settings["products"]):
         base = record.answer(f"repos/{full}").body["default_branch"]
-        count, page = 0, 1
+        page = 1
         while True:
             rows = record.answer(f"repos/{full}/pulls?state=open&base={base}&sort=created&direction=asc&per_page=100&page={page}").body
-            count += sum(1 for r in rows if isinstance(r, dict) and isinstance(r.get("user"), dict)
-                         and str(r["user"].get("login", "")).casefold() == machine
-                         and isinstance(r.get("base"), dict) and r["base"].get("ref") == base)
+            out += [(full, r["number"], r["head"]["sha"]) for r in rows if isinstance(r, dict) and isinstance(r.get("user"), dict)
+                    and str(r["user"].get("login", "")).casefold() == machine
+                    and isinstance(r.get("base"), dict) and r["base"].get("ref") == base]
             if len(rows) < 100:
                 break
             page += 1
-        out[full.rpartition("/")[2]] = count
     return out
+
+
+def considered(record, docs: str) -> dict[str, int]:
+    """How many open pull requests of each repository the fetch considered; counts alone."""
+    control = record.answer(f"repos/{docs}/git/ref/heads/{CONTROL}").body["object"]["sha"]
+    settings = json.loads(manifest(record, docs, control)[SETTINGS].data)
+    pulls = considered_pulls(record, docs)
+    return {full.rpartition("/")[2]: sum(1 for f, _, _ in pulls if f == full)
+            for full in (docs, settings["skill"], *settings["products"])}
+
+
+@contextlib.contextmanager
+def counted_units(overlay: Overlay, unit_requests: int | None):
+    """Each unit of the fetch opened and closed on the overlay; with `unit_requests`, each pull
+    request's unit has that budget of requests, and a base keeps its own."""
+    original = fetch_module._Job.read_unit
+
+    def read_unit(job, part, full, numbers, body):
+        overlay.open_unit(part, full, numbers)
+        budget = record_module.UNIT_REQUESTS
+        if unit_requests is not None and part == "head":
+            record_module.UNIT_REQUESTS = unit_requests
+        try:
+            return original(job, part, full, numbers, body)
+        finally:
+            record_module.UNIT_REQUESTS = budget
+            overlay.unit = None
+    with mock.patch.object(fetch_module._Job, "read_unit", read_unit):
+        yield
+
+
+def unit_figures(record, overlay: Overlay) -> dict:
+    """Each unit's requests, bytes, time and cut, every cut by repository, part and limit, and the
+    figures of the two triggers of the units."""
+    units = {name: {k: one[k] for k in ("requests", "bytes", "seconds", "cut")} for name, one in overlay.units.items()}
+    cut = sorted([full.rpartition("/")[2], part, limit] for (full, _), (part, limit) in record.unfetched.items())
+    return {"units": units, "unfetched": cut, "triggers": {
+        "largest_unit_requests": max((u["requests"] for u in units.values()), default=0),
+        "largest_unit_bytes": max((u["bytes"] for u in units.values()), default=0),
+        "a_unit_past_half": any(u["requests"] > record_module.UNIT_REQUESTS // 2 or u["bytes"] > record_module.UNIT_BYTES // 2
+                                for u in units.values()),
+        "cut_by_time_or_run": any(limit in ("time", "run") for _, _, limit in cut)}}
+
+
+class NoFacts:
+    """Facts that say nothing: E2E-F6 asks which bytes the readers read, and no fact decides that."""
+
+    def required(self, repo, branch):
+        return []
+
+    def ran(self, repo, sha):
+        return set()
+
+    def released(self, repo, version):
+        return False
+
+    def newest(self, repo):
+        return None
+
+    def merged(self, full, number):
+        return False
+
+
+def coverage(record, docs: str) -> dict:
+    """For each base and each head a unit read whole, `check` and `compare` over the replayed
+    manifests with files that note each read: the chosen blobs and MiB of the tree, the files read,
+    those the rule did not choose, whether a reading met a file not fetched, and the chosen blobs of
+    the tree no reader read, by count and bytes."""
+    from tests.test_verify_chosen import watched
+    from verify.closure import check
+    from verify.compare import compare
+    from verify.record import NotFetched
+    control = record.answer(f"repos/{docs}/git/ref/heads/{CONTROL}").body["object"]["sha"]
+    control_files = manifest(record, docs, control)
+    constants = json.loads(control_files["constants.json"].data)
+    owner = json.loads(control_files[SETTINGS].data)["owner"]
+    names = {full: name for name, full in constants["repositories"].items()}
+    pairs, seen = [], {}
+    for full, number, head in considered_pulls(record, docs):
+        repo = full.rpartition("/")[2]
+        branch = record.answer(f"repos/{full}").body["default_branch"]
+        tip = record.answer(f"repos/{full}/git/ref/heads/{branch}").body["object"]["sha"]
+        cut = record.unfetched.get((full, number))
+        if cut is not None and cut[0] == "base":
+            continue
+        if full not in seen:
+            seen[full] = 0
+            pairs.append((f"{repo} base", full, branch, tip, tip))
+        seen[full] += 1
+        if cut is None:
+            pairs.append((f"{repo} pull {seen[full]}", full, branch, tip, head))
+    trees = {}
+    for label, full, branch, tip, head in pairs:
+        name = names[full]
+        errors = record.answer(f"repos/{full}/codeowners/errors?ref={tip}")
+        errors = errors.body.get("errors") if errors.status == 200 and isinstance(errors.body, dict) else None
+        reads = {"base": set(), "head": set()}
+        base_files, head_files = manifest(record, full, tip), manifest(record, full, head)
+        old, new = watched(base_files, reads["base"]), watched(head_files, reads["head"])
+        missed = 0
+        try:
+            check(name, new, old, constants, owner, errors)
+            compare(name, old, new, NoFacts(), branch, head, constants, owner, errors)
+        except NotFetched:
+            missed = 1
+        picked = {p: f for p, f in head_files.items() if f.data is not None and chosen(name, p, f.mode, constants)}
+        unread = [f for p, f in picked.items() if p not in reads["head"]]
+        outside = [p for side, files in (("base", base_files), ("head", head_files)) for p in reads[side]
+                   if not chosen(name, p, files[p].mode, constants)]
+        trees[label] = {"chosen": len(picked), "mib": round(sum(len(f.data) for f in picked.values()) / 2**20, 2),
+                        "reads": len(reads["base"] | reads["head"]), "outside": len(outside), "not_fetched": missed,
+                        "unread": {"count": len(unread), "bytes": sum(len(f.data) for f in unread)}}
+    return trees
+
+
+def forced(record, overlay: Overlay, unit_requests: int | None, units_for_s: int | None, products: list) -> tuple[dict, bool]:
+    """What E2E-F7 judges: every pull request's unit cut from its listing after its commit and tree
+    with a small budget, or every unit cut by a window of 0; the record written and holding the
+    oracle and the mode either way."""
+    rows = {r.path for r in record.rows}
+    oracle_and_mode = all(any(p.startswith(f"repos/{r.full}/commits?sha=") for p in rows) for r in products) and \
+        any("pulls?state=all&" in p for p in rows)
+    pull_units = {name: sorted(one["rows"]) for name, one in overlay.units.items() if not name.endswith(" base")}
+    cut = sorted([full.rpartition("/")[2], part, limit] for (full, _), (part, limit) in record.unfetched.items())
+    observed = {"record": True, "oracle_and_mode": oracle_and_mode, "unfetched": cut, "pull_units": pull_units}
+    if units_for_s is not None:
+        passed = len(cut) == len(considered_pulls(record, record.run["repository"])) > 0 and all(
+            limit == "time" for _, _, limit in cut)
+    else:
+        passed = bool(pull_units) and all(set(rows_) <= {"4 commit", "5 tree of a read commit"}
+                                          and overlay.units[n]["cut"] == "requests" for n, rows_ in pull_units.items())
+    return observed, passed and oracle_and_mode
 
 
 def gh_clone(full: str, dest: Path) -> None:
@@ -454,7 +606,8 @@ def unnamed(text: str, names: list[str]) -> str:
 
 
 def main(evidence: Path, fixture: dict, home: Path | None, measure: bool = False, build_home: bool = False,
-         clone=None, host_api=None, pacer: Pacer | None = None) -> int:
+         clone=None, host_api=None, pacer: Pacer | None = None, unit_requests: int | None = None,
+         units_for_s: int | None = None) -> int:
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out = evidence / run_id
     out.mkdir(parents=True)
@@ -480,7 +633,9 @@ def main(evidence: Path, fixture: dict, home: Path | None, measure: bool = False
             store = work / "store"
             started, paused = time.monotonic(), pacer.paused
             lifted = mock.patch.object(record_module, "BYTES", MEASURE_BYTES) if measure else contextlib.nullcontext()
-            with lifted:
+            window = (mock.patch.object(fetch_module, "UNITS_FOR_S", units_for_s) if units_for_s is not None
+                      else contextlib.nullcontext())
+            with lifted, window, counted_units(overlay, unit_requests):
                 digest = fetch(env, store, now, get=overlay)
         except Exception as exc:     # a failed run still leaves its results, with no login in them
             cell("E2E-F1 a real run's size and growth", "a real run ends with a record",
@@ -491,12 +646,13 @@ def main(evidence: Path, fixture: dict, home: Path | None, measure: bool = False
             with_pauses = time.monotonic() - started
             elapsed = with_pauses - (pacer.paused - paused)
             record = read(store, digest)
+            overlay.cuts(record)
             shown = figures(record, overlay, docs)
             cell("E2E-F1 a real run's size and growth",
                  "a real run ends with a record, under 5,000 requests, 500 MB of bodies and the 25 minute time-out, and "
-                 "gives the figure of each growth trigger",
+                 "gives the figure of each growth trigger, each unit's requests, bytes and time, and each cut",
                  {"record_sha256": digest, "seconds": round(elapsed, 1), "seconds_with_pauses": round(with_pauses, 1),
-                  **shown},
+                  **shown, **unit_figures(record, overlay)},
                  shown["requests"] <= REQUESTS and shown["bytes"] <= BYTES and elapsed < TIME_OUT_S)
 
             settings, products, plan, log = products_of(record, docs)
@@ -545,12 +701,26 @@ def main(evidence: Path, fixture: dict, home: Path | None, measure: bool = False
                  {"exit": child.returncode, "hook_refuses": got.get("hook_refuses"), "host_modules": got.get("host_modules")},
                  child.returncode == 0 and got.get("reading") == reading_of(replayed) and got.get("pulls") == len(facts.pulls)
                  and got.get("hook_refuses") == {"subprocess.Popen": True, "socket.connect": True} and got.get("host_modules") == [])
+
+            trees = coverage(record, docs)
+            cell("E2E-F6 the rule covers the readers",
+                 "for each base and head a unit read whole, check and compare over the replayed manifests read no file the "
+                 "rule did not choose and meet no file not fetched; the chosen counts beside the measured ones, and "
+                 "the chosen blobs no reader read",
+                 {"trees": trees, "measured": MEASURED},
+                 all(t["outside"] == 0 and t["not_fetched"] == 0 for t in trees.values()) if trees else None)
+            if unit_requests is not None or units_for_s is not None:
+                observed, passed = forced(record, overlay, unit_requests, units_for_s, products)
+                cell("E2E-F7 a cut does not end the run",
+                     "with a small unit budget each pull request is cut from its listing as head, requests after its commit "
+                     "and tree; with a window of 0 every unit is cut as time; the record is written with the oracle and "
+                     "the mode", observed, passed)
     finally:
         remove_tree(work)
         removed = not work.exists()
     stand_ins = {"owner_files": sorted(files), "ledger": overlay.ledger_on, "pull_author": overlay.pull_author}
     results = {"run": run_id, "measure": measure, "cells": cells, "stand_ins": stand_ins, "considered": counted,
-               "rows": overlay.table(), "per_pull": overlay.per_pull, "largest": overlay.largest(),
+               "rows": overlay.table(), "units": overlay.units, "largest": overlay.largest(),
                "pauses": {"count": pacer.pauses, "seconds": round(pacer.paused, 1)}, "removed": removed}
     (out / "results.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
     print(f"{run_id} {'removed' if removed else 'NOT removed'}")
@@ -629,6 +799,9 @@ if __name__ == "__main__":
     parser.add_argument("--home", type=Path, help="a host's home with the clones under repos/")
     parser.add_argument("--build-home", action="store_true", help="clone a home into the work folder, removed after")
     parser.add_argument("--measure", action="store_true", help="lift the byte cap; F1 is still judged by the real caps")
+    parser.add_argument("--unit-requests", type=int, help="each pull request's unit budget of requests, to force a cut")
+    parser.add_argument("--units-for-s", type=int, help="the window of the units in seconds, 0 to cut every unit")
     args = parser.parse_args()
     sys.exit(main(args.evidence, json.loads(args.fixture.read_bytes().decode("utf-8")), args.home, measure=args.measure,
-                  build_home=args.build_home, pacer=Pacer(gh_budget)))
+                  build_home=args.build_home, pacer=Pacer(gh_budget), unit_requests=args.unit_requests,
+                  units_for_s=args.units_for_s))

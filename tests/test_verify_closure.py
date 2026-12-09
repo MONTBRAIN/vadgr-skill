@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from verify.closure import Allow, File, closure, covered, lines, roots
@@ -30,6 +31,62 @@ class FileTests(unittest.TestCase):
         self.assertEqual(File("100644", b"x", blob), File(mode="100644", data=b"x", blob=blob))
         self.assertNotEqual(File("100644", None, blob), File("100644", None, blob[::-1]))
         self.assertIsNone(File("100644", None, blob).data)
+
+
+class PublicClassTests(unittest.TestCase):
+    """The walk's runnable class is public, so the fetch job chooses by the same objects."""
+
+    def test_the_runnable_extensions_and_the_executable_mode_are_public(self):
+        from verify import closure as module
+        self.assertEqual(module.EXECUTABLE, "100755")
+        self.assertIn(".py", module.RUNNABLE)
+        self.assertIn(".exe", module.RUNNABLE)
+        self.assertTrue(all(e.startswith(".") and e == e.lower() for e in module.RUNNABLE))
+        self.assertFalse(hasattr(module, "_SCRIPT_EXT"))
+        self.assertFalse(hasattr(module, "_EXECUTABLE"))
+
+    def test_the_walk_reads_its_class_from_the_public_names(self):
+        from verify import closure as module
+        step_text = step("tool t/data", shell="bash")
+        more = {"t/data": "x"}
+        with unittest.mock.patch.object(module, "RUNNABLE", module.RUNNABLE + ("",)):
+            self.assertIn("as data", flow(step_text, more, allow=TOOLS)[1].get(WF, ""))
+        self.assertNotIn("as data", flow(step_text, more, allow=TOOLS)[1].get(WF, ""))
+        with unittest.mock.patch.object(module, "EXECUTABLE", "100644"):
+            self.assertIn("as data", flow(step_text, more, allow=TOOLS)[1].get(WF, ""))
+
+
+class BytesOfTests(unittest.TestCase):
+    """A file whose bytes were not fetched fails the reading: it is never refused or read as empty."""
+
+    def test_bytes_of_gives_the_bytes_or_raises_not_fetched(self):
+        from verify.closure import bytes_of
+        from verify.record import NotFetched
+        files = {"a": File("100644", b"x"), "b": File("100644", None, "0" * 40)}
+        self.assertEqual(bytes_of(files, "a"), b"x")
+        with self.assertRaises(NotFetched):
+            bytes_of(files, "b")
+
+    def test_a_file_the_walk_reads_with_no_data_raises_out_of_the_closure(self):
+        from verify.record import NotFetched
+        unread = File("100644", None, "0" * 40)
+        for files, roots_ in (({"m.py": "import a\n", "a.py": unread}, {"m.py": ROOT}),
+                              ({"m.py": unread}, {"m.py": ROOT})):
+            with self.subTest(files=sorted(files)), self.assertRaises(NotFetched):
+                closure(mk(files), roots_, {}, PIN, EMPTY)
+        for text, more in ((step("sh build", shell="bash"), {"build": unread}),
+                           (step("tool t/data", shell="bash"), {"t/data": unread})):
+            with self.subTest(text=text), self.assertRaises(NotFetched):
+                flow(text, more, allow=TOOLS)
+
+    def test_check_raises_not_fetched_for_a_workflow_or_a_code_owners_file_with_no_data(self):
+        from verify.closure import check
+        from verify.record import NotFetched
+        constants = CheckTests().constants()
+        good = mk({WF: CheckTests.REL, "verify/a.py": "", ".github/CODEOWNERS": "* @owner\n"})
+        for path in (WF, ".github/CODEOWNERS"):
+            with self.subTest(path=path), self.assertRaises(NotFetched):
+                check("r", {**good, path: File("100644", None, "0" * 40)}, good, constants, "owner", None)
 
 
 def mk(files):

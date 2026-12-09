@@ -129,7 +129,8 @@ class ResultsTests(NoLedgerCase):
         self.consider()
         code, results, _ = self.run_main({"ledger": FILES})
         self.assertEqual(results["stand_ins"], {"owner_files": [], "ledger": True, "pull_author": False})
-        self.assertEqual([c["result"] for c in results["cells"]], ["pass", "not run", "not run", "pass", "pass"])
+        self.assertEqual([c["cell"][:6] for c in results["cells"]], ["E2E-F1", "E2E-F2", "E2E-F4", "E2E-F3", "E2E-F5", "E2E-F6"])
+        self.assertEqual([c["result"] for c in results["cells"]], ["pass", "not run", "not run", "pass", "pass", "pass"])
         self.assertEqual(code, 1)
 
 
@@ -160,7 +161,7 @@ class MeasureTests(FetchCase):
         self.assertEqual(first["result"], "fail")
         self.assertGreater(first["observed"]["bytes"], 1000)
         self.assertIn("record_sha256", first["observed"])
-        self.assertEqual([c["result"] for c in results["cells"][1:]], ["not run", "not run", "pass", "pass"])
+        self.assertEqual([c["result"] for c in results["cells"][1:]], ["not run", "not run", "pass", "pass", "pass"])
 
     def test_a_run_that_does_not_measure_says_so_and_stops_at_the_cap(self):
         self.consider()
@@ -201,28 +202,44 @@ class MeasureTests(FetchCase):
         self.assertEqual(results["considered"], {"docs": 2, "skill": 0, "vadgr": 1})
         self.assertNotIn('"number"', text)
 
-    def test_the_pull_requests_rows_are_counted_per_considered_pull_request_by_ordinal(self):
+    def test_each_unit_is_counted_by_its_rows_with_its_cut_and_no_number(self):
         self.consider()
         self.consider(DOCS, number=8, head=self.w["docs_tip"])
         self.consider(DOCS, number=9, head=self.w["docs_tip"])
-        _, results, text = self.run_main()
-        per = results["per_pull"]
-        self.assertEqual(sorted(per), ["docs pull 1", "docs pull 2", "vadgr pull 1"])
-        for name, rows in per.items():
-            self.assertIn("11 a considered pull's commits", rows, name)
-            self.assertEqual(rows["total"]["requests"], sum(r["requests"] for k, r in rows.items() if k != "total"))
-        self.assertIn("12 code owners", per["docs pull 1"])
-        self.assertNotIn("12 code owners", per["docs pull 2"])
-        self.assertIn("6 blob", per["vadgr pull 1"])
-        self.assertTrue(set().union(*per.values()) <= {"4 commit", "5 tree of a read commit", "6 blob",
-                                                        "11 a considered pull's commits", "12 code owners", "13 rules",
-                                                        "13 check runs", "13 closed pull requests of every repository",
-                                                        "13 releases of every repository", "13 tags of every repository",
-                                                        "total"})
-        blobs = sum(rows.get("6 blob", {}).get("bytes", 0) for rows in per.values())
-        self.assertLess(blobs, results["rows"]["6 blob"]["bytes"])
-        self.assertGreater(blobs, 0)
+        self.gh.faults[f"repos/{DOCS}/pulls/9/commits?per_page=100&page=1"] = [(404, {"message": "Not Found"})]
+        with contextlib.redirect_stderr(io.StringIO()):
+            _, results, text = self.run_main()
+        units = results["units"]
+        self.assertEqual(list(units), ["docs base", "docs pull 1", "docs pull 2", "vadgr base", "vadgr pull 1"])
+        for name, one in units.items():
+            self.assertEqual(one["requests"], sum(r["requests"] for r in one["rows"].values()), name)
+            self.assertEqual(one["bytes"], sum(r["bytes"] for r in one["rows"].values()), name)
+            self.assertIsInstance(one["seconds"], float)
+        self.assertIn("12 code owners", units["docs base"]["rows"])
+        self.assertIn("11 a considered pull's commits", units["docs pull 1"]["rows"])
+        self.assertIn("13 releases of every repository", units["docs pull 1"]["rows"])
+        self.assertIn("6 blob", units["vadgr base"]["rows"])
+        self.assertIn("5 tree of a read commit", units["vadgr pull 1"]["rows"])
+        self.assertEqual({n: one["cut"] for n, one in units.items()},
+                         {"docs base": None, "docs pull 1": None, "docs pull 2": "unreadable", "vadgr base": None, "vadgr pull 1": None})
+        first = results["cells"][0]["observed"]
+        self.assertEqual(first["unfetched"], [["docs", "head", "unreadable"]])
+        self.assertEqual(set(first["units"]), set(units))
+        self.assertEqual(first["triggers"], {"largest_unit_requests": max(u["requests"] for u in units.values()),
+                                             "largest_unit_bytes": max(u["bytes"] for u in units.values()),
+                                             "a_unit_past_half": False, "cut_by_time_or_run": False})
+        self.assertLess(sum(u["requests"] for u in units.values()), first["requests"])
+        # Outside the units: the five owner's files, two records files, the plan and the patch log.
+        self.assertEqual(results["rows"]["6 blob"]["requests"] - sum(u["rows"].get("6 blob", {}).get("requests", 0)
+                                                                     for u in units.values()), 9)
         self.assertNotIn('"8"', text)
+        self.assertNotIn('"number"', text)
+
+    def test_a_unit_past_half_its_budget_is_a_trigger(self):
+        self.consider()
+        with mock.patch.object(record_module, "UNIT_REQUESTS", 8):
+            _, results, _ = self.run_main()
+        self.assertTrue(results["cells"][0]["observed"]["triggers"]["a_unit_past_half"])
 
     def test_one_named_pull_request_is_given_the_synthetic_machine_account_and_no_other(self):
         machine = "vadgr-machine-e2e"
@@ -266,11 +283,94 @@ class MeasureTests(FetchCase):
         self.assertTrue(all(not p.exists() for p in made))
         cells = {c["cell"][:6]: c for c in results["cells"]}
         self.assertEqual({k: c["result"] for k, c in cells.items()},
-                         {"E2E-F1": "pass", "E2E-F2": "pass", "E2E-F3": "pass", "E2E-F4": "pass", "E2E-F5": "pass"})
+                         {"E2E-F1": "pass", "E2E-F2": "pass", "E2E-F3": "pass", "E2E-F4": "pass", "E2E-F5": "pass",
+                          "E2E-F6": "pass"})
         self.assertGreater(cells["E2E-F4"]["observed"]["plain"], 3)
         self.assertEqual(cells["E2E-F4"]["observed"]["differ"], {"plain": 0, "overlaid": 0})
         self.assertTrue(results["removed"])
         self.assertEqual(code, 0)
+
+
+class CoverageCellTests(FetchCase):
+    def run_main(self, **options) -> tuple[int, dict]:
+        evidence = Path(tempfile.mkdtemp())
+        self.addCleanup(discard, evidence)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code = E.main(evidence, {"docs": DOCS}, None, **options)
+        return code, json.loads(next(evidence.glob("*/results.json")).read_text(encoding="utf-8"))
+
+    def cell(self, results: dict, name: str) -> dict:
+        return next(c for c in results["cells"] if c["cell"].startswith(name))
+
+    def test_f6_reads_no_file_outside_the_rule_and_counts_the_chosen_blobs_of_each_tree(self):
+        self.consider()
+        self.consider(DOCS, number=8, head=self.w["docs_tip"])
+        _, results = self.run_main()
+        six = self.cell(results, "E2E-F6")
+        self.assertEqual(six["result"], "pass")
+        trees = six["observed"]["trees"]
+        self.assertEqual(set(trees), {"docs base", "docs pull 1", "vadgr base", "vadgr pull 1"})
+        for name, one in trees.items():
+            self.assertEqual((one["outside"], one["not_fetched"]), (0, 0), name)
+        self.assertGreater(trees["docs base"]["reads"], 0)
+        self.assertEqual(trees["vadgr base"]["chosen"], 1)
+        self.assertIn("vadgr", six["observed"]["measured"])
+        self.assertNotIn("F7", json.dumps([c["cell"] for c in results["cells"]]))
+
+    def test_f6_counts_the_chosen_blobs_no_reader_read_by_count_and_bytes(self):
+        text = "print('never run')\n"
+        head = self.head_with({"tools/idle.py": text}, "idle")
+        self.consider(head=head)
+        _, results = self.run_main()
+        six = self.cell(results, "E2E-F6")
+        self.assertEqual(six["result"], "pass", six)
+        trees = six["observed"]["trees"]
+        base, pull = trees["vadgr base"]["unread"], trees["vadgr pull 1"]["unread"]
+        self.assertEqual(base, {"count": 0, "bytes": 0})
+        self.assertEqual(pull, {"count": 1, "bytes": len(text)})
+
+    def test_f6_fails_when_a_reader_reads_a_file_the_rule_did_not_choose(self):
+        self.consider(DOCS, number=8, head=self.w["docs_tip"])
+        original = E.chosen
+        narrow = lambda name, path, mode, constants: not path.endswith(".md") and original(name, path, mode, constants)
+        with mock.patch.object(E, "chosen", narrow):
+            _, results = self.run_main()
+        six = self.cell(results, "E2E-F6")
+        self.assertEqual(six["result"], "fail")
+        self.assertGreater(six["observed"]["trees"]["docs base"]["outside"], 0)
+
+    def test_f6_is_not_run_when_no_tree_was_read_whole(self):
+        self.consider()
+        _, results = self.run_main(units_for_s=0)
+        self.assertEqual(self.cell(results, "E2E-F6")["result"], "not run")
+
+    def test_f7_a_head_cut_from_its_listing_with_a_small_budget_does_not_end_the_run(self):
+        head = self.head_with({"tools/new.py": "print(2)\n"}, "f7")
+        self.consider(head=head)
+        code, results = self.run_main(unit_requests=2)
+        seven = self.cell(results, "E2E-F7")
+        self.assertEqual(seven["result"], "pass", seven)
+        observed = seven["observed"]
+        self.assertEqual(observed["unfetched"], [["vadgr", "head", "requests"]])
+        self.assertEqual(observed["pull_units"], {"vadgr pull 1": ["4 commit", "5 tree of a read commit"]})
+        self.assertTrue(observed["record"])
+        self.assertTrue(observed["oracle_and_mode"])
+        self.assertIsNone(results["units"]["vadgr base"]["cut"])
+        self.assertNotIn(f"repos/{VADGR}/git/blobs/{self.blob_of('print(2)' + chr(10))}", self.gh.asked)
+
+    def test_f7_fails_when_the_head_is_read_whole(self):
+        self.consider()
+        _, results = self.run_main(unit_requests=1000)
+        self.assertEqual(self.cell(results, "E2E-F7")["result"], "fail")
+
+    def test_f7_a_window_of_0_cuts_every_unit_with_time_and_writes_the_record(self):
+        self.consider()
+        self.consider(DOCS, number=8, head=self.w["docs_tip"])
+        _, results = self.run_main(units_for_s=0)
+        seven = self.cell(results, "E2E-F7")
+        self.assertEqual(seven["result"], "pass", seven)
+        self.assertEqual(seven["observed"]["unfetched"], [["docs", "base", "time"], ["vadgr", "base", "time"]])
+        self.assertTrue(results["cells"][0]["observed"]["triggers"]["cut_by_time_or_run"])
 
 
 class Extra(E.Overlay):

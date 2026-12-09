@@ -17,7 +17,7 @@ from oracle.signals import Line, Repo
 from verify import cells, closure
 from verify.closure import Allow, File
 from verify.record import NotFetched, Recorder, read
-from verify.replay import Replay, manifest, rows
+from verify.replay import Replay, listing, manifest, rows
 
 FULL = "ORG/vadgr"
 OTHER_ID = ("0123456789abcdef" * 3)[:40]
@@ -295,7 +295,7 @@ class ManifestTests(World):
     def test_a_closure_that_reads_a_file_with_no_data_fails_the_reading(self):
         files = manifest(self.record, FULL, self.second)
         self.assertIsNone(files["m.py"].data)
-        with self.assertRaises((AttributeError, ValueError)):
+        with self.assertRaises(NotFetched):
             closure.closure(files, {"m.py": closure.ROOT}, {}, "3.12", Allow())
 
     def test_a_commit_the_record_does_not_hold_is_not_fetched(self):
@@ -315,6 +315,31 @@ class ManifestTests(World):
         with self.assertRaises(ValueError) as caught:
             manifest(record, FULL, self.first)
         self.assertNotIsInstance(caught.exception, NotFetched)
+
+
+class ListingTests(World):
+    def body(self, *entries) -> dict:
+        return {"sha": OTHER_ID, "truncated": False, "tree": list(entries)}
+
+    def test_each_blob_has_its_size_and_a_tree_or_a_submodule_none(self):
+        tree = self.record.answer(f"repos/{FULL}/git/commits/{self.second}").body["tree"]["sha"]
+        got = listing(self.record.answer(f"repos/{FULL}/git/trees/{tree}?recursive=1").body, "the tree")
+        by_path = {e[0]: e for e in got}
+        self.assertEqual(by_path["b.txt"], ("b.txt", "100644", "blob", cells.blob(b"a\n"), 2))
+        self.assertEqual(by_path["src"][2:], ("tree", by_path["src"][3], None))
+        self.assertEqual(by_path["sub"], ("sub", "160000", "commit", OTHER_ID, None))
+        self.assertEqual(by_path["link"][4], len(b"src/a.rs"))
+        self.assertEqual(listing(self.body({"path": "e", "mode": "100644", "type": "blob", "sha": OTHER_ID, "size": 0}),
+                                 "x"), [("e", "100644", "blob", OTHER_ID, 0)])
+        self.assertEqual(listing(self.body({"path": "d", "mode": "040000", "type": "tree", "sha": OTHER_ID, "size": 9}),
+                                 "x"), [("d", "040000", "tree", OTHER_ID, None)])
+
+    def test_a_blob_entry_without_a_whole_size_of_0_or_more_fails_the_reading(self):
+        entry = {"path": "a", "mode": "100644", "type": "blob", "sha": OTHER_ID}
+        for size in (None, "12", True, False, -1, 1.0, [1]):
+            with self.subTest(size=size), self.assertRaises(ValueError) as caught:
+                listing(self.body(entry if size is None else {**entry, "size": size}), "x")
+            self.assertNotIsInstance(caught.exception, NotFetched)
 
 
 if __name__ == "__main__":

@@ -274,12 +274,31 @@ class Clone:
         raw = data.encode("utf-8") if isinstance(data, str) else data
         return self.run("hash-object", "-w", "--no-filters", "--stdin", given=raw)
 
+    def blobs(self, values: list) -> list[str]:
+        """Each value written as a blob by one git process, so a tree of a thousand files is quick."""
+        if not values:
+            return []
+        folder = Path(tempfile.mkdtemp())
+        try:
+            names = []
+            for n, data in enumerate(values):
+                name = folder / str(n)
+                name.write_bytes(data.encode("utf-8") if isinstance(data, str) else data)
+                names.append(str(name))
+            out = self.run("hash-object", "-w", "--no-filters", "--stdin-paths", given="\n".join(names).encode("utf-8"))
+            return out.split()
+        finally:
+            for name in folder.iterdir():
+                os.remove(name)
+            os.rmdir(folder)
+
     def tree(self, files: dict) -> str:
-        rows = []
+        entries = []
         for path, value in sorted(files.items()):
             mode, data = value if isinstance(value, tuple) else ("100644", value)
-            sha = data if mode == "160000" else self.blob(data)
-            rows.append(f"{mode} {sha}\t{path}\n")
+            entries.append((path, mode, data))
+        shas = iter(self.blobs([data for _, mode, data in entries if mode != "160000"]))
+        rows = [f"{mode} {data if mode == '160000' else next(shas)}\t{path}\n" for path, mode, data in entries]
         index = Path(tempfile.mkdtemp()) / "index"
         try:
             self.run("update-index", "--add", "--index-info", given="".join(rows).encode("utf-8"),

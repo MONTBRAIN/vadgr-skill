@@ -326,6 +326,29 @@ class LinesTests(unittest.TestCase):
         self.assertTrue(any(o[0] == "PLANS.md" and o[1].startswith("base: ") for o in missing.owner))
 
 
+class NotFetchedTests(unittest.TestCase):
+    """A file whose bytes were not fetched fails the reading of the comparison; it is never compared as
+    text or turned into a finding."""
+
+    def test_a_file_the_comparison_reads_with_no_data_raises_not_fetched(self):
+        from verify.record import NotFetched
+        unread = File("100644", None, "0" * 40)
+        for path, base, repo in ((CI, TREE, "r"), ("AGENTS.md", TREE, "r"), (BOOK, TREE, "r"),
+                                 ("PLANS.md", DOCS, "docs"), ("PROGRESS.md", DOCS, "docs")):
+            for side in ("base", "head"):
+                with self.subTest(path=path, side=side), self.assertRaises(NotFetched):
+                    if side == "head":
+                        run({path: unread}, base=base, repo=repo)
+                    else:
+                        run({path: base[path]}, base=changed(base, **{path: unread}), repo=repo)
+
+    def test_an_unread_file_that_no_reader_needs_raises_nothing(self):
+        one, other = File("100644", None, "1" * 40), File("100644", None, "2" * 40)
+        tree = changed(TREE, **{"data/x.bin": one})
+        self.assertEqual(kinds(run(base=tree)), {})
+        self.assertEqual(kinds(run({"data/x.bin": other}, base=tree)), {})
+
+
 class PlanThroughCompareTests(unittest.TestCase):
     def test_the_plan_and_the_tracker_of_the_documents(self):
         facts = FakeFacts(released={"r": {"1.0.0", "1.1.0"}}, newest={"r": "1.1.0"})

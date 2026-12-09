@@ -17,7 +17,8 @@ from tests.test_verify_api import ApiTests, ok
 
 from verify import api, record
 from verify.cells import blob as git_blob
-from verify.record import BLOB_MOST, BYTES, REQUESTS, NotFetched, Over, Recorder, Row, read
+from verify.record import (BLOB_MOST, BYTES, LIMITS, PARTS, REQUESTS, SCHEMA, UNIT_BYTES, UNIT_REQUESTS, NotFetched, Over,
+                           Record, Recorder, Row, Spent, read)
 
 SHA = ("0123456789abcdef" * 3)[:40]
 
@@ -97,8 +98,8 @@ class RecordTests(StoreCase):
         data.decode("ascii")
         doc = json.loads(data)
         self.assertEqual(data, json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii"))
-        self.assertEqual(set(doc), {"schema", "run", "skill", "rows"})
-        self.assertEqual((doc["schema"], doc["run"], doc["skill"]), (1, RUN, SHA))
+        self.assertEqual(set(doc), {"schema", "run", "skill", "rows", "unfetched"})
+        self.assertEqual((doc["schema"], doc["run"], doc["skill"], doc["unfetched"]), (2, RUN, SHA, []))
         self.assertEqual([r[0] for r in doc["rows"]], ["repos/o/r", "repos/o/r/a", "repos/o/r/b"])
         self.assertEqual(doc["rows"], sorted(doc["rows"], key=lambda r: (r[0], r[1])))
 
@@ -193,7 +194,8 @@ class RecordTests(StoreCase):
         # A row whose size is not that of the stored bytes, in a record of a good hash.
         data = b'{"a":1}'
         body.write_bytes(data)
-        doc = {"schema": 1, "run": RUN, "skill": SHA, "rows": [["repos/o/r", "json", 200, got.rows[0].sha256, len(data) + 1]]}
+        doc = {"schema": 2, "run": RUN, "skill": SHA, "unfetched": [],
+               "rows": [["repos/o/r", "json", 200, got.rows[0].sha256, len(data) + 1]]}
         text = json.dumps(doc, sort_keys=True, separators=(",", ":")).encode("ascii")
         (self.store / hashlib.sha256(text).hexdigest()).write_bytes(text)
         with self.assertRaises(ValueError):
@@ -205,15 +207,18 @@ class RecordTests(StoreCase):
         with self.assertRaises(ValueError):
             read(self.store, "0" * 64)
         good = ["repos/o/r", "json", 200, "0" * 64, 2]
-        for doc in ({"schema": 2, "run": RUN, "skill": SHA, "rows": []},
-                    {"schema": 1, "run": RUN, "skill": SHA[:39], "rows": []},
-                    {"schema": 1, "run": RUN, "skill": SHA, "rows": [], "more": 1},
-                    {"schema": 1, "run": RUN, "skill": SHA, "rows": [good[:4]]},
-                    {"schema": 1, "run": RUN, "skill": SHA, "rows": [good[:1] + ["text"] + good[2:]]},
-                    {"schema": 1, "run": RUN, "skill": SHA, "rows": [good[:3] + ["../x", 2]]},
-                    {"schema": 1, "run": RUN, "skill": SHA, "rows": [good, good]},
-                    {"schema": 1, "run": RUN, "skill": SHA, "rows": [["repos/o/s"] + good[1:], good]},
-                    {"schema": 1, "run": RUN, "skill": SHA, "rows": [good[:2] + [True] + good[3:]]}):
+        base = {"schema": 2, "run": RUN, "skill": SHA, "rows": [], "unfetched": []}
+        for doc in ({"schema": 1, "run": RUN, "skill": SHA, "rows": []},
+                    {**base, "schema": 1},
+                    {k: v for k, v in base.items() if k != "unfetched"},
+                    {**base, "skill": SHA[:39]},
+                    {**base, "more": 1},
+                    {**base, "rows": [good[:4]]},
+                    {**base, "rows": [good[:1] + ["text"] + good[2:]]},
+                    {**base, "rows": [good[:3] + ["../x", 2]]},
+                    {**base, "rows": [good, good]},
+                    {**base, "rows": [["repos/o/s"] + good[1:], good]},
+                    {**base, "rows": [good[:2] + [True] + good[3:]]}):
             with self.subTest(doc=doc):
                 text = json.dumps(doc, sort_keys=True, separators=(",", ":")).encode("ascii")
                 digest = hashlib.sha256(text).hexdigest()
@@ -317,6 +322,198 @@ class RetryTests(StoreCase):
         rec = Recorder(self.store, api.get)
         self.assertEqual(rec.ask(f"repos/o/r/codeowners/errors?ref={SHA}", statuses=(200, 404)).status, 404)
         self.assertEqual(len(stand.seen), 1)
+
+
+class Clock:
+    """Seconds that a test moves by hand."""
+
+    def __init__(self, now: float = 0.0):
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def stored(store: Path, doc: dict) -> str:
+    text = json.dumps(doc, sort_keys=True, separators=(",", ":")).encode("ascii")
+    digest = hashlib.sha256(text).hexdigest()
+    (store / digest).write_bytes(text)
+    return digest
+
+
+class UnfetchedTests(StoreCase):
+    """The record's schema 2: each pull request not fetched whole, by fixed words."""
+
+    def test_the_words_and_the_budget_of_a_unit(self):
+        self.assertEqual(SCHEMA, 2)
+        self.assertEqual(PARTS, ("base", "head"))
+        self.assertEqual(LIMITS, ("requests", "bytes", "time", "run", "unreadable"))
+        self.assertEqual((UNIT_REQUESTS, UNIT_BYTES), (1000, 50 * 2**20))
+        self.assertFalse(issubclass(Spent, ValueError))
+        self.assertEqual(Spent("time").limit, "time")
+
+    def test_unfetched_is_written_sorted_and_read_back(self):
+        rec = self.recorder(FakeGet())
+        rec.unfetched("ORG/vadgr", 5, "head", "requests")
+        rec.unfetched("ORG/docs", 10, "base", "time")
+        rec.unfetched("ORG/docs", 9, "base", "unreadable")
+        digest = rec.close(RUN, SHA)
+        doc = json.loads((self.store / digest).read_bytes())
+        self.assertEqual(doc["unfetched"], [["ORG/docs", 9, "base", "unreadable"], ["ORG/docs", 10, "base", "time"],
+                                            ["ORG/vadgr", 5, "head", "requests"]])
+        got = read(self.store, digest)
+        self.assertEqual(got.unfetched, {("ORG/docs", 9): ("base", "unreadable"), ("ORG/docs", 10): ("base", "time"),
+                                         ("ORG/vadgr", 5): ("head", "requests")})
+
+    def test_nothing_cut_is_an_empty_list_and_a_record_made_in_memory_holds_none(self):
+        rec = self.recorder(FakeGet())
+        self.assertEqual(read(self.store, rec.close(RUN, SHA)).unfetched, {})
+        self.assertEqual(rec.held().unfetched, {})
+        self.assertEqual(Record(self.store, None, None, ()).unfetched, {})
+
+    def test_unfetched_takes_only_the_fixed_words_and_one_entry_per_pull_request(self):
+        rec = self.recorder(FakeGet())
+        for args in (("ORG/v", 5, "tip", "time"), ("ORG/v", 5, "head", "slow"), ("ORG/v", 0, "head", "time"),
+                     ("ORG/v", True, "head", "time"), ("ORG/v", "5", "head", "time"), ("ORG", 5, "head", "time")):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                rec.unfetched(*args)
+        rec.unfetched("ORG/v", 5, "head", "time")
+        with self.assertRaises(ValueError):
+            rec.unfetched("ORG/v", 5, "base", "run")
+
+    def test_read_refuses_an_unknown_word_an_entry_out_of_order_or_twice(self):
+        base = {"schema": 2, "run": RUN, "skill": SHA, "rows": []}
+        one, two = ["ORG/a", 5, "head", "time"], ["ORG/a", 10, "base", "run"]
+        self.assertEqual(read(self.store, stored(self.store, {**base, "unfetched": [one, two]})).unfetched,
+                         {("ORG/a", 5): ("head", "time"), ("ORG/a", 10): ("base", "run")})
+        for entries in ([["ORG/a", 5, "tip", "time"]], [["ORG/a", 5, "head", "slow"]], [two, one],
+                        [["ORG/b", 1, "head", "time"], one], [one, ["ORG/a", 5, "base", "run"]], [one, one],
+                        [["ORG/a", True, "head", "time"]], [["ORG/a", 0, "head", "time"]], [["ORG/a", 5, "head"]],
+                        [["ORG", 5, "head", "time"]], {"ORG/a": one}):
+            with self.subTest(entries=entries), self.assertRaises(ValueError):
+                read(self.store, stored(self.store, {**base, "unfetched": entries}))
+
+
+class BudgetTests(StoreCase):
+    """One unit's budget: its requests, its bytes, its end on the clock and what is left of the run."""
+
+    def recorder(self, get, clock=None) -> Recorder:
+        return Recorder(self.store, get, clock or Clock())
+
+    def spent(self, call) -> str:
+        with self.assertRaises(Spent) as caught:
+            call()
+        return caught.exception.limit
+
+    def test_a_unit_stops_at_its_requests_before_sending_and_the_next_unit_starts_afresh(self):
+        get = FakeGet(default=Given(200, {}))
+        rec = self.recorder(get)
+        with mock.patch.object(record, "UNIT_REQUESTS", 3):
+            with rec.unit(100.0):
+                for n in range(3):
+                    rec.ask(f"repos/o/r/{n}")
+                self.assertEqual(self.spent(lambda: rec.ask("repos/o/r/x")), "requests")
+            self.assertEqual(len(get.calls), 3)
+            with rec.unit(100.0):
+                rec.ask("repos/o/r/x")
+        self.assertEqual(len(get.calls), 4)
+
+    def test_the_clock_at_the_end_stops_the_unit_with_no_request(self):
+        get, clock = FakeGet(default=Given(200, {})), Clock(10.0)
+        rec = self.recorder(get, clock)
+        with rec.unit(10.0):
+            self.assertEqual(self.spent(lambda: rec.ask("repos/o/r")), "time")
+        self.assertEqual(get.calls, [])
+        with rec.unit(10.5):
+            rec.ask("repos/o/r")
+        self.assertEqual(len(get.calls), 1)
+
+    def test_the_runs_allowance_inside_a_unit_is_run_and_outside_is_over(self):
+        get = FakeGet(default=Given(200, {}))
+        rec = self.recorder(get)
+        rec.requests = REQUESTS - 1
+        with rec.unit(100.0):
+            rec.ask("repos/o/r/a")
+            self.assertEqual(self.spent(lambda: rec.ask("repos/o/r/b")), "run")
+        with self.assertRaises(Over):
+            rec.ask("repos/o/r/b")
+        self.assertEqual(len(get.calls), 1)
+
+    def test_a_json_body_past_the_bytes_left_is_not_stored(self):
+        body = {"a": "x" * 20}
+        size = len(json.dumps(body, separators=(",", ":")))
+        for name, limit in (("UNIT_BYTES", "bytes"), ("BYTES", "run")):
+            with self.subTest(name=name):
+                store = Path(tempfile.mkdtemp())
+                self.addCleanup(discard, store)
+                rec = Recorder(store, FakeGet(default=Given(200, body)), Clock())
+                with mock.patch.object(record, name, size - 1), rec.unit(100.0):
+                    self.assertEqual(self.spent(lambda: rec.ask("repos/o/r")), limit)
+                self.assertEqual(list(store.iterdir()), [])
+                with self.assertRaises(NotFetched):
+                    rec.held().answer("repos/o/r")
+                with mock.patch.object(record, name, size), rec.unit(100.0):
+                    rec.ask("repos/o/r")
+
+    def test_a_retry_that_passes_the_requests_left_stops_the_unit(self):
+        get = FakeGet({"repos/o/r": [Given(502, {}), Given(200, {})]})
+        rec = self.recorder(get)
+        with mock.patch.object(record, "UNIT_REQUESTS", 1), rec.unit(100.0):
+            self.assertEqual(self.spent(lambda: rec.ask("repos/o/r")), "requests")
+        self.assertEqual(len(get.calls), 1)
+
+    def test_reserve_asks_nothing_and_cuts_on_what_is_left_of_the_unit_or_the_run(self):
+        get = FakeGet(default=Given(200, {"a": 1}))
+        rec = self.recorder(get)
+        with mock.patch.object(record, "UNIT_REQUESTS", 5), mock.patch.object(record, "UNIT_BYTES", 100):
+            with rec.unit(100.0):
+                rec.ask("repos/o/r/a")
+                rec.ask("repos/o/r/b")
+                rec.reserve(3, 100 - 14)
+                self.assertEqual(self.spent(lambda: rec.reserve(4, 0)), "requests")
+                self.assertEqual(self.spent(lambda: rec.reserve(0, 100 - 14 + 1)), "bytes")
+                with mock.patch.object(record, "REQUESTS", rec.requests + 2):
+                    rec.reserve(2, 0)
+                    self.assertEqual(self.spent(lambda: rec.reserve(3, 0)), "run")
+                with mock.patch.object(record, "BYTES", rec.read + 10):
+                    rec.reserve(0, 10)
+                    self.assertEqual(self.spent(lambda: rec.reserve(0, 11)), "run")
+        self.assertEqual(len(get.calls), 2)
+        with self.assertRaises(ValueError):
+            rec.reserve(0, 0)
+
+    def test_a_blob_inside_a_unit_is_counted_with_no_byte_check_of_its_own(self):
+        data = b"0123456789"
+        get = FakeGet({f"repos/o/r/git/blobs/{git_blob(data)}": Given(200, data)})
+        rec = self.recorder(get)
+        with mock.patch.object(record, "UNIT_BYTES", 4), rec.unit(100.0):
+            self.assertEqual(rec.blob("o/r", git_blob(data)), data)
+            self.assertEqual(self.spent(lambda: rec.reserve(0, 0)), "bytes")
+        self.assertEqual(rec.read, 10)
+
+    def test_a_unit_spends_the_bytes_of_a_blob_that_arrived(self):
+        data = b"0123456789"
+        get = FakeGet({f"repos/o/r/git/blobs/{git_blob(data)}": Given(200, data)})
+        rec = self.recorder(get)
+        with mock.patch.object(record, "UNIT_BYTES", 15), rec.unit(100.0):
+            rec.blob("o/r", git_blob(data))
+            rec.reserve(0, 5)
+            self.assertEqual(self.spent(lambda: rec.reserve(0, 6)), "bytes")
+
+    def test_an_answer_held_is_taken_by_a_later_unit_at_no_cost(self):
+        get, clock = FakeGet(default=Given(200, {})), Clock()
+        rec = self.recorder(get, clock)
+        with rec.unit(100.0):
+            rec.ask("repos/o/r")
+        clock.now = 200.0
+        with mock.patch.object(record, "UNIT_REQUESTS", 0), rec.unit(100.0):
+            self.assertEqual(rec.ask("repos/o/r").status, 200)
+        self.assertEqual(len(get.calls), 1)
+
+    def test_the_default_clock_is_the_monotonic_one(self):
+        import inspect
+        import time
+        self.assertIs(inspect.signature(Recorder).parameters["clock"].default, time.monotonic)
 
 
 def imports(path: Path) -> set[str]:
