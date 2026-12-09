@@ -217,6 +217,15 @@ class HostReadingTests(ReadCase):
         with self.assertRaisesRegex(ValueError, "PATCHES.md cannot be read"):
             self.read()
 
+    def test_the_patch_log_is_read_at_the_one_path_the_oracle_names(self):
+        import oracle.read
+        self.assertEqual(oracle.read.PATCH_LOG, "general/PATCHES.md")
+        self.assertIs(R.PATCH_LOG, oracle.read.PATCH_LOG)
+        self.assertNotIn("PATCHES.md", Path(R.__file__).read_text(encoding="utf-8"))
+        with mock.patch.object(R, "PATCH_LOG", "general/ELSEWHERE.md"):
+            with self.assertRaisesRegex(ValueError, "ELSEWHERE.md cannot be read"):
+                self.read()
+
     def test_a_fetched_product_is_known_to_the_answers(self):
         host = HostAnswers(self.home, self.api)
         repo = R.fetched(self.home, host, FULL)

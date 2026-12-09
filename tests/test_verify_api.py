@@ -455,6 +455,72 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(public, {"get", "merge", "tag", "dispatch", "rerun", "check_run", "transport", "Answer"})
 
 
+CREATED = "created=%3E%3D2026-12-05"
+RUNS = "repos/o/r/actions/workflows/candidate.yml/runs"
+
+
+class ApiRuleTests(unittest.TestCase):
+    """The one escape a path may hold: the candidate runs' filter, one whole parameter after the
+    first `?`, at most once."""
+
+    setUp, answering = ApiTests.setUp, ApiTests.answering
+
+    def test_the_filter_is_sent_alone_first_last_and_between_two_parameters(self):
+        paths = (f"{RUNS}?{CREATED}", f"{RUNS}?{CREATED}&per_page=100", f"{RUNS}?per_page=100&{CREATED}",
+                 f"{RUNS}?per_page=100&{CREATED}&page=2", f"{RUNS}?created=%3E%3D1999-01-31&page=1")
+        stand = self.answering(*(ok({}) for _ in paths))
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertEqual(api.get(path).status, 200)
+        self.assertEqual([s.url for s in stand.seen], [f"https://api.github.com/{p}" for p in paths])
+
+    def test_the_filter_anywhere_else_or_of_another_shape_is_refused_before_any_request(self):
+        stand = self.answering()
+        refused = (
+            f"repos/o/{CREATED}/runs",                         # before the first ?
+            f"repos/o/r/{CREATED}?page=1",
+            f"{RUNS}?{CREATED}&{CREATED}",                     # twice
+            f"{RUNS}?{CREATED}&page=1&{CREATED}",
+            f"{RUNS}?created=%3E%3D2026-12-5",                 # a date of another shape
+            f"{RUNS}?created=%3E%3D26-12-05",
+            f"{RUNS}?created=%3E%3D2026/12/05",
+            f"{RUNS}?created=%3E%3D2026-12-05T00",
+            f"{RUNS}?created=%3E%3D\u0662\u0660\u0662\u0666-12-05",   # digits outside 0-9
+            f"{RUNS}?created=%3E%3D2026-\uff11\uff12-05",
+            f"{RUNS}?{CREATED}x&page=1",                       # more text before &
+            f"{RUNS}?{CREATED}-&page=1",
+            f"{RUNS}?x{CREATED}",                              # inside a longer parameter
+            f"{RUNS}?page=1&x{CREATED}",
+            f"{RUNS}?per_page=1{CREATED}",
+            f"{RUNS}?updated=%3E%3D2026-12-05",                # under another name
+            f"{RUNS}?branch=%3E%3D2026-12-05",
+            f"{RUNS}?created=%3e%3d2026-12-05",                # another spelling of the escape
+            f"{RUNS}?created=%3C%3D2026-12-05",
+            f"{RUNS}?a?{CREATED}",                             # a second ? is in the first parameter
+        )
+        for path in refused:
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                api.get(path)
+        self.assertEqual(stand.seen, [])
+
+    def test_every_other_percent_is_still_refused_beside_the_filter(self):
+        stand = self.answering()
+        for path in (f"{RUNS}?{CREATED}&x=%2e%2e", f"{RUNS}?{CREATED}&b=a%2Fb", f"{RUNS}?{CREATED}&%",
+                     f"{RUNS}%2F?{CREATED}", f"{RUNS}?{CREATED}&x=%252e", f"repos/o/r/%2e%2e?{CREATED}"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                api.get(path)
+        self.assertEqual(stand.seen, [])
+
+    def test_the_rest_of_a_path_with_the_filter_meets_every_other_rule(self):
+        stand = self.answering()
+        for path in (f"/{RUNS}?{CREATED}", f"repos//o/r?{CREATED}", f"repos/o/../r?{CREATED}",
+                     f"{RUNS}?{CREATED}&x=..", f"{RUNS}?{CREATED}&x=a b", f"https://evil.example/x?{CREATED}",
+                     f"{RUNS}?{CREATED}#x", f"{RUNS}?{CREATED}&x=a//b"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                api.get(path)
+        self.assertEqual(stand.seen, [])
+
+
 class Cut(Body):
     """A body whose read ends early, as http.client reports a connection closed mid-body."""
 

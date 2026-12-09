@@ -1,0 +1,321 @@
+"""The fetch job of the verifying workflow: it asks GitHub every question the compute job and the
+oracle need, with the reader app's token, and writes one record of the questions and answers.
+
+It parses no file an agent can write. It reads the API's answers, and three files of the control
+branch that only the owner writes, each with the validator its hosts use. A question is built only
+from a whole number, an object id, a repository the constants name, a release tag, a default
+branch GitHub gives in the branch pattern, or a fixed literal; whether to ask also depends on a
+login equal to the machine account, a path or branch of a fixed full pattern, and a time against
+the oracle's start. Every other file it reads it stores without reading. It asks a superset of the
+oracle's and the mode's questions instead of running them, and pages each list with the oracle's
+own helpers, so the compute job's replay fails closed on any question the record lacks.
+
+    python -B -m verify.fetch --store DIR      prints record=<sha256>; exit 1 when a reading fails
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+from oracle import signals
+from oracle.answers import PAGE, PAGES
+from oracle.plans import RULING
+from oracle.read import PATCH_LOG
+from oracle.signals import START, Line, Repo
+from verify import api
+from verify.control import settings, validate_constants, validate_hosts
+from verify.facts import wanted
+from verify.record import Recorder
+from verify.records import is_host_id
+from verify.replay import Replay, history, listing
+
+CONSTANTS, HOSTS, SETTINGS = "constants.json", "hosts.json", "authority/settings.json"
+OWNER_FILES = (CONSTANTS, HOSTS, SETTINGS, "authority/ceiling.json", "authority/mode.json")
+CONTROL, LEDGER = "control", "ledger"
+EVIDENCE = "e2e_evidence/"
+_CANDIDATE = ".github/workflows/candidate.yml"
+_ENV = ("GITHUB_RUN_ATTEMPT", "GITHUB_REPOSITORY", "GITHUB_SHA", "GITHUB_RUN_ID")
+ITEM = re.compile(r"\Avadgr/([0-9]+)\.([0-9]+)/(.+)\Z")     # the oracle's and the mode's iteration branch
+_RUN_ID = re.compile(r"[0-9]{1,18}")
+
+
+class Ended(Exception):
+    """The run ends with no record, and that is no failure."""
+
+
+def _field(obj: Any, *keys: str) -> Any:
+    for key in keys:
+        if not isinstance(obj, dict) or key not in obj:
+            raise ValueError(f"an answer has no {'.'.join(keys)}")
+        obj = obj[key]
+    return obj
+
+
+def _object(value: Any) -> str:
+    if type(value) is not str or not api.COMMIT.fullmatch(value):
+        raise ValueError("an object id that is not 40 lower-case hexadecimal characters")
+    return value
+
+
+def _number(value: Any) -> int:
+    if type(value) is not int or value <= 0:
+        raise ValueError("a number that is not a whole number above 0")
+    return value
+
+
+def _repository(value: Any) -> str:
+    if type(value) is not str or not api.REPOSITORY.fullmatch(value):
+        raise ValueError("a repository that is not owner/name")
+    return value
+
+
+def _ok(answer: Any, path: str) -> Any:
+    if answer.status != 200:
+        raise ValueError(f"{path}: {answer.said}")
+    return answer.body
+
+
+def _default_branch(ask: Callable, full: str) -> str:
+    path = f"repos/{full}"
+    branch = _field(_ok(ask(path), path), "default_branch")
+    if type(branch) is not str or not api.BRANCH.fullmatch(branch):
+        raise ValueError(f"the default branch of {full} is outside the branch pattern")
+    return branch
+
+
+def _head(ask: Callable, full: str, branch: str) -> str:
+    path = f"repos/{full}/git/ref/heads/{branch}"
+    obj = _field(_ok(ask(path), path), "object")
+    if _field(obj, "type") != "commit":
+        raise ValueError(f"{path} names no commit")
+    return _object(_field(obj, "sha"))
+
+
+def first_attempt_at_tip(env: Mapping[str, str], ask: Callable[[str], Any]) -> bool:
+    """Whether this is the run's first attempt and its commit is the documents' default-branch tip.
+    The fetch job calls it first, and the act job's guard before each write. Not the first attempt
+    asks nothing. The guard must give it an `ask` that asks GitHub each time, never a Recorder: a
+    Recorder answers a path it has asked from memory, so a tip that moved after the fetch would
+    still read as the tip."""
+    if env.get("GITHUB_RUN_ATTEMPT") != "1":
+        return False
+    docs, sha = _repository(env.get("GITHUB_REPOSITORY")), _object(env.get("GITHUB_SHA"))
+    return _head(ask, docs, _default_branch(ask, docs)) == sha
+
+
+class _Job:
+    def __init__(self, rec: Recorder, docs: str):
+        self.rec, self.docs = rec, docs
+        self.branch: dict[str, str] = {docs: _default_branch(rec.ask, docs)}
+        self.tip: dict[str, str] = {docs: _head(rec.ask, docs, self.branch[docs])}
+        self.whole: set[tuple[str, str]] = set()      # (repository, commit) whose every blob was read
+
+    # -- trees ----------------------------------------------------------------------------------
+
+    def commit_tree(self, full: str, commit: str) -> list:
+        path = f"repos/{full}/git/commits/{_object(commit)}"
+        return self.listing(full, _object(_field(_ok(self.rec.ask(path), path), "tree", "sha")))
+
+    def listing(self, full: str, tree: str) -> list:
+        path = f"repos/{full}/git/trees/{_object(tree)}?recursive=1"
+        return listing(self.rec.ask(path).body, f"the tree {tree[:12]} of {full}")
+
+    def read_whole(self, full: str, commit: str) -> None:
+        """A commit's tree and every blob of it, but an evidence file's; a submodule is not read."""
+        if (full, commit) in self.whole:
+            return
+        for path, _, kind, sha in self.commit_tree(full, commit):
+            if kind == "blob" and not path.startswith(EVIDENCE):
+                self.rec.blob(full, sha)
+        self.whole.add((full, commit))
+
+    def by_path(self, full: str, commit: str, paths: tuple) -> dict[str, bytes]:
+        """The blobs at those fixed paths of a commit's tree; a path absent from it is not asked."""
+        return {path: self.rec.blob(full, sha) for path, _, kind, sha in self.commit_tree(full, commit)
+                if kind == "blob" and path in paths}
+
+    # -- the owner's files, the repositories, the ledger ----------------------------------------
+
+    def control(self) -> None:
+        commit = _head(self.rec.ask, self.docs, CONTROL)
+        files = self.by_path(self.docs, commit, OWNER_FILES)
+        if CONSTANTS not in files or HOSTS not in files:
+            raise ValueError("the control branch lacks constants.json or hosts.json")
+        try:
+            constants = json.loads(files[CONSTANTS].decode("utf-8"))
+            hosts = json.loads(files[HOSTS].decode("utf-8"))
+            text = files[SETTINGS].decode("utf-8") if SETTINGS in files else None
+        except (ValueError, RecursionError):
+            raise ValueError("an owner's file of the control branch is not JSON") from None
+        problems = validate_constants(constants) + validate_hosts(hosts)
+        found, reasons = settings(text)
+        if problems or found is None or reasons:
+            raise ValueError("the owner's files refuse: " + "; ".join(problems + reasons))
+        self.constants, self.settings, self.machine = constants, found, hosts["machine_account"]
+
+    def repositories(self) -> None:
+        named = set(self.constants["repositories"].values())
+        self.skill, self.products = self.settings["skill"], list(self.settings["products"])
+        if self.settings["docs"] != self.docs or any(r not in named for r in (self.docs, self.skill, *self.products)):
+            raise ValueError("the settings name a repository the constants do not, or other documents")
+        for full in (self.skill, *self.products):
+            self.branch[full] = _default_branch(self.rec.ask, full)
+            self.tip[full] = _head(self.rec.ask, full, self.branch[full])
+
+    def ledger(self) -> None:
+        for path, _, kind, sha in self.commit_tree(self.docs, _head(self.rec.ask, self.docs, LEDGER)):
+            parts = path.split("/")
+            if kind == "blob" and len(parts) == 3 and parts[0] == "hosts" and is_host_id(parts[1]) \
+                    and parts[2] == "records.jsonl":
+                self.rec.blob(self.docs, sha)
+
+    # -- the pull requests ----------------------------------------------------------------------
+
+    def considered(self) -> list[tuple[str, int, str]]:
+        found = []
+        for full in (self.docs, self.skill, *self.products):
+            base = self.branch[full]
+            rows = self.rec.listed(f"repos/{full}/pulls?state=open&base={base}&sort=created&direction=asc&")
+            for row in rows:
+                login = row.get("user", {}).get("login") if isinstance(row.get("user"), dict) else None
+                ref = row.get("base", {}).get("ref") if isinstance(row.get("base"), dict) else None
+                if type(login) is str and login.casefold() == self.machine.casefold() and ref == base:
+                    found.append((full, _number(row.get("number")), _object(_field(row, "head", "sha"))))
+        return found
+
+    def cut(self, path: str, field: str | None = None) -> None:
+        """Pages of a list to a short page; past page 20 a list of check runs fails, any other is cut."""
+        for page in range(1, PAGES + 1):
+            body = self.rec.ask(f"{path}per_page={PAGE}&page={page}").body
+            rows = body.get(field) if field and isinstance(body, dict) else body
+            if not isinstance(rows, list):
+                raise ValueError(f"{path} cannot be read")
+            if len(rows) < PAGE:
+                return
+        if field is not None:
+            raise ValueError(f"{path} has more than {PAGES} pages")
+
+    def pull_requests(self, considered: list[tuple[str, int, str]]) -> None:
+        names = {full: name for name, full in self.constants["repositories"].items()}
+        bases: set[str] = set()
+        for full, number, head in considered:
+            self.rec.listed(f"repos/{full}/pulls/{number}/commits?")
+            self.read_whole(full, head)
+            if full not in bases:
+                bases.add(full)
+                self.read_whole(full, self.tip[full])
+                self.rec.ask(f"repos/{full}/codeowners/errors?ref={self.tip[full]}", statuses=(200, 404))
+            for path, how in wanted(self.constants["repositories"], names[full], self.branch[full], head, full == self.docs):
+                if how is None:
+                    self.rec.ask(path)
+                else:
+                    self.cut(path, None if how == "cut" else how)
+
+    def documents(self) -> None:
+        if (self.docs, self.tip[self.docs]) not in self.whole:
+            self.by_path(self.docs, self.tip[self.docs], (self.constants["plan"]["plans"], PATCH_LOG))
+
+    # -- the oracle and the mode ----------------------------------------------------------------
+
+    def oracle(self, full: str) -> None:
+        base, tip = self.branch[full], self.tip[full]
+        listed = {_object(_field(c, "sha")) for c in self.rec.listed(f"repos/{full}/commits?sha={tip}&")}
+        tags = [(t.get("name"), t.get("commit")) for t in self.rec.listed(f"repos/{full}/tags?")]
+        released = [(name, _object(_field(commit, "sha"))) for name, commit in tags
+                    if type(name) is str and api.TAG.fullmatch(name)]
+        self.rec.listed(f"repos/{full}/releases?")
+        for _, commit in released:
+            if commit not in listed:
+                listed |= {_object(_field(c, "sha")) for c in self.rec.listed(f"repos/{full}/commits?sha={commit}&")}
+        repo = Repo(full.rpartition("/")[2], full, f"refs/heads/{base}", "refs/tags/", base)
+        known = history(self.rec.held(), full)
+
+        def of(commit: str):
+            if commit not in known:
+                raise ValueError(f"the commit {commit[:12]} of {full} is in no commit list read")
+            return known[commit]
+
+        line = Line(repo, Replay(self.rec.held(), [repo])).since(START)
+        tip_tree = self.listing(full, of(tip).tree)
+        for commit in dict.fromkeys(line + [c for _, c in released]):
+            self.rec.ask(f"repos/{full}/commits/{commit}/pulls")
+            self.listing(full, of(commit).tree)
+            if of(commit).parents:
+                self.listing(full, of(of(commit).parents[0]).tree)
+        merged = self.rec.listed(f"repos/{full}/pulls?state=closed&base={base}&sort=updated&direction=desc&",
+                                 until=START, by="updated_at")
+        for row in merged:
+            if type(row.get("merged_at")) is str and row["merged_at"] >= START and _field(row, "base", "ref") == base:
+                number = _number(row.get("number"))
+                self.rec.listed(f"repos/{full}/pulls/{number}/commits?")
+                item = ITEM.fullmatch(str(_field(row, "head", "ref")))
+                if item is not None and item.group(3) != "design":
+                    self.rec.listed(f"repos/{full}/pulls/{number}/files?")
+        for name, _ in released:
+            signals.runs(self.rec, full, branch=name)
+        if any(path == _CANDIDATE for path, *_ in tip_tree):
+            for run in signals.runs(self.rec, full, workflow="candidate.yml"):
+                if run.get("status") == "completed" and _number(run.get("run_attempt")) > 1:
+                    self.rec.ask(f"repos/{full}/actions/runs/{_number(run.get('id'))}/attempts/1")
+
+    def mode(self) -> None:
+        for full in (self.docs, *self.products):
+            for row in self.rec.listed(f"repos/{full}/pulls?state=all&sort=created&direction=desc&", until=RULING):
+                ref = row.get("head", {}).get("ref") if isinstance(row.get("head"), dict) else None
+                item = ITEM.fullmatch(ref) if type(ref) is str else None
+                if (item is not None and (full != self.docs or item.group(3) == "design")
+                        and type(row.get("merged_at")) is str and type(row.get("created_at")) is str
+                        and row["created_at"] >= RULING):
+                    self.rec.listed(f"repos/{full}/pulls/{_number(row.get('number'))}/reviews?")
+
+
+def fetch(env: Mapping[str, str], store: Path, now: str, get: Callable = api.get) -> str:
+    """Every question, in order, into the store; the record's sha256. Ended when the run is not
+    the first attempt at the documents' tip."""
+    rec = Recorder(store, get)
+    if not first_attempt_at_tip(env, rec.ask):
+        raise Ended("not the first attempt at the documents' tip")
+    if not _RUN_ID.fullmatch(env.get("GITHUB_RUN_ID") or ""):
+        raise ValueError("GITHUB_RUN_ID is not a whole number")
+    docs = env["GITHUB_REPOSITORY"]
+    job = _Job(rec, docs)
+    job.control()
+    job.repositories()
+    job.ledger()
+    considered = job.considered()
+    if considered:
+        job.pull_requests(considered)
+        job.documents()
+        for full in job.products:
+            job.oracle(full)
+        job.mode()
+    run = {"repository": docs, "id": int(env["GITHUB_RUN_ID"]), "attempt": 1, "sha": env["GITHUB_SHA"], "started": now}
+    return rec.close(run, job.tip[job.skill])
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -B -m verify.fetch")
+    parser.add_argument("--store", type=Path, required=True)
+    args = parser.parse_args(argv)
+    env = {name: os.environ.get(name, "") for name in _ENV}
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        digest = fetch(env, args.store, now)
+    except Ended:
+        return 0
+    except ValueError as exc:
+        print(f"the fetch failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"record={digest}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

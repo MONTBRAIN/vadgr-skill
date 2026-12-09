@@ -31,11 +31,13 @@ _VERSION = "2022-11-28"
 # Letters, digits and /_.,=&?- only, so no white space, no ':', no '#' and no '%', which could
 # spell any of them.
 _PATH = re.compile(r"[A-Za-z0-9/_.,=&?-]+")
+# The one escape a path may hold: the candidate runs' filter, a whole parameter after the first '?'.
+_CREATED = re.compile(r"created=%3E%3D[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _TOKEN = re.compile(r"[A-Za-z0-9_.-]+")
-_REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
-_COMMIT = re.compile(r"[0-9a-f]{40}")
-_TAG = re.compile(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
-_BRANCH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+COMMIT = re.compile(r"[0-9a-f]{40}")
+TAG = re.compile(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
+BRANCH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 _CONCLUSIONS = ("success", "failure")
 _CANDIDATE = "candidate.yml"
 _DIGITS = re.compile(r"[0-9]+")
@@ -60,7 +62,20 @@ class _Every(urllib.request.HTTPErrorProcessor):
         return response
 
 
+def _unescaped(path: Any) -> Any:
+    """The path with its one allowed parameter, when it holds a `%`, put as a parameter of no
+    escape, so every other rule still reads the rest; any other `%` is left for them to refuse."""
+    if type(path) is not str or "%" not in path:
+        return path
+    start, mark, query = path.partition("?")
+    params = query.split("&") if mark else []
+    if sum(1 for p in params if _CREATED.fullmatch(p)) != 1:
+        return path
+    return start + mark + "&".join("created=" if _CREATED.fullmatch(p) else p for p in params)
+
+
 def _check_path(path: Any) -> None:
+    path = _unescaped(path)
     if (type(path) is not str or not _PATH.fullmatch(path) or path.startswith("/")
             or "//" in path or ".." in path):
         raise ValueError("a path of a shape the API module does not send")
@@ -126,7 +141,7 @@ def _guarded(guard: Callable[[], bool]) -> None:
 
 def _repository(repositories: Any, repo: Any) -> str:
     """A repository the constants' `repositories` mapping names, as owner/name."""
-    if (not isinstance(repositories, dict) or type(repo) is not str or not _REPOSITORY.fullmatch(repo)
+    if (not isinstance(repositories, dict) or type(repo) is not str or not REPOSITORY.fullmatch(repo)
             or repo not in repositories.values()):
         raise ValueError("a repository the constants do not name")
     return repo
@@ -139,7 +154,7 @@ def _number(value: Any, what: str) -> int:
 
 
 def _commit(value: Any) -> str:
-    if type(value) is not str or not _COMMIT.fullmatch(value):
+    if type(value) is not str or not COMMIT.fullmatch(value):
         raise ValueError("a commit id that is not 40 lower-case hexadecimal characters")
     return value
 
@@ -161,7 +176,7 @@ def tag(guard: Callable[[], bool], repositories: dict, repo: str, name: str, com
     """Create a release tag on a commit."""
     _guarded(guard)
     repo, commit = _repository(repositories, repo), _commit(commit)
-    if type(name) is not str or not _TAG.fullmatch(name):
+    if type(name) is not str or not TAG.fullmatch(name):
         raise ValueError("a tag outside the release pattern")
     return _request("POST", f"repos/{repo}/git/refs", {"ref": f"refs/tags/{name}", "sha": commit})
 
@@ -170,7 +185,7 @@ def dispatch(guard: Callable[[], bool], repositories: dict, repo: str, branch: s
     """Start the candidate workflow on a branch; a dispatch names a branch, never a commit."""
     _guarded(guard)
     repo = _repository(repositories, repo)
-    if type(branch) is not str or not _BRANCH.fullmatch(branch) or ".." in branch or _COMMIT.fullmatch(branch):
+    if type(branch) is not str or not BRANCH.fullmatch(branch) or ".." in branch or COMMIT.fullmatch(branch):
         raise ValueError("a branch of a shape the API module does not send")
     return _request("POST", f"repos/{repo}/actions/workflows/{_CANDIDATE}/dispatches", {"ref": branch})
 

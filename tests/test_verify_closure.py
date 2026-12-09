@@ -23,6 +23,15 @@ EMPTY = Allow()
 TOOLS = Allow(tools=frozenset({"echo", "tool", "tee", "git"}))
 
 
+class FileTests(unittest.TestCase):
+    def test_a_file_has_its_git_blob_id_beside_its_mode_and_bytes(self):
+        blob = ("0123456789abcdef" * 3)[:40]
+        self.assertIsNone(File("100644", b"x").blob)
+        self.assertEqual(File("100644", b"x", blob), File(mode="100644", data=b"x", blob=blob))
+        self.assertNotEqual(File("100644", None, blob), File("100644", None, blob[::-1]))
+        self.assertIsNone(File("100644", None, blob).data)
+
+
 def mk(files):
     out = {}
     for path, value in files.items():

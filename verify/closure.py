@@ -94,7 +94,8 @@ _RUNS_OTHERS = _INTERPRETER_WORDS | {"env", "xargs", "sudo"}
 @dataclass(frozen=True)
 class File:
     mode: str
-    data: bytes
+    data: bytes | None              # None for a file whose bytes were not read
+    blob: str | None = None         # its git blob id, which tells two files apart unread
 
 
 @dataclass
