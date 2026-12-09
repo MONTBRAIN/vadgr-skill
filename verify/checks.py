@@ -185,10 +185,30 @@ def design_held(it: Iteration, facts: Facts, record: Mode, schedule: dict[str, s
 
 # -- the item -------------------------------------------------------------------------------
 
+def _evidence_qualified(records: list, name: str, head: str) -> str | Finding:
+    """The qualified hash the item's cell records name on the item record's head: an evidence pull
+    request's own head is a documents commit, so no tree of it gives the hash. None or two is a guess."""
+    named = set()
+    for r in records:
+        if r.kind != "cell":
+            continue
+        if r.opaque or type(r.body.get("item")) is not str:
+            return Finding("evidence", "unread", "a cell record cannot be read")
+        if r.body["item"] == name and r.body.get("head") == head:
+            named.add(r.body.get("qualified"))
+    if len(named) != 1 or type(next(iter(named))) is not str:
+        return Finding("evidence", "unread", f"the cell records name {len(named)} qualified hashes on the item's head, not one")
+    return named.pop()
+
+
 def item_gates(pull: Pull, kind: tuple, records: list, files: dict[str, File], rows: list[str], hosts: dict,
-               committed: dict[str, File]) -> list[Finding]:
+               committed: dict[str, File], products: tuple | list) -> list[Finding]:
     """The gates of the item an item, patch or evidence pull request names. files is the head's
-    manifest, rows its `git ls-tree -r -z` rows, and committed the manifest of the evidence commit."""
+    manifest and committed the manifest of the evidence commit. For an item or a patch, rows are the
+    head's `git ls-tree -r -z` rows and give the qualified hash. For an evidence pull request rows are
+    not read: its head is a documents commit, and the hash is the one the item's cell records name on
+    the item record's head. products are the product repositories, one of which an evidence pull
+    request's item must be of."""
     what, phase, number, name, _ = kind
     if what not in ("item", "patch", "evidence"):
         return []
@@ -198,7 +218,7 @@ def item_gates(pull: Pull, kind: tuple, records: list, files: dict[str, File], r
         return [Finding("item", "unread", f"the record of item {name} cannot be read")]
     if rec is None:
         return [Finding("item", "wait", f"no record of item {name}")]
-    if (rec.repo == pull.repo) != (what != "evidence"):
+    if (rec.repo == pull.repo) != (what != "evidence") or (what == "evidence" and rec.repo not in products):
         return [Finding("item", "refused", f"the item is of {rec.repo}")]
     if (rec.phase, rec.iteration) != (phase, number):
         return [Finding("item", "refused", f"the item is of iteration {rec.phase}.{rec.iteration}")]
@@ -206,8 +226,13 @@ def item_gates(pull: Pull, kind: tuple, records: list, files: dict[str, File], r
         return [Finding("item", "wait", f"the item is {rec.state}")]
     if what != "evidence" and rec.head != pull.head:
         return [Finding("item", "wait", "the item is ready on another head")]
-    found, qualified = [], cells.qualified(rows)
-    if what != "evidence":
+    found = []
+    if what == "evidence":
+        qualified = _evidence_qualified(records, name, rec.head)
+        if isinstance(qualified, Finding):
+            return [qualified]
+    else:
+        qualified = cells.qualified(rows)
         path = f"E2E/{rec.minor}/e2e.md"
         book = None
         if path not in files:
@@ -234,6 +259,45 @@ def item_gates(pull: Pull, kind: tuple, records: list, files: dict[str, File], r
     if why:
         found.append(Finding("evidence", "wait", why))
     return found
+
+
+# -- the product of an evidence pull request ------------------------------------------------
+
+def _same_branch(row: object, ref: str, machine: str) -> bool:
+    if not isinstance(row, dict) or not isinstance(row.get("head"), dict) or not isinstance(row.get("user"), dict):
+        raise ValueError("a pull request of the product cannot be read")
+    login = row["user"].get("login")
+    return row["head"].get("ref") == ref and type(login) is str and login.casefold() == machine.casefold()
+
+
+def product(pull: Pull, kind: tuple, records: list, products: tuple | list, machine: str, open_pulls: list[Pull],
+            rows: dict[str, list]) -> Finding | None:
+    """An evidence pull request's product pull request, on the same branch in the item's product
+    repository: considered and open, or merged exactly once. open_pulls are the considered product
+    pull requests and rows each product's list of every pull request. With no item record, every
+    product is searched. A row that cannot be read raises ValueError."""
+    if kind[0] != "evidence":
+        return None
+    try:
+        rec = current(records, kind[3])
+    except ValueError:
+        return Finding("product", "unread", f"the record of item {kind[3]} cannot be read")
+    if rec is not None and rec.repo not in products:
+        return Finding("product", "refused", f"the item is of {rec.repo}, which is no product repository")
+    repos = [rec.repo] if rec is not None else list(products)
+    if any(p.repo in repos and p.ref == pull.ref for p in open_pulls):
+        return None
+    mine = [row for full in repos for row in rows.get(full, []) if _same_branch(row, pull.ref, machine)]
+    merged = [row for row in mine if type(row.get("merged_at")) is str]
+    if len(merged) > 1:
+        return Finding("product", "unread", f"{len(merged)} merged product pull requests on the branch")
+    if merged:
+        if rec is not None and merged[0]["head"].get("sha") != rec.head:
+            return Finding("product", "unread", "the merged product head is not the item record's head")
+        return None
+    if any(row.get("state") == "closed" for row in mine):
+        return Finding("product", "refused", "its product pull request was closed without a merge")
+    return Finding("product", "wait", "no product pull request on its branch yet")
 
 
 # -- the digests ----------------------------------------------------------------------------

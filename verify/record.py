@@ -96,11 +96,13 @@ def _object(value: Any, what: str) -> str:
 
 class Record:
     """The answers of one fetch, read from the store; every file is checked when it is opened.
-    `unfetched` names each pull request not fetched whole, with its part and its limit."""
+    `unfetched` names each pull request not fetched whole, with its part and its limit, and `digest`
+    is the sha256 the record was read under, None for one held in memory."""
 
     def __init__(self, store: Path, run: dict | None, skill: str | None, rows: tuple[Row, ...],
-                 unfetched: dict | None = None):
+                 unfetched: dict | None = None, digest: str | None = None):
         self.store, self.run, self.skill, self.rows = Path(store), run, skill, tuple(rows)
+        self.digest = digest
         self.unfetched: dict[tuple[str, int], tuple[str, str]] = dict(unfetched or {})
         self._by = {(r.path, r.accept): r for r in self.rows}
 
@@ -173,7 +175,7 @@ def read(store: Path, digest: str) -> Record:
     names = [key for key, _ in cuts]
     if names != sorted(set(names)):
         raise ValueError("the unfetched entries are not sorted or not each once")
-    return Record(store, _run(doc["run"]), _object(doc["skill"], "a skill commit"), rows, dict(cuts))
+    return Record(store, _run(doc["run"]), _object(doc["skill"], "a skill commit"), rows, dict(cuts), digest)
 
 
 class _Unit:
