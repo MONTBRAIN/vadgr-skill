@@ -19,6 +19,7 @@ from commands import host as H  # noqa: E402
 from commands.machine_lock import host_platform  # noqa: E402
 from commands.view import LedgerView  # noqa: E402
 from effects.authority import Authority  # noqa: E402
+from effects.branches import item_id_problem  # noqa: E402
 from ledger import gitcmd, lease as L  # noqa: E402
 from ledger.store import PushOutcome  # noqa: E402
 from supervisor.lead import believed  # noqa: E402
@@ -39,6 +40,9 @@ def assign(args, host: H.Host, config) -> dict:
     platform, repos = host_platform(), [r for r in args.repos.split(",") if r]
     if not _ITEM.match(args.item) or not repos or not all(_REPO.match(r) for r in repos):
         return _refused("give an item id and its repositories as owner/name")
+    why = item_id_problem(args.item)
+    if why is not None:
+        return _refused(why)
     why = main_problem(args.home, platform, args.nonce, args.token)
     if why is not None:
         return _refused(why)

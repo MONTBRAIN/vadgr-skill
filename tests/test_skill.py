@@ -179,6 +179,14 @@ class AssignTests(TokenCase):
         self.assertEqual(self.call()[1]["state"], "refused")
         self.assertEqual(self.assignments(), [])
 
+    def test_a_reserved_id_is_refused_before_the_token_is_read(self):
+        for item in ("design", "patch-x", "patch-1.2"):
+            for token in (TOKEN, "f" * 32):
+                code, got = self.call(item=item, token=token)
+                self.assertEqual((code, got["state"]), (1, "refused"), item)
+                self.assertIn(item, got["why"])
+        self.assertEqual(self.assignments(), [])
+
     def test_an_item_of_another_host_is_not_taken(self):
         self.assign(host=OTHER, epoch=4)
         self.assertEqual(self.call()[1]["state"], "refused")

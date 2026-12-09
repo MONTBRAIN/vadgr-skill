@@ -406,6 +406,14 @@ class OwnerMergeTests(OwnerCase):
             self.pull["head"] = {"sha": self.head, "ref": ref}
             self.assertEqual(self.gate("owner-merge")[1]["result"], "refused", ref)
 
+    def test_another_items_branch_of_the_same_iteration_is_refused(self):
+        self.approve(REPO, 7)
+        for ref in ("vadgr/1.14/item-2", "vadgr/1.14/item-1x", "vadgr/1.14/item-1/x", "vadgr/1.14/design"):
+            self.pull["head"] = {"sha": self.head, "ref": ref}
+            got = self.gate("owner-merge")[1]
+            self.assertEqual(got["result"], "refused", ref)
+            self.assertIn("vadgr/1.14/item-1", got["why"], ref)
+
     def test_a_merge_before_his_approval_is_refused(self):
         self.pull.update({"state": "closed", "merged": True, "merged_at": "2027-01-01T00:00:00Z"})
         self.approve(REPO, 7, at="2027-01-02T00:00:00Z")

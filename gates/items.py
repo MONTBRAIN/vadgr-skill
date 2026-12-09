@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from commands import host as H  # noqa: E402
 from commands.machine_lock import host_platform  # noqa: E402
 from commands.view import LedgerView  # noqa: E402
+from effects.branches import item_id_problem  # noqa: E402
 from gates.findings import still_open  # noqa: E402
 from gates.mode import digest  # noqa: E402
 from ledger.control import MODE  # noqa: E402
@@ -83,6 +84,9 @@ class Items:
     def plan(self, item: str, epoch: int, phase: int, iteration: int, repo: str, minor: str) -> dict:
         if not _ITEM.match(item) or not _REPO.match(repo) or not _MINOR.match(minor) or phase < 0 or iteration < 1:
             raise Refused("give the item, its iteration, its repository as owner/name and its minor")
+        why = item_id_problem(item)
+        if why is not None:
+            raise Refused(why)
         self._mine(item, epoch)
         there = current(self.records, item)
         if there is not None and there.epoch == epoch:

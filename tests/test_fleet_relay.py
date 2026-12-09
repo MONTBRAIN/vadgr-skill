@@ -97,6 +97,22 @@ class RelayTests(RelayCase):
         self.step()
         self.assertEqual(sorted(b["item"] for b in self.relayed()), ["item-1", "item-2"])
 
+    def test_a_comment_on_an_items_evidence_is_a_finding_on_that_item(self):
+        self.pull(DOCS, 5, "vadgr/1.14/item-1", head="d" * 40)
+        self.said(DOCS, 5, "issues/{n}/comments", {"id": 35, "user": {"login": OWNER}, "body": "Run it on Linux too."})
+        self.step()
+        [got] = self.relayed()
+        self.assertEqual({k: got[k] for k in ("item", "finding", "where", "head", "platforms")},
+                         {"item": "item-1", "finding": f"owner-{DOCS.rpartition('/')[2]}-comment-35", "where": f"{DOCS}#5",
+                          "head": "d" * 40, "platforms": ["linux"]})
+
+    def test_evidence_of_no_open_item_of_its_iteration_is_nothing(self):
+        for number, ref in ((5, "vadgr/1.14/item-9"), (6, "vadgr/1.15/item-1")):
+            self.pull(DOCS, number, ref)
+            self.said(DOCS, number, "issues/{n}/comments", {"id": number, "user": {"login": OWNER}, "body": "x"})
+        self.step()
+        self.assertEqual(self.relayed(), [])
+
     def test_once_only(self):
         self.pull(DOCS, 3, "vadgr/1.14/design")
         self.said(DOCS, 3, "issues/{n}/comments", {"id": 31, "user": {"login": OWNER}, "body": "x"})
@@ -122,6 +138,13 @@ class RelayTests(RelayCase):
 
     def test_a_pull_request_of_no_iteration_or_of_another_item_is_nothing(self):
         for number, ref in ((7, "feat/x"), (8, "vadgr/1.15/item-1"), (9, "vadgr/1.14/item-9"), (10, "vadgr/1.14/design")):
+            self.pull(REPO, number, ref)
+            self.said(REPO, number, "issues/{n}/comments", {"id": number, "user": {"login": OWNER}, "body": "x"})
+        self.step()
+        self.assertEqual(self.relayed(), [])
+
+    def test_a_digit_outside_ascii_is_no_iteration(self):
+        for number, ref in ((7, "vadgr/\u0661.14/item-1"), (8, "vadgr/1.\u0661\u0664/item-1"), (9, "vadgr/\uff11.14/item-1")):
             self.pull(REPO, number, ref)
             self.said(REPO, number, "issues/{n}/comments", {"id": number, "user": {"login": OWNER}, "body": "x"})
         self.step()
