@@ -28,11 +28,11 @@ from gates.mode import approval, current, digest, listed, settings_of  # noqa: E
 from ledger.control import MODE, mode_of  # noqa: E402
 from ledger import gitcmd  # noqa: E402
 from supervisor.worktrees import Registry  # noqa: E402
+from verify.checks import GREEN  # noqa: E402
 
 _HEAD = re.compile(r"\A[0-9a-f]{40}\Z")
 _NUMBER = re.compile(r"\A[1-9][0-9]*\Z")
 _PAGE, _PAGES, _TIMEOUT_S = 100, 20, 600
-_GREEN = ("success", "skipped", "neutral")
 
 
 def now_text() -> str:
@@ -111,7 +111,7 @@ class Delivery:
             raise Unjudged("not every check was listed")
         older = self.read(f"repos/{self.item.repo}/commits/{self.head}/status")
         states = [older.get("state")] if older.get("total_count") else []
-        bad = sorted(str(r.get("name")) for r in rows if r.get("status") == "completed" and r.get("conclusion") not in _GREEN)
+        bad = sorted(str(r.get("name")) for r in rows if r.get("status") == "completed" and r.get("conclusion") not in GREEN)
         if bad or any(s not in ("success", "pending") for s in states):
             raise Refused("not green: " + ", ".join(bad or ["the commit status"]))
         if any(r.get("status") != "completed" for r in rows) or "pending" in states:
