@@ -1,6 +1,8 @@
 import os
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -14,6 +16,43 @@ from commands import clones as C
 
 CHILD = Path(__file__).resolve().parent / "cell_child.py"
 PY = sys.executable
+
+
+def quiet(path: Path, window_s: float = 1.0, deadline_s: float = 30.0) -> bool:
+    """Whether the file stops growing for a whole window before the deadline. A killed child may
+    finish one write already under way, which costs one more window; a child that lives never
+    goes quiet, so a leak still fails."""
+    end = time.monotonic() + deadline_s
+    size = path.stat().st_size
+    while time.monotonic() < end:
+        time.sleep(window_s)
+        now = path.stat().st_size
+        if now == size:
+            return True
+        size = now
+    return False
+
+
+class QuietTests(unittest.TestCase):
+    def test_a_file_that_keeps_growing_is_never_quiet(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path, stop = Path(tmp) / "ticks", threading.Event()
+            path.write_text("x")
+
+            def grow():
+                while not stop.is_set():
+                    with open(path, "a") as fh:
+                        fh.write("x")
+                    time.sleep(0.02)
+
+            writer = threading.Thread(target=grow)
+            writer.start()
+            try:
+                self.assertFalse(quiet(path, window_s=0.2, deadline_s=1.5))
+            finally:
+                stop.set()
+                writer.join()
+            self.assertTrue(quiet(path, window_s=0.2, deadline_s=1.5))
 
 
 def cell(code: str = "print('1 passed')", **changes) -> A.Cell:
@@ -105,20 +144,14 @@ class RunCellTests(CellCase):
         self.assertEqual(out.result, "fail")
         self.assertIn("time limit", out.why)
         self.assertTrue(ticks.exists(), "the child never started")
-        time.sleep(0.5)
-        size = ticks.stat().st_size
-        time.sleep(1)
-        self.assertEqual(ticks.stat().st_size, size)
+        self.assertTrue(quiet(ticks), "a child still writes")
 
     def test_a_finished_cell_leaves_no_child_behind(self):
         ticks = self.tmp / "ticks"
         code = (f"import subprocess, sys, time; subprocess.Popen([sys.executable, {str(CHILD)!r}, {str(ticks)!r}, 'child'], "
                 "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(1); print('1 passed')")
         self.assertEqual(self.run_cell(cell(code)).result, "pass")
-        time.sleep(0.5)
-        size = ticks.stat().st_size
-        time.sleep(1)
-        self.assertEqual(ticks.stat().st_size, size)
+        self.assertTrue(quiet(ticks), "a child still writes")
 
     def test_the_outcome_names_the_head_and_the_time(self):
         out = self.run_cell(cell())
