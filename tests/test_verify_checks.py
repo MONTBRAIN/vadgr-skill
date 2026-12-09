@@ -11,7 +11,7 @@ from oracle.plans import Iteration
 from verify import cells, checks
 from verify.cells import ATTRIBUTES, CONVERTED, blob
 from verify.checks import (GREEN, Finding, approval, branch, ci_row, design_held, diff_digest, evidence_digest,
-                           item_gates, iteration, mode, review, review_app, tip_held)
+                           item_gates, iteration, mode, product, review, review_app, tip_held)
 from verify.closure import File
 from verify.control import Mode
 from verify.mode import Facts, Pull as ModePull
@@ -23,7 +23,8 @@ SKILL = Path(__file__).resolve().parents[1]
 HEAD, TIP, OTHER = "a" * 40, "b" * 40, "c" * 40
 APP, OWNER = 77, "the-owner"
 D, E, M = "1" * 64, "2" * 64, "3" * 64
-PRODUCT, DOCS = "ORG/vadgr", "ORG/docs"
+PRODUCT, DOCS, SKILL_REPO = "ORG/vadgr", "ORG/docs", "ORG/skill"
+PRODUCTS = (PRODUCT, "ORG/vadgr-mobile")
 
 
 def pull(ref="vadgr/4.2/x", repo=PRODUCT, number=5, head=HEAD):
@@ -233,10 +234,10 @@ class ItemTests(unittest.TestCase):
             self.spies[name] = patcher.start()
             self.addCleanup(patcher.stop)
 
-    def gates(self, records, p=None, role="product", files=None, committed=None):
+    def gates(self, records, p=None, role="product", files=None, committed=None, products=PRODUCTS):
         p = p or pull()
         return item_gates(p, kind(p, role), records, self.files if files is None else files, ROWS, {"hosts": []},
-                          self.committed if committed is None else committed)
+                          self.committed if committed is None else committed, products)
 
     def test_a_ready_item_on_this_head_with_every_rule_passing_has_no_finding(self):
         self.assertEqual(self.gates([item()]), [])
@@ -302,10 +303,117 @@ class ItemTests(unittest.TestCase):
 
     def test_an_evidence_pull_request_needs_a_record_of_a_product_and_no_state(self):
         p = pull(repo=DOCS, head=OTHER)
-        self.assertEqual(self.gates([item(state="proving")], p=p, role="docs"), [])
+        records = [item(state="proving"), cell_record(Q1)]
+        self.assertEqual(self.gates(records, p=p, role="docs"), [])
         self.spies["every"].assert_not_called()
         self.spies["closing"].assert_not_called()
         self.assertEqual([(g.gate, g.kind) for g in self.gates([item(repo=DOCS)], p=p, role="docs")], [("item", "refused")])
+
+    def test_an_evidence_pull_requests_item_must_be_of_a_product_repository(self):
+        p = pull(repo=DOCS, head=OTHER)
+        for repo in (SKILL_REPO, "ORG/elsewhere"):
+            with self.subTest(repo=repo):
+                got = self.gates([item(repo=repo), cell_record(Q1)], p=p, role="docs")
+                self.assertEqual([(g.gate, g.kind) for g in got], [("item", "refused")])
+        mobile = {"e2e_evidence/vadgr-mobile-0.7.0/.gitattributes": f(ATTRIBUTES)}
+        self.assertEqual(self.gates([item(repo="ORG/vadgr-mobile"), cell_record(Q1)], p=p, role="docs", committed=mobile), [])
+
+    def test_the_item_path_takes_the_qualified_hash_from_the_heads_rows(self):
+        """The cell records' hashes do not count for an item: its head's rows give it."""
+        self.assertEqual(self.gates([item(), cell_record(Q1), cell_record(Q2, head=OTHER)]), [])
+        self.assertEqual(self.spies["every"].call_args.args[3], cells.qualified(ROWS))
+        self.assertEqual(self.spies["evidence"].call_args.args[2], cells.qualified(ROWS))
+
+    def test_the_evidence_path_takes_the_hash_the_cell_records_name_on_the_items_head(self):
+        p = pull(repo=DOCS, head=OTHER)
+        records = [item(), cell_record(Q1), cell_record(Q1, platform="linux"), cell_record(Q2, head=OTHER)]
+        self.assertEqual(self.gates(records, p=p, role="docs"), [])
+        self.assertEqual(self.spies["evidence"].call_args.args[2], Q1)
+        self.assertNotEqual(Q1, cells.qualified(ROWS))
+
+    def test_no_hash_or_two_on_the_items_head_is_unread(self):
+        p = pull(repo=DOCS, head=OTHER)
+        for records in ([item()], [item(), cell_record(Q1, head=OTHER)], [item(), cell_record(Q1), cell_record(Q2)]):
+            with self.subTest(records=len(records)):
+                self.spies["evidence"].reset_mock()
+                got = self.gates(records, p=p, role="docs")
+                self.assertEqual([(g.gate, g.kind) for g in got], [("evidence", "unread")])
+                self.spies["evidence"].assert_not_called()
+
+    def test_a_cell_record_that_cannot_be_read_is_unread_on_the_evidence_path(self):
+        p = pull(repo=DOCS, head=OTHER)
+        bad = Record(id=None, host=None, kind="cell", at=None, body={}, opaque=True, raw="x")
+        got = self.gates([item(), cell_record(Q1), bad], p=p, role="docs")
+        self.assertEqual([(g.gate, g.kind) for g in got], [("evidence", "unread")])
+
+
+Q1, Q2 = "4" * 64, "5" * 64
+
+
+def cell_record(q, head=HEAD, platform="windows", name="x"):
+    body = {"item": name, "platform": platform, "head": head, "qualified": q, "part": "A", "result": "pass", "cells": {},
+            "definitions": {}}
+    return Record(id=f"c{q[:4]}{platform}", host="vadgr-win-01", kind="cell", at="2026-12-08T00:00:00Z", body=body)
+
+
+def merged_row(ref="vadgr/4.2/x", sha=HEAD, merged="2026-12-08T03:00:00Z", login="vadgr-bot", state="closed", number=5):
+    return {"number": number, "state": state, "merged_at": merged, "user": {"login": login},
+            "head": {"ref": ref, "sha": sha}, "created_at": "2026-12-08T00:00:00Z"}
+
+
+class ProductTests(unittest.TestCase):
+    """The product gate of an evidence pull request: its product pull request is open, or merged once."""
+    MACHINE = "vadgr-bot"
+
+    def gate(self, records, rows=None, open_pulls=(), p=None, products=PRODUCTS):
+        p = p or pull(repo=DOCS, head=OTHER)
+        return product(p, kind(p, "docs"), records, products, self.MACHINE, list(open_pulls), rows or {})
+
+    def test_an_open_considered_product_pull_request_passes(self):
+        self.assertIsNone(self.gate([item()], open_pulls=[pull()]))
+
+    def test_exactly_one_merged_row_on_its_branch_passes(self):
+        self.assertIsNone(self.gate([item()], {PRODUCT: [merged_row()]}))
+        self.assertIsNone(self.gate([item()], {PRODUCT: [merged_row(login="VADGR-Bot")]}))
+
+    def test_no_product_pull_request_yet_waits(self):
+        self.assertEqual(self.gate([item()]).kind, "wait")
+        for row in (merged_row(ref="vadgr/4.2/y"), merged_row(login="someone"), merged_row(state="open", merged=None)):
+            with self.subTest(row=row):
+                self.assertEqual(self.gate([item()], {PRODUCT: [row]}).kind, "wait")
+        self.assertEqual(self.gate([item()], open_pulls=[pull("vadgr/4.2/y")]).kind, "wait")
+
+    def test_closed_without_a_merge_is_refused(self):
+        self.assertEqual(self.gate([item()], {PRODUCT: [merged_row(merged=None)]}),
+                         Finding("product", "refused", "its product pull request was closed without a merge"))
+
+    def test_two_merged_rows_on_its_branch_are_unread(self):
+        rows = {PRODUCT: [merged_row(number=5), merged_row(number=6, sha=OTHER)]}
+        self.assertEqual(self.gate([item()], rows).kind, "unread")
+
+    def test_the_merged_rows_head_unlike_the_item_records_is_unread(self):
+        self.assertEqual(self.gate([item()], {PRODUCT: [merged_row(sha=OTHER)]}).kind, "unread")
+
+    def test_only_the_item_records_repository_is_searched(self):
+        mobile = "ORG/vadgr-mobile"
+        self.assertEqual(self.gate([item()], {mobile: [merged_row()]}).kind, "wait")
+        self.assertEqual(self.gate([item()], open_pulls=[pull(repo=mobile)]).kind, "wait")
+        self.assertIsNone(self.gate([item(repo=mobile)], {mobile: [merged_row()]}))
+
+    def test_a_skill_repository_item_fails_the_product_gate(self):
+        got = self.gate([item(repo=SKILL_REPO)], {SKILL_REPO: [merged_row()]}, open_pulls=[pull(repo=SKILL_REPO)])
+        self.assertEqual((got.gate, got.kind), ("product", "refused"))
+
+    def test_no_item_record_searches_every_product(self):
+        self.assertIsNone(self.gate([], open_pulls=[pull(repo="ORG/vadgr-mobile")]))
+        self.assertEqual(self.gate([]).kind, "wait")
+
+    def test_a_record_or_a_row_that_cannot_be_read_is_unread_or_raises(self):
+        bad = item()
+        bad.body["epoch"] = "3"
+        self.assertEqual(self.gate([bad]).kind, "unread")
+        with self.assertRaises(ValueError):
+            self.gate([item()], {PRODUCT: [{"number": 5, "head": "x"}]})
 
 
 def iteration_of(phase, number, **versions):
