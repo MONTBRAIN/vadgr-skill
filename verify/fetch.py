@@ -37,7 +37,7 @@ from oracle.answers import PAGE, PAGES
 from oracle.plans import RULING
 from oracle.read import PATCH_LOG
 from oracle.signals import START, Line, Repo
-from verify import api, closure, registries, runbooks
+from verify import api, closure, pulls, registries, runbooks
 from verify.control import settings, validate_constants, validate_hosts
 from verify.facts import wanted
 from verify.record import Recorder, Spent
@@ -228,11 +228,7 @@ class _Job:
         for full in (self.docs, self.skill, *self.products):
             base = self.branch[full]
             rows = self.rec.listed(f"repos/{full}/pulls?state=open&base={base}&sort=created&direction=asc&")
-            for row in rows:
-                login = row.get("user", {}).get("login") if isinstance(row.get("user"), dict) else None
-                ref = row.get("base", {}).get("ref") if isinstance(row.get("base"), dict) else None
-                if type(login) is str and login.casefold() == self.machine.casefold() and ref == base:
-                    found.append((full, _number(row.get("number")), _object(_field(row, "head", "sha"))))
+            found += [(full, number, head) for number, head, _ in pulls.considered(rows, self.machine, base)]
         return found
 
     def cut(self, path: str, field: str | None = None) -> None:
@@ -281,6 +277,7 @@ class _Job:
                 self.rec.ask(path)
             else:
                 self.cut(path, None if how == "cut" else how)
+        self.rec.listed(f"repos/{full}/pulls/{number}/reviews?")
 
     def units(self, considered: list[tuple[str, int, str]], until: float) -> None:
         """In the order of row 10: each repository's base, then each of its pull requests."""

@@ -14,6 +14,8 @@ from datetime import datetime, timezone
 from oracle.brake import Brake
 
 SCHEMA = 1
+# An item id, as the host's item gates take it and as a branch of an iteration names it.
+ITEM_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")
 
 _HOST_ID = re.compile(r"[a-z0-9][a-z0-9-]{1,38}[a-z0-9]")
 # Names Windows keeps for devices: no folder can have one.

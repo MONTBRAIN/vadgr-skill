@@ -30,7 +30,7 @@ from ledger.store import PushOutcome  # noqa: E402
 from supervisor.config import Config, read_config  # noqa: E402
 from supervisor.tokens import main_problem  # noqa: E402
 from supervisor.worktrees import holds, refreshed  # noqa: E402
-from verify.records import STATES, TRANSITIONS, Item, current  # noqa: E402
+from verify.records import ITEM_ID, STATES, TRANSITIONS, Item, current  # noqa: E402
 
 # What the script wants to see recorded, for the item, the epoch and the head.
 REQUIRED = {
@@ -49,7 +49,6 @@ _ON_GATED_HEAD = ("gated", "proving", "ready")
 STEPS = ("analyze", "red", "plan", "implement")
 # A judgement of the author's own machine is none.
 BY_ANOTHER = {"code-review"}
-_ITEM = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")
 _REPO = re.compile(r"\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 _MINOR = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+\Z")
 _HEAD = re.compile(r"\A[0-9a-f]{40}\Z")
@@ -82,7 +81,7 @@ class Items:
         return {"result": "done", "state": item.state, "head": item.head}
 
     def plan(self, item: str, epoch: int, phase: int, iteration: int, repo: str, minor: str) -> dict:
-        if not _ITEM.match(item) or not _REPO.match(repo) or not _MINOR.match(minor) or phase < 0 or iteration < 1:
+        if not ITEM_ID.match(item) or not _REPO.match(repo) or not _MINOR.match(minor) or phase < 0 or iteration < 1:
             raise Refused("give the item, its iteration, its repository as owner/name and its minor")
         why = item_id_problem(item)
         if why is not None:
