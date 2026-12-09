@@ -467,8 +467,10 @@ class PausedRunTests(FetchCase):
         first = results["cells"][0]["observed"]
         self.assertEqual(results["pauses"]["count"], 1)
         self.assertGreaterEqual(results["pauses"]["seconds"], 0.2)
-        self.assertGreaterEqual(first["seconds_with_pauses"] - first["seconds"], 0.2)
-        self.assertLessEqual(sum(r["seconds"] for r in results["rows"].values()), first["seconds"] + 0.1)
+        # both times are rounded to 0.1 s, so their difference is compared at that precision: 1.3 - 1.1 is
+        # 0.19999999999999996 in floating point
+        self.assertGreaterEqual(round(first["seconds_with_pauses"] - first["seconds"], 1), 0.2)
+        self.assertLessEqual(round(sum(r["seconds"] for r in results["rows"].values()), 2), round(first["seconds"] + 0.1, 2))
         self.assertGreater(pacer.made, first["requests"])
 
 
