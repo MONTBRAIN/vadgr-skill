@@ -183,7 +183,7 @@ class MeasureTests(FetchCase):
                       "8 tip", "9 ledger ref", "10 open pull requests", "11 a considered pull's commits", "12 code owners",
                       "13 rules", "13 check runs", "14 history", "15 tags", "16 releases", "17 closed pull requests",
                       "18 a merged pull's commits", "19 files", "20 pull requests of a commit", "21 tree of a line commit",
-                      "22 runs of a tag", "23 candidate runs", "24 first attempt", "25 all pull requests", "26 reviews"):
+                      "22 runs of a tag", "23 candidate runs", "24 first attempt", "25 all pull requests", "26 reviews", "27 a considered pull's reviews"):
             self.assertIn(label, table)
             self.assertIsInstance(table[label]["seconds"], float)
         self.assertNotIn("other", table)

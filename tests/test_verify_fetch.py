@@ -655,17 +655,17 @@ class UnitTests(FetchCase):
 
     def test_a_retry_that_passes_the_requests_left_stops_the_unit_with_requests(self):
         self.consider()
-        with mock.patch.object(record_module, "UNIT_REQUESTS", 5):
+        with mock.patch.object(record_module, "UNIT_REQUESTS", 6):     # the pull unit's requests exactly
             self.assertEqual(self.quiet()[0].unfetched, {})
             self.gh = github(self.w)
             self.consider()
-            checks = f"repos/{VADGR}/commits/{self.w['head']}/check-runs?per_page=100&page=1"
-            self.gh.faults[checks] = [(502, {"message": "x"})]
+            last = f"repos/{VADGR}/pulls/5/reviews?per_page=100&page=1"     # the unit's last request
+            self.gh.faults[last] = [(502, {"message": "x"})]
             store = Path(tempfile.mkdtemp())
             self.addCleanup(discard, store)
             record, _ = self.quiet(store)
         self.assertEqual(record.unfetched, {(VADGR, 5): ("head", "requests")})
-        self.assertEqual(self.gh.asked.count(checks), 1)
+        self.assertEqual(self.gh.asked.count(last), 1)
 
     def test_the_clock_at_the_end_cuts_the_next_unit_with_time_and_no_request(self):
         self.consider()
@@ -847,7 +847,8 @@ class OrderTests(FetchCase):
         ordered = ((OPEN, 10), ("/pulls/5/commits?", 31), ("/codeowners/", 30), ("/rules/", 32), ("/check-runs?", 32),
                    ("/commits?sha=", 14), ("/tags?", 15), ("/releases?", 16), ("/pulls", 17), (CLOSED, 18),
                    ("/pulls/3/commits?", 19), ("/pulls/3/files?", 20), ("/actions/runs?branch=", 21),
-                   ("/candidate.yml/runs?", 22), ("/attempts/1", 23), (ALL, 24), ("/reviews?", 24))
+                   ("/candidate.yml/runs?", 22), ("/attempts/1", 23), (ALL, 24), ("/reviews?", 24),
+                   ("/pulls/5/reviews?", 33))
         found = [r for key, r in ordered if (path.endswith(key) if key == "/pulls" else key in path)]
         return found[-1] if found and not path.startswith(f"repos/{DOCS}/git/commits/{tip}") else None
 
@@ -856,12 +857,13 @@ class OrderTests(FetchCase):
         self.fetched()
         ranks = [(r, p) for p in self.gh.asked if (r := self.rank(p)) is not None]
         self.assertEqual([r for r, _ in ranks], sorted(r for r, _ in ranks), [p for _, p in ranks])
-        self.assertEqual({r for r, _ in ranks}, {1, 2, 3, 7, 9, 10, 13.5, *range(14, 25), 30, 31, 32})
+        self.assertEqual({r for r, _ in ranks}, {1, 2, 3, 7, 9, 10, 13.5, *range(14, 25), 30, 31, 32, 33})
         for full in (SKILL, VADGR):
             pair = [p for p in self.gh.asked if p in (f"repos/{full}", f"repos/{full}/git/ref/heads/main")]
             self.assertEqual(pair, [f"repos/{full}", f"repos/{full}/git/ref/heads/main"])
         for full in (DOCS, VADGR):
-            mode = [ALL in p for p in self.gh.asked if p.startswith(f"repos/{full}/") and (ALL in p or "/reviews?" in p)]
+            mode = [ALL in p for p in self.gh.asked if p.startswith(f"repos/{full}/")
+                    and (ALL in p or ("/reviews?" in p and "/pulls/5/" not in p))]
             self.assertEqual(mode, [True, False], full)
 
     def test_the_documents_tip_the_oracle_and_the_mode_come_before_the_first_unit(self):
@@ -872,7 +874,8 @@ class OrderTests(FetchCase):
         tip = (f"repos/{DOCS}/git/commits/{self.w['docs_tip']}", f"repos/{DOCS}/git/blobs/{self.blob_of(PLAN)}",
                f"repos/{DOCS}/git/blobs/{self.blob_of(PATCHES)}")
         wide = [n for n, p in enumerate(asked)
-                if p in tip or any(k in p for k in ("/commits?sha=", "/tags?", "/releases?", CLOSED, "/actions/", ALL, "/reviews?"))]
+                if p in tip or any(k in p for k in ("/commits?sha=", "/tags?", "/releases?", CLOSED, "/actions/", ALL))
+                or ("/reviews?" in p and "/pulls/5/" not in p)]
         self.assertGreater(len(wide), 10)
         self.assertLess(max(wide), first)
         self.assertLess(asked.index(f"repos/{DOCS}/git/commits/{self.w['docs_tip']}"),
@@ -895,6 +898,42 @@ class OrderTests(FetchCase):
         self.assertEqual(len(self.gh.asked), at + 1)
         for stored in store.iterdir():
             self.assertNotIn(b'"unfetched":', stored.read_bytes(), stored.name)
+
+
+class FetchRowTests(FetchCase):
+    """Row 27: the reviews of each considered pull request, asked in its pull unit."""
+
+    def reviews(self, number: int) -> str:
+        return f"repos/{VADGR}/pulls/{number}/reviews?per_page=100&page=1"
+
+    def test_row_27_is_asked_once_for_each_considered_pull_request(self):
+        self.consider()
+        self.consider(number=6, head=self.w["c4"], ref="vadgr/4.2/y")
+        record = self.fetched()
+        for number in (5, 6):
+            with self.subTest(number=number):
+                self.assertEqual(self.gh.asked.count(self.reviews(number)), 1)
+                self.assertIn(self.reviews(number), {r[0] for r in record.rows})
+
+    def test_a_strangers_pull_request_and_an_idle_run_ask_no_row_27(self):
+        self.consider(login="someone")
+        self.fetched()
+        self.assertEqual([p for p in self.gh.asked if "/reviews?" in p], [])
+
+    def test_a_merged_row_of_row_26_is_not_asked_twice(self):
+        self.consider()
+        self.fetched()
+        for path in set(p for p in self.gh.asked if "/reviews?" in p):
+            with self.subTest(path=path):
+                self.assertEqual(self.gh.asked.count(path), 1)
+
+    def test_the_job_calls_the_one_considered_of_verify_pulls(self):
+        from verify import pulls
+        self.consider()
+        with mock.patch.object(pulls, "considered", wraps=pulls.considered) as spy:
+            self.fetched()
+        self.assertEqual(spy.call_count, 3)
+        self.assertEqual({c.args[1] for c in spy.call_args_list}, {BOT})
 
 
 class BranchPatternTests(unittest.TestCase):

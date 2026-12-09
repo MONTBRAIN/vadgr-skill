@@ -234,7 +234,7 @@ class Overlay:
                  (r"/pulls\?state=closed&.*", "17 closed pull requests" if later else "13 closed pull requests of every repository"),
                  (r"/pulls\?state=all&.*", "25 all pull requests"),
                  (r"/pulls/[0-9]+/commits\?.*", "18 a merged pull's commits" if later else "11 a considered pull's commits"),
-                 (r"/pulls/[0-9]+/files\?.*", "19 files"), (r"/pulls/[0-9]+/reviews\?.*", "26 reviews"),
+                 (r"/pulls/[0-9]+/files\?.*", "19 files"), (r"/pulls/[0-9]+/reviews\?.*", "26 reviews" if later else "27 a considered pull's reviews"),
                  (r"/codeowners/errors\?.*", "12 code owners"), (r"/rules/branches/.*", "13 rules"),
                  (r"/commits/[0-9a-f]{40}/check-runs\?.*", "13 check runs"), (r"/commits\?sha=.*", "14 history"),
                  (r"/commits/[0-9a-f]{40}/pulls", "20 pull requests of a commit"),
