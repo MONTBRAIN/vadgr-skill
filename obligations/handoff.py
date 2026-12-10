@@ -31,6 +31,7 @@ from obligations import carry, heads  # noqa: E402
 from obligations.named import Asked, named  # noqa: E402
 from obligations.owed import planned  # noqa: E402
 from supervisor.snapshot import Worktree  # noqa: E402
+from verify.cells import ATTRIBUTES  # noqa: E402
 
 _TIMEOUT_S = 600
 REQUESTS = ("code-review", "closing")
@@ -91,7 +92,8 @@ def request(desk: Desk, c: Context, what: str, host: str) -> dict:
 
 def collect(desk: Desk, c: Context) -> dict:
     """All the files of the results of this head, each with its hash. Nothing is placed
-    until every one is checked and written whole."""
+    until every one is checked and written whole. The folder's .gitattributes goes with them,
+    at its top, which the conductor copies to the top of the item's folder in the documents."""
     records = desk.view.all_records()
     item, _ = planned(records, c)
     qualified, scratch, got = heads.qualified(c.tree, c.head), desk.home / "carry.git", {}
@@ -114,7 +116,7 @@ def collect(desk: Desk, c: Context) -> dict:
     same = carry.case_clash(names)
     if same is not None:
         raise Unjudged(f"{same} is one file on Windows and macOS with another name")
-    _place(folder, got)
+    _place(folder, {Path(".gitattributes"): ATTRIBUTES, **got})
     return {"result": "done", "files": [str(folder / path) for path in got]}
 
 

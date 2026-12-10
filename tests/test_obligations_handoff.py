@@ -21,6 +21,7 @@ from supervisor.loop import Supervisor
 from supervisor.process import Clone, Config, write_config
 from supervisor.sessions import Entry, Sessions
 from supervisor.state import State
+from verify.cells import ATTRIBUTES
 
 MAC, WSL = "vadgr-macos-01", "vadgr-wsl-01"
 
@@ -431,6 +432,58 @@ class CollectTests(HandoffCase):
         self.done()
         self.write({"src/a.rs": "b"})
         self.assertEqual(self.collect()[1]["files"], [])
+
+    # The folder's top is the top of its folder in the documents, where the gates require it.
+    def test_the_folder_gets_its_gitattributes_at_its_top(self):
+        self.done()
+        code, got = self.collect()
+        self.assertEqual((code, got["result"]), (0, "done"), got)
+        self.assertEqual((self.home / "evidence" / "item-1" / ".gitattributes").read_bytes(), ATTRIBUTES)
+        self.assertEqual(got["files"], [str(self.home / "evidence" / "item-1" / MAC / "A" / "A.txt")])
+
+    def test_a_folder_that_holds_files_gets_it_too_and_other_bytes_are_replaced(self):
+        self.done()
+        folder = self.home / "evidence" / "item-1"
+        folder.mkdir(parents=True)
+        (folder / "own.txt").write_bytes(b"windows said 0\n")
+        (folder / ".gitattributes").write_bytes(b"* text\n")
+        self.assertEqual(self.collect()[1]["result"], "done")
+        self.assertEqual((folder / ".gitattributes").read_bytes(), ATTRIBUTES)
+        self.assertEqual((folder / "own.txt").read_bytes(), b"windows said 0\n")
+
+    def test_it_is_written_when_no_host_has_a_file_of_this_head(self):
+        self.done()
+        self.write({"src/a.rs": "b"})
+        self.assertEqual(self.collect()[1]["files"], [])
+        self.assertEqual((self.home / "evidence" / "item-1" / ".gitattributes").read_bytes(), ATTRIBUTES)
+
+    def test_a_refusal_places_no_gitattributes(self):
+        self.done()
+        carry.push(self.storage.as_uri(), self.tmp / "evil.git", "item-1", MAC, "A", self.evil(), ["A.txt"])
+        self.assertEqual(self.collect()[1]["result"], "error")
+        self.assertFalse((self.home / "evidence" / "item-1" / ".gitattributes").exists())
+
+    def test_it_is_staged_with_the_files_so_one_failed_write_places_none(self):
+        self.done()
+        folder, real = self.home / "evidence" / "item-1", Path.write_bytes
+        for name in (".gitattributes", "A.txt"):
+            def failing(path, data, name=name):
+                if path.name == name:
+                    raise OSError(f"{name}: no space left on the device")
+                return real(path, data)
+            with mock.patch.object(Path, "write_bytes", failing):
+                got = self.collect()[1]
+            self.assertEqual(got["result"], "error", name)
+            self.assertFalse((folder / MAC).exists(), name)
+            self.assertFalse((folder / ".gitattributes").exists(), name)
+
+    def test_no_recorded_name_can_be_the_gitattributes(self):
+        self.assertFalse(carry.portable(".gitattributes"))
+        self.done()
+        with self.forged(".gitattributes"):
+            got = self.collect()[1]
+        self.assertEqual(got["result"], "error")
+        self.assertFalse((self.home / "evidence" / "item-1").exists())
 
 
 class RequestTests(HandoffCase):
