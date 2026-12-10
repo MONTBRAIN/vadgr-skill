@@ -6,7 +6,8 @@ carry the token to an address the job did not choose. The token is `GH_TOKEN`, r
 request; it is never returned and never in an error, and this module starts no process.
 
 `get` is the one read. Each write is one function with its fixed method and path, whose every field
-is checked before the request, and which calls its guard, the run-attempt and tip check, first."""
+is checked before the request, and which calls its guard, the run-attempt and tip check, first. A
+job may narrow the writes the module sends with `limit`, once or more, and never widen them."""
 
 from __future__ import annotations
 
@@ -41,6 +42,9 @@ BRANCH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 _CONCLUSIONS = ("success", "failure")
 _CANDIDATE = "candidate.yml"
 _DIGITS = re.compile(r"[0-9]+")
+_METHOD = re.compile(r"[A-Z]+")
+# The writes a job still allows, as (method, compiled pattern) pairs; None until it calls `limit`.
+_allowed: frozenset | None = None
 
 
 @dataclass(frozen=True)
@@ -88,8 +92,32 @@ def _token() -> str:
     return token
 
 
+def limit(allowed: tuple) -> None:
+    """From now on a request other than GET is sent only when its method and whole path match one
+    (method, compiled pattern) pair of `allowed`. A later call may keep or drop pairs and never add
+    one; nothing here lifts the limit once it is set."""
+    if type(allowed) is not tuple or not all(
+            type(pair) is tuple and len(pair) == 2 and type(pair[0]) is str and _METHOD.fullmatch(pair[0])
+            and isinstance(pair[1], re.Pattern) for pair in allowed):
+        raise ValueError("a list of writes that is not a tuple of (method, compiled pattern) pairs")
+    global _allowed
+    wanted = frozenset(allowed)
+    if _allowed is not None and not wanted <= _allowed:
+        raise ValueError("a limit may only narrow the writes allowed before it")
+    _allowed = wanted
+
+
+def _limited(method: str, path: str) -> None:
+    if method == "GET" or _allowed is None:
+        return
+    if not any(method == allowed_method and type(path) is str and pattern.fullmatch(path)
+               for allowed_method, pattern in _allowed):
+        raise ValueError("a write outside the list this job allows")
+
+
 def _request(method: str, path: str, payload: dict | None = None, accept: str = JSON,
              most: int = MOST) -> Answer:
+    _limited(method, path)
     _check_path(path)
     if accept not in (JSON, RAW, DIFF):
         raise ValueError("a media type the API module does not ask for")

@@ -12,7 +12,8 @@ from tests.test_oracle_brake import brake_record
 
 from oracle.brake import OFF
 from verify import records as R
-from verify.closure import Allow, File, closure, roots
+from verify.cells import blob
+from verify.closure import ROOT, Allow, File, closure, roots
 from verify.records import STATES, TRANSITIONS, Record, is_host_id
 
 # A copy of constants.json on the control branch, as the owner keeps it.
@@ -186,6 +187,38 @@ class PureTests(unittest.TestCase):
         found = self.imports("verify")
         self.assertIn("oracle", found)
         self.assertEqual({k: v for k, v in found.items() if k not in sys.stdlib_module_names | {"verify", "oracle"}}, {})
+
+    def modules_of(self, name: str) -> set:
+        """Each module one file of verify imports, by its whole name."""
+        tree = ast.parse((SKILL_ROOT / "verify" / name).read_text(encoding="utf-8"))
+        found = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                found |= {a.name for a in node.names}
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == "verify":
+                found |= {f"verify.{a.name}" for a in node.names}
+            elif isinstance(node, ast.ImportFrom):
+                found.add(node.module if node.level == 0 else "(relative)")
+        return found
+
+    def closure_of(self, root: str) -> list:
+        """The files of verify and oracle that the closure reaches from one root."""
+        files = {}
+        for folder in ("verify", "oracle"):
+            for path in sorted((SKILL_ROOT / folder).glob("*.py")):
+                data = path.read_bytes()
+                files[path.relative_to(SKILL_ROOT).as_posix()] = File("100644", data, blob(data))
+        constants = json.loads(LIVE.read_text(encoding="utf-8"))
+        got = closure(files, {root: ROOT}, {}, constants["python"], Allow.of(constants))
+        self.assertEqual(got.refused, [])
+        return sorted(got.files)
+
+    def test_the_guard_imports_the_standard_library_and_the_api_module_alone(self):
+        found = self.modules_of("guard.py")
+        outside = {m for m in found if m.partition(".")[0] not in sys.stdlib_module_names}
+        self.assertEqual(outside, {"verify.api"})
+        self.assertNotIn("subprocess", found)
+        self.assertEqual(self.closure_of("verify/guard.py"), ["verify/__init__.py", "verify/api.py", "verify/guard.py"])
 
     def test_every_import_of_oracle_names_the_standard_library_or_oracle(self):
         found = self.imports("oracle")

@@ -40,6 +40,7 @@ from oracle.signals import START, Line, Repo
 from verify import api, closure, pulls, registries, runbooks
 from verify.control import settings, validate_constants, validate_hosts
 from verify.facts import wanted
+from verify.guard import default_branch, first_attempt_at_tip, head
 from verify.record import Recorder, Spent
 from verify.records import is_host_id
 from verify.replay import Replay, history, listing
@@ -103,51 +104,17 @@ def _number(value: Any) -> int:
     return value
 
 
-def _repository(value: Any) -> str:
-    if type(value) is not str or not api.REPOSITORY.fullmatch(value):
-        raise ValueError("a repository that is not owner/name")
-    return value
-
-
 def _ok(answer: Any, path: str) -> Any:
     if answer.status != 200:
         raise ValueError(f"{path}: {answer.said}")
     return answer.body
 
 
-def _default_branch(ask: Callable, full: str) -> str:
-    path = f"repos/{full}"
-    branch = _field(_ok(ask(path), path), "default_branch")
-    if type(branch) is not str or not api.BRANCH.fullmatch(branch):
-        raise ValueError(f"the default branch of {full} is outside the branch pattern")
-    return branch
-
-
-def _head(ask: Callable, full: str, branch: str) -> str:
-    path = f"repos/{full}/git/ref/heads/{branch}"
-    obj = _field(_ok(ask(path), path), "object")
-    if _field(obj, "type") != "commit":
-        raise ValueError(f"{path} names no commit")
-    return _object(_field(obj, "sha"))
-
-
-def first_attempt_at_tip(env: Mapping[str, str], ask: Callable[[str], Any]) -> bool:
-    """Whether this is the run's first attempt and its commit is the documents' default-branch tip.
-    The fetch job calls it first, and the act job's guard before each write. Not the first attempt
-    asks nothing. The guard must give it an `ask` that asks GitHub each time, never a Recorder: a
-    Recorder answers a path it has asked from memory, so a tip that moved after the fetch would
-    still read as the tip."""
-    if env.get("GITHUB_RUN_ATTEMPT") != "1":
-        return False
-    docs, sha = _repository(env.get("GITHUB_REPOSITORY")), _object(env.get("GITHUB_SHA"))
-    return _head(ask, docs, _default_branch(ask, docs)) == sha
-
-
 class _Job:
     def __init__(self, rec: Recorder, docs: str):
         self.rec, self.docs = rec, docs
-        self.branch: dict[str, str] = {docs: _default_branch(rec.ask, docs)}
-        self.tip: dict[str, str] = {docs: _head(rec.ask, docs, self.branch[docs])}
+        self.branch: dict[str, str] = {docs: default_branch(rec.ask, docs)}
+        self.tip: dict[str, str] = {docs: head(rec.ask, docs, self.branch[docs])}
         self.got: set[tuple[str, str]] = set()        # (repository, blob id) of every blob read
 
     # -- trees ----------------------------------------------------------------------------------
@@ -188,7 +155,7 @@ class _Job:
     # -- the owner's files, the repositories, the ledger ----------------------------------------
 
     def control(self) -> None:
-        commit = _head(self.rec.ask, self.docs, CONTROL)
+        commit = head(self.rec.ask, self.docs, CONTROL)
         files = self.by_path(self.docs, commit, OWNER_FILES)
         if CONSTANTS not in files or HOSTS not in files:
             raise ValueError("the control branch lacks constants.json or hosts.json")
@@ -211,11 +178,11 @@ class _Job:
         if self.settings["docs"] != self.docs or any(r not in named for r in (self.docs, self.skill, *self.products)):
             raise ValueError("the settings name a repository the constants do not, or other documents")
         for full in (self.skill, *self.products):
-            self.branch[full] = _default_branch(self.rec.ask, full)
-            self.tip[full] = _head(self.rec.ask, full, self.branch[full])
+            self.branch[full] = default_branch(self.rec.ask, full)
+            self.tip[full] = head(self.rec.ask, full, self.branch[full])
 
     def ledger(self) -> None:
-        for path, _, kind, sha, _ in self.commit_tree(self.docs, _head(self.rec.ask, self.docs, LEDGER)):
+        for path, _, kind, sha, _ in self.commit_tree(self.docs, head(self.rec.ask, self.docs, LEDGER)):
             parts = path.split("/")
             if kind == "blob" and len(parts) == 3 and parts[0] == "hosts" and is_host_id(parts[1]) \
                     and parts[2] == "records.jsonl":
