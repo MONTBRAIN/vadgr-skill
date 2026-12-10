@@ -150,6 +150,7 @@ class World:
         self.root = Path(root)
         self.docs = Clone(self.root / "docs")
         self.docs.files = {"PLANS.md": PLAN, "general/PATCHES.md": PATCHES, "README.md": "docs\n", "CODEOWNERS": OWNERS}
+        self.docs_start = self.docs.commit(message="start", when="2026-12-09T00:00:00Z")
         self.docs_tip = self.docs.commit(message="docs", when="2026-12-10T00:00:00Z")
         self.skill = Clone(self.root / "skill")
         self.skill.files = {"SKILL.md": "skill\n", "CODEOWNERS": OWNERS, "verify/__init__.py": "", "oracle/__init__.py": ""}
@@ -222,10 +223,11 @@ class World:
         return [check_run("test", 1, head), check_run("review", APP, head, "success" if verdict_ == "pass" else "failure",
                                                       summary, id_=2)]
 
-    def github(self) -> GitHubFromGit:
-        """The stand-in: the product pull request #5 and its evidence pull request #9 open, both
-        green and reviewed, the release of 0.6.0, and every branch's rules naming the review app."""
-        gh = GitHubFromGit({DOCS: (self.docs.path, "main"), SKILL: (self.skill.path, "main"), VADGR: (self.product.path, "main")})
+    def github(self, kind: type = GitHubFromGit) -> GitHubFromGit:
+        """The stand-in, of that kind: the product pull request #5 and its evidence pull request #9
+        open, both green and reviewed, the release of 0.6.0, and every branch's rules naming the
+        review app."""
+        gh = kind({DOCS: (self.docs.path, "main"), SKILL: (self.skill.path, "main"), VADGR: (self.product.path, "main")})
         rules = [{"type": "required_status_checks",
                   "parameters": {"required_status_checks": [{"context": "review", "integration_id": APP}]}}]
         for full in (DOCS, SKILL, VADGR):
