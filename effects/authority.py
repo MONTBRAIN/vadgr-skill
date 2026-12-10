@@ -5,9 +5,13 @@ from __future__ import annotations
 from typing import Any
 
 from commands.view import LedgerView
+from effects.branches import ITERATION, archive_ref, design_branch, item_branch
 from effects.phone import PHONE
+from ledger.records import Record
 from ledger.store import LedgerUnreachable
 from obligations.named import named
+from verify.control import settings
+from verify.records import current
 
 LABEL = "vadgr-escalation"
 ESCALATION = {"by": "escalation"}
@@ -72,8 +76,67 @@ class Authority:
             return None
         if fields["repo"] not in newest[0]["repos"]:
             return f"{fields['repo']} is not a repository of {item}"
-        if not fields.get("branch", f"{self._host}/").startswith(f"{self._host}/"):
-            return f"{fields['branch']} is not a branch of this host"
+        branch = fields.get("branch", f"{self._host}/")
+        if ITERATION.match(branch):
+            why = self._iteration_branch(kind, fields, item, epoch)
+            if why is not None:
+                return why
+        elif not branch.startswith(f"{self._host}/"):
+            return f"{branch} is not a branch of this host"
         if fields.get("host", self._host) != self._host:
             return "a review is in the name of its own host"
         return None
+
+    def _iteration_branch(self, kind: str, fields: dict, item: str, epoch: int) -> str | None:
+        """None when the branch is the one the item's record names, in a repository of its assignment,
+        or its iteration's design branch in the documents repository of the signed settings; and,
+        for a push or a deletion, when every push of it by an earlier epoch's own host is archived."""
+        records, branch = self._view.all_records(), fields["branch"]
+        try:
+            record = current(records, item)
+        except ValueError:
+            return f"the record of {item} cannot be read"
+        if record is None:
+            return f"{item} has no record yet, so it has no iteration branch"
+        if branch == design_branch(record.phase, record.iteration):
+            found, _ = settings(self._view.control_text("authority/settings.json"))
+            if found is None:
+                return "authority/settings.json cannot be read, so the documents repository is not known"
+            if fields["repo"] != found["docs"]:
+                return f"the design branch is in the documents repository, {found['docs']}, alone"
+        elif branch != item_branch(record.phase, record.iteration, item):
+            return f"{branch} is not the iteration branch of {item}"
+        if kind not in ("push-branch", "delete-branch"):
+            return None
+        kept = {r.body.get("ref") for r in records if r.kind == "judgement" and not r.opaque and r.body.get("what") == "archived"}
+        waiting = [ref for ref in pushed_before(records, item, epoch, fields["repo"], branch) if ref not in kept]
+        return None if not waiting else f"{branch} waits for the archive of an earlier epoch's push: {waiting[0]}"
+
+
+def pushed_before(records: list[Record], item: str, epoch: int, repo: str, branch: str) -> list[str]:
+    """The archive ref of each push of this branch of this repository that an earlier epoch of the
+    item made from that epoch's own host: what the conductor keeps at a hand-over."""
+    hosts: dict[int, str] = {}
+    for r in records:
+        b = r.body
+        if r.kind == "assignment" and not r.opaque and b.get("item") == item and type(b.get("epoch")) is int \
+                and isinstance(b.get("host"), str):
+            hosts[b["epoch"]] = b["host"]
+    refs = []
+    for r in records:
+        claim = r.body.get("claim") if r.kind == "intent" and not r.opaque and r.body.get("kind") == "push-branch" else None
+        fields = r.body.get("fields")
+        if not isinstance(claim, dict) or not isinstance(fields, dict) or claim.get("item") != item:
+            continue
+        before = claim.get("epoch")
+        if type(before) is not int or before >= epoch or hosts.get(before) != r.host:
+            continue
+        if (fields.get("repo"), fields.get("branch")) != (repo, branch):
+            continue
+        try:
+            ref = archive_ref(repo.rpartition("/")[2], item, branch, before, "pushed", r.host)
+        except ValueError:
+            continue
+        if ref not in refs:
+            refs.append(ref)
+    return refs

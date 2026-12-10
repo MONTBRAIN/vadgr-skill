@@ -13,6 +13,7 @@ from commands import resume
 from commands.machine_lock import host_platform
 from effects import run as run_
 from effects.authority import Authority, work_claim, ESCALATION
+from effects.branches import archive_ref
 from effects.kinds import Found, Kind, key
 from ledger import lease as L
 from ledger.records import Lease
@@ -23,6 +24,8 @@ from supervisor.loop import Supervisor
 from supervisor.process import Clone, Config, write_config
 from supervisor.sessions import Entry, Sessions
 from supervisor.state import State
+from verify.control import RECORDED
+from verify.records import Item
 
 HOST, OTHER, PLATFORM = "vadgr-win-01", "vadgr-linux-01", host_platform()
 REPO, DOCS = "ORG/vadgr", "ORG/docs"
@@ -131,6 +134,213 @@ class AuthorityTests(HostCase):
         self.assertIn("stop all", Authority(self.view(), HOST, DOCS).halted())
         self.remote.rename(self.tmp / "away.git")
         self.assertIsNotNone(Authority(self.view(), HOST, DOCS).halted())
+
+
+SETTINGS = {"schema": 1, "owner": "TheOwner", "docs": DOCS, "store": "ORG/store", "skill": "ORG/skill", "products": [REPO],
+            "recorded": {k: "2026-12-01" for k in RECORDED}}
+ITEM_BRANCH, DESIGN_BRANCH = "vadgr/1.14/item-1", "vadgr/1.14/design"
+WITH = {"push-branch": {"commit": "c"}, "delete-branch": {},
+        "open-pull-request": {"owner": "bot", "base": "master", "title": "t", "body": "b"}}
+
+
+class IterationCase(HostCase):
+    def setUp(self):
+        super().setUp()
+        self.ledgers = {}
+        self.owner_writes("authority/settings.json", json.dumps(SETTINGS), "settings")
+
+    def plan(self, item="item-1", epoch=3, phase=1, iteration=14):
+        self.mine.append("item", Item(item, epoch, "planned", "", "", "", phase, iteration, REPO, "0.4.9").body())
+        self.mine.push()
+
+    def why(self, kind, branch, repo=REPO, item="item-1", epoch=3, host=HOST, home=DOCS):
+        authority = Authority(self.view(), host, home)
+        self.assertIsNone(authority.halted())
+        return authority.why_not(kind, {"repo": repo, "branch": branch, **WITH[kind]}, work_claim(item, epoch))
+
+    def pushed(self, host, epoch, branch=ITEM_BRANCH, repo=REPO, item="item-1", kind="push-branch"):
+        if host not in self.ledgers:
+            self.ledgers[host] = self.mine if host == HOST else self.joined(host)
+        ledger = self.ledgers[host]
+        ledger.append("intent", {"key": f"k-{kind}-{epoch}-{repo}-{branch}", "kind": kind,
+                                 "fields": {"repo": repo, "branch": branch, **WITH[kind]}, "reason": "r",
+                                 "claim": work_claim(item, epoch)})
+        ledger.push()
+
+    def archived(self, host, epoch, branch=ITEM_BRANCH, repo=REPO, commit=""):
+        ref = archive_ref(repo.rpartition("/")[2], "item-1", branch, epoch, "pushed", host)
+        L.conductor_record(self.mine, "judgement", {"what": "archived", "item": "item-1", "host": host, "ref": ref,
+                                                    "commit": commit})
+
+
+class IterationBranchTests(IterationCase):
+    """The branch of a pull request that the gates and the verifying job read, pushed only by the
+    holder of the item's epoch, and only under the name the item's record gives."""
+
+    def test_the_holder_may_use_the_derived_branch_in_each_repository_of_its_assignment(self):
+        self.assign()
+        self.plan()
+        for kind in WITH:
+            for repo in (REPO, DOCS):
+                self.assertIsNone(self.why(kind, ITEM_BRANCH, repo), (kind, repo))
+
+    def test_another_host_and_a_stale_epoch_are_refused(self):
+        self.assign()
+        self.plan()
+        for kind in WITH:
+            self.assertIn("does not hold", self.why(kind, ITEM_BRANCH, host=OTHER))
+        self.assign(epoch=4)
+        for kind in WITH:
+            self.assertIn("does not hold", self.why(kind, ITEM_BRANCH, epoch=3))
+
+    def test_the_branch_of_another_item_or_another_iteration_is_refused(self):
+        self.assign()
+        self.assign(item="item-2")
+        self.plan()
+        self.plan(item="item-2")
+        for kind in WITH:
+            for branch in ("vadgr/1.14/item-2", "vadgr/1.15/item-1", "vadgr/2.14/item-1", "vadgr/01.14/item-1",
+                           "vadgr/1.014/item-1", "vadgr/1.14/item-1/x", "vadgr/1.14/patch-1.2.3"):
+                self.assertIn("not the iteration branch", self.why(kind, branch), (kind, branch))
+
+    def test_an_item_with_no_record_has_no_iteration_branch(self):
+        self.assign()
+        for kind in WITH:
+            self.assertIn("no record", self.why(kind, ITEM_BRANCH))
+            self.assertIn("no record", self.why(kind, DESIGN_BRANCH, DOCS))
+
+    def test_a_record_that_cannot_be_read_is_a_refusal(self):
+        self.assign()
+        self.mine.append("item", {"item": "item-1", "epoch": 3, "state": "planned"})
+        self.mine.push()
+        for kind in WITH:
+            self.assertIn("cannot be read", self.why(kind, ITEM_BRANCH))
+
+    def test_a_repository_outside_the_assignment_is_refused(self):
+        self.assign(repos=(REPO,))
+        self.plan()
+        for kind in WITH:
+            self.assertIn("is not a repository", self.why(kind, ITEM_BRANCH, DOCS))
+            self.assertIn("is not a repository", self.why(kind, ITEM_BRANCH, "ORG/other"))
+
+    def test_the_design_branch_is_the_iterations_in_the_documents_of_the_settings(self):
+        self.assign()
+        self.plan()
+        for home in (DOCS, REPO, "", "ORG/elsewhere"):
+            for kind in WITH:
+                self.assertIsNone(self.why(kind, DESIGN_BRANCH, DOCS, home=home), (kind, home))
+                self.assertIn("documents", self.why(kind, DESIGN_BRANCH, REPO, home=home), (kind, home))
+                self.assertIn("not the iteration branch", self.why(kind, "vadgr/1.15/design", DOCS, home=home))
+
+    def test_settings_that_do_not_read_refuse_the_design_branch(self):
+        self.assign()
+        self.plan()
+        for text in (None, "{", json.dumps({**SETTINGS, "docs": REPO}), json.dumps({**SETTINGS, "products": []})):
+            with self.subTest(text=text):
+                self.owner_writes("authority/settings.json", text, "settings")
+                for kind in WITH:
+                    self.assertIsNotNone(self.why(kind, DESIGN_BRANCH, DOCS))
+                    self.assertIsNone(self.why(kind, ITEM_BRANCH, REPO))
+                self.owner_writes("authority/settings.json", json.dumps(SETTINGS), "settings")
+
+    def test_a_host_named_vadgr_reaches_no_other_branch_of_an_iteration(self):
+        self.assign(host="vadgr")
+        self.plan()
+        for kind in WITH:
+            self.assertIsNone(self.why(kind, ITEM_BRANCH, host="vadgr"))
+            self.assertIsNone(self.why(kind, "vadgr/fix", host="vadgr"))
+            for branch in ("vadgr/1.14/item-2", "vadgr/1.14/item-1/x", "vadgr/1.15/item-1"):
+                self.assertIn("not the iteration branch", self.why(kind, branch, host="vadgr"), (kind, branch))
+
+    def test_a_working_branch_keeps_the_prefix_rule(self):
+        self.assign()
+        for kind in WITH:
+            self.assertIsNone(self.why(kind, f"{HOST}/x"))
+            for branch in (f"{OTHER}/x", "x", f"{HOST}x", "vadgr/1.14", "vadgr/x.14/item-1"):
+                self.assertIn("not a branch of this host", self.why(kind, branch), (kind, branch))
+
+
+class ArchiveFirstTests(IterationCase):
+    """At a hand-over the new holder deletes and pushes an iteration branch only once every earlier
+    epoch's push of it is kept."""
+
+    def setUp(self):
+        super().setUp()
+        self.assign(host=OTHER, epoch=1)
+        self.plan(epoch=1)
+
+    def hand(self):
+        self.assign(epoch=2)
+
+    def test_a_push_and_a_deletion_wait_for_the_archive_and_the_pull_request_does_not(self):
+        self.pushed(OTHER, 1)
+        self.hand()
+        for kind in ("push-branch", "delete-branch"):
+            self.assertIn("archive", self.why(kind, ITEM_BRANCH, epoch=2), kind)
+        self.assertIsNone(self.why("open-pull-request", ITEM_BRANCH, epoch=2))
+        self.archived(OTHER, 1, commit="1" * 40)
+        for kind in WITH:
+            self.assertIsNone(self.why(kind, ITEM_BRANCH, epoch=2), kind)
+
+    def test_an_archive_of_a_branch_that_was_gone_counts(self):
+        self.pushed(OTHER, 1)
+        self.hand()
+        self.archived(OTHER, 1, commit="")
+        for kind in WITH:
+            self.assertIsNone(self.why(kind, ITEM_BRANCH, epoch=2), kind)
+
+    def test_a_branch_that_no_earlier_epoch_pushed_needs_no_archive(self):
+        self.pushed(OTHER, 1, branch=f"{OTHER}/fix")
+        self.pushed(OTHER, 1, kind="delete-branch")
+        self.pushed(OTHER, 1, kind="open-pull-request")
+        self.hand()
+        for kind in WITH:
+            self.assertIsNone(self.why(kind, ITEM_BRANCH, epoch=2), kind)
+
+    def test_each_repository_and_each_epoch_waits_for_its_own_archive(self):
+        self.pushed(OTHER, 1)
+        self.pushed(OTHER, 1, repo=DOCS)
+        self.hand()
+        self.archived(OTHER, 1)
+        self.assertIsNone(self.why("push-branch", ITEM_BRANCH, REPO, epoch=2))
+        self.assertIn("archive", self.why("push-branch", ITEM_BRANCH, DOCS, epoch=2))
+        self.archived(OTHER, 1, repo=DOCS)
+        self.pushed(HOST, 2)
+        self.assign(host=OTHER, epoch=3)
+        self.assertIn("archive", self.why("push-branch", ITEM_BRANCH, epoch=3, host=OTHER))
+        self.archived(HOST, 2)
+        self.assertIsNone(self.why("push-branch", ITEM_BRANCH, epoch=3, host=OTHER))
+
+    def test_a_push_in_another_repository_does_not_hold_this_one(self):
+        self.pushed(OTHER, 1, repo=DOCS)
+        self.hand()
+        for kind in WITH:
+            self.assertIsNone(self.why(kind, ITEM_BRANCH, REPO, epoch=2), kind)
+        self.assertIn("archive", self.why("push-branch", ITEM_BRANCH, DOCS, epoch=2))
+
+    def test_a_push_by_a_host_that_did_not_hold_the_epoch_does_not_block(self):
+        self.pushed("vadgr-macos-01", 1)
+        self.hand()
+        for kind in WITH:
+            self.assertIsNone(self.why(kind, ITEM_BRANCH, epoch=2), kind)
+
+    def test_a_push_of_this_epoch_does_not_block(self):
+        self.hand()
+        self.pushed(HOST, 2)
+        for kind in WITH:
+            self.assertIsNone(self.why(kind, ITEM_BRANCH, epoch=2), kind)
+
+    def test_the_design_branch_waits_for_its_archive_too(self):
+        self.pushed(OTHER, 1, branch=DESIGN_BRANCH, repo=DOCS)
+        self.hand()
+        self.assertIn("archive", self.why("delete-branch", DESIGN_BRANCH, DOCS, epoch=2))
+        self.archived(OTHER, 1, branch=DESIGN_BRANCH, repo=DOCS)
+        self.assertIsNone(self.why("delete-branch", DESIGN_BRANCH, DOCS, epoch=2))
+
+    def test_a_working_branch_needs_no_archive(self):
+        self.pushed(OTHER, 1, branch=f"{HOST}/fix")
+        self.hand()
+        self.assertIsNone(self.why("push-branch", f"{HOST}/fix", epoch=2))
 
 
 class TokenCase(HostCase):

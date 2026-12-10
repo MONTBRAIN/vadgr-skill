@@ -7,6 +7,7 @@ from tests.support import git
 from tests.test_effects_run import HOST, REPO
 from tests.test_supervisor_work import WorkCase
 
+from effects import authority
 from effects.kinds import Found
 from fleet import keep
 from ledger import lease as L
@@ -196,6 +197,23 @@ class PushedTests(KeepCase):
         self.assertEqual(ref, f"refs/vadgr/archive/vadgr/item-1/vadgr/1.14/item-1/3/pushed/{HOST}")
         self.assertEqual((commit, self.refs()), (self.head, {ref: self.head}))
         self.assertEqual(body, {"what": "archived", "item": "item-1", "host": HOST, "ref": ref, "commit": self.head})
+
+    def test_the_push_gate_waits_for_the_same_pushes_that_are_kept(self):
+        for branch in ("vadgr/1.14/item-1", "vadgr/1.14/design"):
+            git(self.path, "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
+        self.intent()
+        self.intent(branch="vadgr/1.14/item-1")
+        self.intent(branch="vadgr/1.14/design")
+        self.intent(branch="vadgr/1.14/item-1", host="vadgr-macos-01")
+        self.intent(branch="vadgr/1.14/item-1", epoch=2)
+        self.intent(branch="vadgr/1.14/item-1", item="item-2")
+        self.lose()
+        kept = sorted(ref for _, ref, _ in self.step())
+        records = self.records()
+        waited = sorted(ref for branch in (self.branch, "vadgr/1.14/item-1", "vadgr/1.14/design")
+                        for ref in authority.pushed_before(records, "item-1", 4, REPO, branch))
+        self.assertEqual(waited, kept)
+        self.assertEqual(len(kept), 3)
 
     def test_while_its_host_holds_the_item_nothing_is_kept(self):
         self.intent()
