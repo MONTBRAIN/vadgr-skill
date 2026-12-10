@@ -3,6 +3,7 @@
 import ast
 import inspect
 import unittest
+from pathlib import Path
 
 from tests import support  # noqa: F401  puts the skill on the path
 
@@ -38,6 +39,41 @@ class ReservedIdTests(unittest.TestCase):
             self.assertIsInstance(branches.item_id_problem(item), str, item)
         for item in ("patch-1.2.3", "patch-10.20.30", "item-1", "designs", "a-design", "patches-1"):
             self.assertIsNone(branches.item_id_problem(item), item)
+
+
+class ArchiveRefTests(unittest.TestCase):
+    def test_the_names_of_the_archives(self):
+        names = {
+            ("vadgr", "item-1", "vadgr-win-01/fix", 3, "pushed", "vadgr-win-01"):
+                "refs/vadgr/archive/vadgr/item-1/vadgr-win-01/fix/3/pushed/vadgr-win-01",
+            ("vadgr-docs", "item-1", "vadgr/1.14/item-1", 1, "pushed", "vadgr-mac-01"):
+                "refs/vadgr/archive/vadgr-docs/item-1/vadgr/1.14/item-1/1/pushed/vadgr-mac-01",
+            ("vadgr", "patch-1.2.3", "vadgr-win-01/fix", 2, "vadgr-win-01"):
+                "refs/vadgr/archive/vadgr/patch-1.2.3/vadgr-win-01/fix/2/vadgr-win-01",
+        }
+        for parts, ref in names.items():
+            self.assertEqual(branches.archive_ref(*parts), ref)
+
+    def test_a_part_that_makes_no_ref_name_is_refused(self):
+        good = ["vadgr", "item-1", "vadgr-win-01/fix", 3, "pushed", "vadgr-win-01"]
+        for bad in ("", "a..b", "a.", "a.lock", "a.lock/b", "-x", "a//b", "/a", "a/", "--upload-pack=x", "a b", "a\n", ".a"):
+            for at in (0, 1, 2, 4, 5):
+                parts = [*good[:at], bad, *good[at + 1:]]
+                with self.assertRaises(ValueError, msg=(bad, at)):
+                    branches.archive_ref(*parts)
+
+    def test_the_conductor_and_the_worktree_command_name_archives_with_it(self):
+        from fleet import keep
+        from supervisor import work
+        self.assertIs(keep.archive_ref, branches.archive_ref)
+        self.assertIs(work.archive_ref, branches.archive_ref)
+
+    def test_no_module_of_the_effects_imports_the_fleet(self):
+        for path in sorted(Path(branches.__file__).parent.glob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            names = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+            names |= {n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+            self.assertEqual([n for n in names if n == "fleet" or n.startswith("fleet.")], [], path.name)
 
 
 class OnePatternTests(unittest.TestCase):

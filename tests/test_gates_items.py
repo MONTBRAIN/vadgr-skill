@@ -77,6 +77,17 @@ class PlanTests(ItemCase):
             self.assertEqual(self.plan(**kw)[1]["result"], "refused", kw)
         self.assertEqual(self.call("show", "--item", "item-1")[1]["item"], None)
 
+    def test_a_phase_or_an_iteration_of_19_digits_is_refused_and_writes_no_record(self):
+        for kw in ({"phase": str(10**18)}, {"iteration": str(10**18)}, {"phase": str(10**19), "iteration": str(10**19)}):
+            code, got = self.plan(**kw)
+            self.assertEqual((code, got["result"]), (1, "refused"), kw)
+        self.assertEqual([r for r in self.mine.records(HOST) if r.kind == "item"], [])
+
+    def test_a_phase_and_an_iteration_of_18_digits_pass(self):
+        most = 10**18 - 1
+        self.assertEqual(self.plan(phase=str(most), iteration=str(most))[0], 0)
+        self.assertEqual((self.state()["phase"], self.state()["iteration"]), (most, most))
+
     def test_a_reserved_id_is_refused_though_it_is_held(self):
         for item in ("design", "patch-x", "patch-1.2"):
             self.assign(item=item, epoch=3)
