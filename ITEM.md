@@ -16,7 +16,10 @@ gate passes.**
 `PLANS.md` and never from your own idea. Write every design document of the iteration in a
 worktree of the documents, with research of today. Its branch is `vadgr/<phase>.<iteration>/design`,
 and the branch of an implementation is `vadgr/<phase>.<iteration>/<item>`: in an A iteration a gate
-refuses any other. Then `PY SKILL/gates/plan.py <gate> --key <worktree>`
+refuses any other. These are the iteration branches. You never name one: `PY SKILL/supervisor/work.py
+open` answers it as `pull_branch`, from the item's record, and with `--pull design` in a worktree of
+the documents it answers the design branch. `pull_branch` is null until `plan` wrote the record.
+Then `PY SKILL/gates/plan.py <gate> --key <worktree>`
 for `iteration`, `pairing`, `design-documents` and `research-date`.
 
 ## `designed`
@@ -24,7 +27,9 @@ for `iteration`, `pairing`, `design-documents` and `research-date`.
 `PY SKILL/gates/review.py ask --gate design-review --key <worktree> --duration <s>`, and later
 `take --review <id>`. Answer each finding: `close --key <worktree> --finding <id>` with `--fix <commit>`,
 or with `--reply <text>` when nothing needs to change. `design-review` passes for one head: a fix
-is reviewed again. Then open the design pull request, and `PY SKILL/gates/delivery.py owner-design
+is reviewed again. Then push your design working branch. Give that commit also to the design
+branch, which `--pull design` answers as `pull_branch`, and open the design pull request from it.
+Its head owner is the owner of the documents. Then `PY SKILL/gates/delivery.py owner-design
 --item <id> --head <commit> --pr <n>`. In an A iteration it passes only on the owner's approving
 review of that exact head: until he writes one, it is refused, and you wait for him. In a B
 iteration it passes and says so.
@@ -46,7 +51,10 @@ goes into a test first, then a fix, and the cell runs again from a clean state.
 
 ## `proving`
 
-Open the pull request. Ask others: `PY SKILL/obligations/handoff.py request --key <worktree> --what
+Push the working branch, push the same commit to `pull_branch`, and open the pull request from
+`pull_branch` once, with the fork's owner as head owner. A new head goes to both branches. In the
+documents, do the same for the evidence pull request: its head owner is the documents' owner, and
+its author is the machine account, as for the design pull request. Ask others: `PY SKILL/obligations/handoff.py request --key <worktree> --what
 code-review --host <host>`, with a host of another machine, and `--what closing`. Later
 `handoff.py collect --key <worktree>`, which also writes a `.gitattributes` of exactly `* -text` at
 the top of `<VADGR_HOME>/evidence/<item>`. Copy every file of that folder whose path has no part
@@ -68,6 +76,30 @@ in an A iteration, as `owner-design` is for the design. The verifying job merges
 until it is built, an item stops at `ready`. `merged-upstream` and `released-upstream` of
 `delivery.py` read the merge and the release. Then write the tracker, and remove every branch and
 worktree of the item: `tracker` and `clean-trees`.
+
+## The iteration branch
+
+Only the holder of the item's epoch pushes it, and the push gate allows nothing else. Never force a
+push. Never delete an iteration branch of your own epoch while its pull request is open.
+
+A refused push of an iteration branch within your epoch means that another holder of the iteration
+pushed it, or that a late push landed. On the design branch, fetch its tip, merge it into your
+working branch, and push again. On an item's branch, stop and report it: the gates refuse that
+head.
+
+When the item comes to you from another host, do these steps one after the other:
+
+1. Re-apply each place that `work.py inherit` names.
+2. Close the pull requests of the earlier epoch: the product's and the evidence pull request in the
+   documents.
+3. Delete the iteration branches of the item. Do not delete the design branch: the other items of
+   the iteration use it too. Fetch it, and push forward from its tip.
+4. Push your work to the iteration branches as new commits.
+5. Open the new pull requests.
+
+Until the conductor records the archive of each earlier push, the push gate refuses that deletion
+or push. Then wait and try again later. `inherit` never names the archive of a branch that was
+gone when the conductor looked, so do not wait for it to name one.
 
 ## What you were asked for
 
