@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.support import git
-from tests.test_effects_run import HOST, REPO, TokenCase
+from tests.test_effects_run import HOST, REPO, SETTINGS, TokenCase
 from tests.test_supervisor_cycle import CycleCase
 
 from commands.probes import Call
@@ -18,6 +18,7 @@ from supervisor.recovery import FLAG
 from supervisor.snapshot import Snapshots, Worktree
 from supervisor.state import State
 from supervisor.worktrees import Registry
+from verify.records import Item
 
 TOKEN = "a" * 32
 
@@ -193,11 +194,92 @@ class WorkCase(TokenCase):
             code = work.main([*argv, "--nonce", self.nonce, "--token", token, "--home", str(self.home)])
         return code, json.loads(out.getvalue())
 
-    def open(self, branch="fix", item="item-1", epoch="3", repo="vadgr", **kw):
-        return self.call("open", "--repo", repo, "--item", item, "--epoch", epoch, "--branch", branch, **kw)
+    def open(self, branch="fix", item="item-1", epoch="3", repo="vadgr", *more, **kw):
+        return self.call("open", "--repo", repo, "--item", item, "--epoch", epoch, "--branch", branch, *more, **kw)
 
     def registered(self):
         return Registry(self.home).read()
+
+
+class PullBranchTests(WorkCase):
+    """The worktree command names the branch that the pull request is opened from."""
+
+    def setUp(self):
+        super().setUp()
+        self.owner_writes("authority/settings.json", json.dumps(SETTINGS), "settings")
+
+    def plan(self):
+        self.mine.append("item", Item("item-1", 3, "planned", "", "", "", 1, 14, REPO, "0.4.9").body())
+        self.mine.push()
+
+    def docs_clone(self):
+        """A clone of the documents repository, which the settings name."""
+        bare = self.tmp / "ORG" / "docs.git"
+        bare.parent.mkdir()
+        git(self.tmp, "init", "-q", "--bare", "-b", "main", str(bare))
+        git(self.seed, "push", "-q", bare.as_uri(), "main")
+        git(self.tmp, "clone", "-q", bare.as_uri(), str(self.home / "repos" / "docs"))
+        write_config(self.home, Config(self.remote_url, "control", [
+            Clone("repos/vadgr", self.fork.as_uri(), self.upstream.as_uri()), Clone("repos/docs", bare.as_uri(), None)],
+            "ORG/docs", self.storage.as_uri()))
+
+    def test_the_answer_names_the_items_iteration_branch(self):
+        self.plan()
+        code, got = self.open()
+        self.assertEqual((code, got["branch"], got["pull_branch"]), (0, f"{HOST}/fix", "vadgr/1.14/item-1"), got)
+        self.assertEqual(self.open("fix", "item-1", "3", "vadgr", "--pull", "item")[1]["pull_branch"], "vadgr/1.14/item-1")
+
+    def test_with_no_record_it_is_null_and_the_worktree_opens(self):
+        code, got = self.open()
+        self.assertEqual((code, got["state"], got["pull_branch"]), (0, "open", None), got)
+        self.assertEqual(len(self.registered()), 1)
+
+    def test_a_record_that_cannot_be_read_is_refused(self):
+        self.mine.append("item", {"item": "item-1", "epoch": 3, "state": "planned"})
+        self.mine.push()
+        code, got = self.open()
+        self.assertEqual((code, got["state"]), (1, "refused"), got)
+        self.assertEqual(self.registered(), [])
+
+    def test_the_design_branch_in_the_documents(self):
+        self.docs_clone()
+        self.plan()
+        code, got = self.open("fix", "item-1", "3", "docs", "--pull", "design")
+        self.assertEqual((code, got["branch"], got["pull_branch"]), (0, f"{HOST}/fix", "vadgr/1.14/design"), got)
+        self.assertEqual(self.open("ev", "item-1", "3", "docs")[1]["pull_branch"], "vadgr/1.14/item-1")
+
+    def test_the_design_branch_with_no_record_is_null(self):
+        self.docs_clone()
+        code, got = self.open("fix", "item-1", "3", "docs", "--pull", "design")
+        self.assertEqual((code, got["pull_branch"]), (0, None), got)
+
+    def test_the_design_branch_is_refused_for_a_product_clone(self):
+        self.docs_clone()
+        self.plan()
+        code, got = self.open("fix", "item-1", "3", "vadgr", "--pull", "design")
+        self.assertEqual((code, got["state"]), (1, "refused"), got)
+        self.assertIn("documents", got["why"])
+        self.assertEqual(self.registered(), [])
+        self.assertFalse((self.home / "worktrees" / "vadgr-item-1-fix").exists())
+
+    def test_the_design_branch_is_refused_when_the_settings_do_not_read(self):
+        self.docs_clone()
+        self.plan()
+        for text in (None, "{"):
+            self.owner_writes("authority/settings.json", text, "settings")
+            code, got = self.open("fix", "item-1", "3", "docs", "--pull", "design")
+            self.assertEqual((code, got["state"]), (1, "refused"), got)
+            self.owner_writes("authority/settings.json", json.dumps(SETTINGS), "settings")
+        self.assertEqual(self.registered(), [])
+
+    def test_the_base_is_still_the_upstream_head_and_not_a_pushed_iteration_branch(self):
+        self.plan()
+        upstream = git(self.seed, "rev-parse", "HEAD").stdout.strip()
+        other = git(self.seed, "commit-tree", f"{upstream}^{{tree}}", "-p", upstream, "-m", "late").stdout.strip()
+        git(self.seed, "push", "-q", self.fork.as_uri(), f"{other}:refs/heads/vadgr/1.14/item-1")
+        code, got = self.open()
+        self.assertEqual((code, got["pull_branch"]), (0, "vadgr/1.14/item-1"), got)
+        self.assertEqual(git(Path(got["path"]), "rev-parse", "HEAD").stdout.strip(), upstream)
 
 
 class OpenTests(WorkCase):

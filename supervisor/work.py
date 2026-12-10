@@ -1,7 +1,8 @@
 """The worktrees of a session: opened for an assignment, resumed after a power cut, and
 closed. One JSON answer on standard output.
 
-    work.py open --repo <name> --item <id> --epoch <n> --branch <name>
+    work.py open --repo <name> --item <id> --epoch <n> --branch <name> [--pull item|design]
+                                     also names the branch the pull request is opened from
     work.py resume --key <key>       resumed, as-it-is or blocked
     work.py close --key <key>
     work.py list
@@ -24,7 +25,7 @@ from commands import host as H  # noqa: E402
 from commands.machine_lock import host_platform  # noqa: E402
 from commands.view import LedgerView  # noqa: E402
 from effects.authority import Authority  # noqa: E402
-from effects.branches import archive_ref  # noqa: E402
+from effects.branches import archive_ref, design_branch, item_branch  # noqa: E402
 from fleet.keep import inherited  # noqa: E402
 from ledger import gitcmd  # noqa: E402
 from supervisor import recovery, snapshot  # noqa: E402
@@ -35,6 +36,8 @@ from supervisor.state import State  # noqa: E402
 from supervisor.tokens import main_problem  # noqa: E402
 from supervisor.scan import Scanner  # noqa: E402
 from supervisor.worktrees import Registry, holds, refreshed  # noqa: E402
+from verify.control import settings  # noqa: E402
+from verify.records import current  # noqa: E402
 
 _TIMEOUT_S = 600
 _PART = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]*\Z")
@@ -85,7 +88,27 @@ class Work:
 
     # -- the calls ---------------------------------------------------------------------
 
-    def open(self, repo: str, item: str, epoch: int, name: str) -> dict:
+    def _pull_branch(self, view: LedgerView, repo: str, item: str, pull: str) -> str | None:
+        """The branch the item's pull request is opened from, by its record; None while it has none.
+        The design's is in the documents repository of the signed settings alone."""
+        if pull == "design":
+            found, _ = settings(view.control_text("authority/settings.json"))
+            if found is None:
+                raise Refused("authority/settings.json cannot be read, so the documents repository is not known")
+            clone = next(c for c in self.config.clones if c.path == f"repos/{repo}")
+            if not (clone.upstream or clone.origin).endswith(f"/{found['docs']}.git"):
+                raise Refused(f"the design branch is in the documents repository, {found['docs']}, alone")
+        try:
+            record = current(view.all_records(), item)
+        except ValueError:
+            raise Refused(f"the record of {item} cannot be read") from None
+        if record is None:
+            return None
+        if pull == "design":
+            return design_branch(record.phase, record.iteration)
+        return item_branch(record.phase, record.iteration, item)
+
+    def open(self, repo: str, item: str, epoch: int, name: str, pull: str = "item") -> dict:
         _part(item)
         branch, clone = f"{self.host.host_id}/{_part(name)}", self._clone(_part(repo))
         view = LedgerView(self.host.ledger.clone, control_branch=self.config.control_branch)
@@ -94,6 +117,7 @@ class Work:
             raise Refused(why)
         if not holds(view, self.host.host_id, item, epoch):
             raise Refused(f"this host does not hold epoch {epoch} of {item}")
+        pull_branch = self._pull_branch(view, repo, item, pull)
         path = self.home / "worktrees" / f"{repo}-{item}-{name}"
         worktree = Worktree(path, repo, item, branch, epoch)
         if not (path / ".git").exists():
@@ -106,7 +130,7 @@ class Work:
                 _git(clone, "config", key, value)
             self._add(clone, path, branch, base)
         self.registry.add(worktree)
-        return {"state": "open", "path": str(path), "key": worktree.key, "branch": branch}
+        return {"state": "open", "path": str(path), "key": worktree.key, "branch": branch, "pull_branch": pull_branch}
 
     def close(self, key: str) -> dict:
         w = self._of(key)
@@ -220,6 +244,7 @@ def main(argv: list[str]) -> int:
     for name in ("repo", "item", "branch"):
         made["open"].add_argument(f"--{name}", required=True)
     made["open"].add_argument("--epoch", required=True, type=int)
+    made["open"].add_argument("--pull", choices=("item", "design"), default="item")
     made["inherit"].add_argument("--item", required=True)
     for name in ("resume", "close", "abandon"):
         made[name].add_argument("--key", required=True)
@@ -237,7 +262,7 @@ def main(argv: list[str]) -> int:
             raise Refused(why)
         work = Work(args.home, host, config)
         if args.what == "open":
-            got = work.open(args.repo, args.item, args.epoch, args.branch)
+            got = work.open(args.repo, args.item, args.epoch, args.branch, args.pull)
         elif args.what == "list":
             got = {"state": "list", "worktrees": work.list()}
         elif args.what == "inherit":

@@ -72,7 +72,7 @@ class ItemFileTests(unittest.TestCase):
                "obligations/cells.py": ("record", "approve", "own-cells", "every-platform", "closing-passes", "evidence"),
                "obligations/handoff.py": ("open", "request", "collect"), "obligations/archive.py": (), "obligations/owed.py": (),
                "gates/repo.py": (), "gates/plan.py": (), "gates/delivery.py": (), "phone/use.py": (),
-               "supervisor/ask.py": ("effect", "effects", "effect-done", "effect-answer"),
+               "supervisor/ask.py": ("effect", "effects", "effect-done", "effect-answer"), "supervisor/work.py": ("open", "inherit"),
                "fleet/relay.py": ("add", "requests", "answered"), "gates/lessons.py": ("add", "encode", "list")}
 
     def setUp(self):
@@ -97,6 +97,20 @@ class ItemFileTests(unittest.TestCase):
                 self.assertIn(word, self.text, (script, word))
         for flag in set(re.findall(r"(--[a-z][a-z-]+)", self.text)):
             self.assertIn(flag, helps)
+
+    def test_it_tells_how_the_iteration_branch_is_pushed_and_handed_over(self):
+        steps = ("Re-apply each place that `work.py inherit` names", "Close the pull requests of the earlier epoch",
+                 "Delete the iteration branches of the item", "Push your work to the iteration branches", "Open the new pull requests")
+        for words in ("`pull_branch`", "`--pull design`", "Never force a", "wait and try again later", *steps):
+            self.assertIn(words, " ".join(self.text.split()))
+        order = [" ".join(self.text.split()).index(w) for w in steps]
+        self.assertEqual(order, sorted(order))
+
+    def test_a_hand_over_leaves_the_shared_design_branch_and_builds_on_its_tip(self):
+        text = " ".join(self.text.split())
+        hand_over = text[text.index("Re-apply each place"):text.index("Open the new pull requests")]
+        self.assertIn("Do not delete the design branch", hand_over)
+        self.assertIn("push forward from its tip", hand_over)
 
     def test_every_gate_of_every_move_is_named_or_is_told_by_move(self):
         from gates.items import REQUIRED
