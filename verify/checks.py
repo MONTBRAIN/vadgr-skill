@@ -99,18 +99,37 @@ def review_app(required: list) -> int | None:
     return next(iter(apps)) if len(apps) == 1 and None not in apps else None
 
 
+def _reviews(runs: list, app: int, head: str) -> list:
+    """The review checks of that app on that head."""
+    return [r for r in runs if isinstance(r, dict) and r.get("name") == REVIEW and _app(r) == app and r.get("head_sha") == head]
+
+
+def _newest(mine: list) -> dict:
+    return max(mine, key=lambda r: (r["completed_at"], r["id"]))
+
+
+def review_check(runs: list, app: int | None, head: str) -> int | None:
+    """The id of the review check `review` judges: the app's newest on the head, by completion time
+    and then id. None when there is no app, no such check, or one still runs or cannot be read."""
+    mine = _reviews(runs, app, head) if app is not None else []
+    if not mine or not all(r.get("status") == "completed" and type(r.get("completed_at")) is str
+                           and type(r.get("id")) is int for r in mine):
+        return None
+    return _newest(mine)["id"]
+
+
 def review(runs: list, app: int | None, head: str, diff: str, evidence: str) -> Finding | None:
     """The review app's newest review check on this head passed over this diff and this evidence."""
     if app is None:
         return Finding("review", "owner", "the rules name no review app")
-    mine = [r for r in runs if isinstance(r, dict) and r.get("name") == REVIEW and _app(r) == app and r.get("head_sha") == head]
+    mine = _reviews(runs, app, head)
     if not mine:
         return Finding("review", "wait", "no review check on this head")
     if any(r.get("status") != "completed" for r in mine):
         return Finding("review", "wait", "the review check still runs")
     if not all(type(r.get("completed_at")) is str and type(r.get("id")) is int for r in mine):
         return Finding("review", "unread", "the review checks cannot be read")
-    newest = max(mine, key=lambda r: (r["completed_at"], r["id"]))
+    newest = _newest(mine)
     output = newest.get("output")
     try:
         v = read(output.get("summary") if isinstance(output, dict) else None)
