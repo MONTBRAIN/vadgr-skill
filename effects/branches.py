@@ -1,5 +1,5 @@
 """The branches of an iteration: one per item, and the design's in the documents. Each is
-made and read here, with the standard library alone."""
+made and read here, with the standard library alone, and so is the name of an archive ref."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import re
 ITERATION = re.compile(r"\Avadgr/([0-9]+)\.([0-9]+)/(.+)\Z")
 DESIGN = "design"
 _PATCH = re.compile(r"\Apatch-[0-9]+\.[0-9]+\.[0-9]+\Z")
+_BRANCH = re.compile(r"\A[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\Z")
 
 
 def item_branch(phase: int, iteration: int, item: str) -> str:
@@ -32,3 +33,10 @@ def item_id_problem(item: str) -> str | None:
     if item.startswith("patch-") and not _PATCH.match(item):
         return f"{item} is reserved: an id that starts with patch- is patch-<major>.<minor>.<patch>"
     return None
+
+
+def archive_ref(repo: str, item: str, branch: str, epoch: int, *end: str) -> str:
+    for part in (repo, item, branch, *end):
+        if not _BRANCH.match(part) or ".." in part or part.endswith((".", ".lock")) or ".lock/" in part:
+            raise ValueError(f"{part!r} makes no ref name")
+    return f"refs/vadgr/archive/{repo}/{item}/{branch}/{epoch}/{'/'.join(end)}"

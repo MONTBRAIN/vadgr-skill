@@ -24,7 +24,8 @@ from commands import host as H  # noqa: E402
 from commands.machine_lock import host_platform  # noqa: E402
 from commands.view import LedgerView  # noqa: E402
 from effects.authority import Authority  # noqa: E402
-from fleet.keep import archive_ref, inherited  # noqa: E402
+from effects.branches import archive_ref  # noqa: E402
+from fleet.keep import inherited  # noqa: E402
 from ledger import gitcmd  # noqa: E402
 from supervisor import recovery, snapshot  # noqa: E402
 from supervisor.config import Config, read_config  # noqa: E402

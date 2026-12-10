@@ -188,6 +188,15 @@ class PushedTests(KeepCase):
         L.conductor_record(self.mine, "judgement", body)
         self.assertEqual(self.step(), [])
 
+    def test_an_iteration_branch_is_kept_under_its_whole_name(self):
+        git(self.path, "push", "-q", "origin", "HEAD:refs/heads/vadgr/1.14/item-1")
+        self.intent(branch="vadgr/1.14/item-1")
+        self.lose()
+        ((body, ref, commit),) = self.step()
+        self.assertEqual(ref, f"refs/vadgr/archive/vadgr/item-1/vadgr/1.14/item-1/3/pushed/{HOST}")
+        self.assertEqual((commit, self.refs()), (self.head, {ref: self.head}))
+        self.assertEqual(body, {"what": "archived", "item": "item-1", "host": HOST, "ref": ref, "commit": self.head})
+
     def test_while_its_host_holds_the_item_nothing_is_kept(self):
         self.intent()
         self.assertEqual((self.step(), self.refs()), ([], {}))

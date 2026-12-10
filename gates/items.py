@@ -51,6 +51,8 @@ STEPS = ("analyze", "red", "plan", "implement")
 BY_ANOTHER = {"code-review"}
 _REPO = re.compile(r"\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 _MINOR = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+\Z")
+# The verifying job reads a phase or an iteration of 18 digits at most in a branch name.
+_DIGITS = 10**18
 _HEAD = re.compile(r"\A[0-9a-f]{40}\Z")
 
 
@@ -81,7 +83,8 @@ class Items:
         return {"result": "done", "state": item.state, "head": item.head}
 
     def plan(self, item: str, epoch: int, phase: int, iteration: int, repo: str, minor: str) -> dict:
-        if not ITEM_ID.match(item) or not _REPO.match(repo) or not _MINOR.match(minor) or phase < 0 or iteration < 1:
+        if not ITEM_ID.match(item) or not _REPO.match(repo) or not _MINOR.match(minor) or not 0 <= phase < _DIGITS \
+                or not 1 <= iteration < _DIGITS:
             raise Refused("give the item, its iteration, its repository as owner/name and its minor")
         why = item_id_problem(item)
         if why is not None:

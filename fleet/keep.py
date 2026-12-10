@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import Callable
 
+from effects.branches import archive_ref
 from effects.kinds import KINDS, Found, problem
 from ledger import gitcmd
 from ledger.records import Record
@@ -13,7 +13,6 @@ from supervisor.config import Config
 from verify.records import ITEM_ID
 
 _TIMEOUT_S = 600
-_BRANCH = re.compile(r"\A[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\Z")
 
 
 def _epochs(records: list[Record]) -> dict[str, dict[int, str]]:
@@ -29,13 +28,6 @@ def _epochs(records: list[Record]) -> dict[str, dict[int, str]]:
 
 def _said(records: list[Record], what: str) -> list[dict]:
     return [r.body for r in records if r.kind == "judgement" and not r.opaque and r.body.get("what") == what]
-
-
-def archive_ref(repo: str, item: str, branch: str, epoch: int, *end: str) -> str:
-    for part in (repo, item, branch, *end):
-        if not _BRANCH.match(part) or ".." in part or part.endswith((".", ".lock")) or ".lock/" in part:
-            raise ValueError(f"{part!r} makes no ref name")
-    return f"refs/vadgr/archive/{repo}/{item}/{branch}/{epoch}/{'/'.join(end)}"
 
 
 # -- by the conductor --------------------------------------------------------------------
