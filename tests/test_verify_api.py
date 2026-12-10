@@ -7,6 +7,7 @@ import inspect
 import io
 import json
 import os
+import re
 import socket
 import ssl
 import unittest
@@ -452,7 +453,102 @@ class ApiTests(unittest.TestCase):
                 self.assertEqual(next(iter(inspect.signature(getattr(api, name)).parameters)), "guard", name)
         public = {n for n, v in vars(api).items() if callable(v) and not n.startswith("_")
                   and getattr(v, "__module__", None) == api.__name__}
-        self.assertEqual(public, {"get", "merge", "tag", "dispatch", "rerun", "check_run", "transport", "Answer"})
+        self.assertEqual(public, {"get", "merge", "tag", "dispatch", "rerun", "check_run", "transport", "Answer", "limit"})
+
+
+MERGE_PATH = re.compile(r"repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pulls/[1-9][0-9]*/merge")
+COMMENTS_PATH = re.compile(r"repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/[1-9][0-9]*/comments")
+
+
+class LimitTests(unittest.TestCase):
+    """A job narrows the writes the module sends, and nothing in it can widen them again. Each test
+    starts with no limit and puts the module's private state back after it."""
+
+    def setUp(self):
+        ApiTests.setUp(self)
+        state = mock.patch.object(api, "_allowed", None)
+        state.start()
+        self.addCleanup(state.stop)
+
+    answering = ApiTests.answering
+    writes = ApiTests.writes
+
+    def test_under_a_limit_of_merges_only_merge_is_sent(self):
+        api.limit((("PUT", MERGE_PATH),))
+        for name, (call, method, path, _) in self.writes().items():
+            with self.subTest(write=name):
+                stand = self.answering(ok({}, 200))
+                if name == "merge":
+                    self.assertEqual(call(passes).status, 200)
+                    self.assertEqual([(s.method, s.url) for s in stand.seen], [(method, f"https://api.github.com/{path}")])
+                else:
+                    with self.assertRaises(ValueError):
+                        call(passes)
+                    self.assertEqual(stand.seen, [])
+
+    def test_a_method_or_path_outside_the_list_is_refused_before_any_request(self):
+        api.limit((("PUT", MERGE_PATH),))
+        stand = self.answering()
+        for method, path in (("POST", "repos/o/r/pulls/7/merge"), ("PUT", "repos/o/r/issues/7/comments"),
+                             ("DELETE", "repos/o/r/pulls/7/merge"), ("PATCH", "repos/o/r/pulls/7/merge"),
+                             ("POST", "repos/o/r/git/refs"), ("PUT", "repos/o/r/pulls/7/merge/x"),
+                             ("PUT", "repos/o/r/pulls/0/merge"), ("put", "repos/o/r/pulls/7/merge")):
+            with self.subTest(method=method, path=path), self.assertRaises(ValueError):
+                api._request(method, path, {})
+        self.assertEqual(stand.seen, [])
+
+    def test_the_refusal_comes_before_the_token_is_read(self):
+        api.limit(())
+        self.answering()
+        with mock.patch.object(api, "_token", side_effect=AssertionError("the token was read")):
+            with self.assertRaises(ValueError):
+                api.merge(passes, REPOS, "MONTBRAIN/vadgr", 7, HEAD)
+
+    def test_get_is_not_limited(self):
+        api.limit(())
+        stand = self.answering(ok({"a": 1}))
+        self.assertEqual(api.get("repos/o/r").body, {"a": 1})
+        self.assertEqual([s.method for s in stand.seen], ["GET"])
+
+    def test_with_no_limit_every_write_is_sent(self):
+        for name, (call, *_) in self.writes().items():
+            with self.subTest(write=name):
+                stand = self.answering(ok({}, 201))
+                call(passes)
+                self.assertEqual(len(stand.seen), 1)
+
+    def test_a_second_limit_may_narrow_and_never_widen(self):
+        api.limit((("PUT", MERGE_PATH), ("POST", COMMENTS_PATH)))
+        for wider in ((("PUT", MERGE_PATH), ("POST", COMMENTS_PATH), ("POST", re.compile("repos/.*"))),
+                      (("PUT", COMMENTS_PATH),), (("PUT", re.compile(MERGE_PATH.pattern, re.I)),)):
+            with self.subTest(wider=wider), self.assertRaises(ValueError):
+                api.limit(wider)
+        stand = self.answering(ok({}, 201))
+        api._request("POST", "repos/o/r/issues/7/comments", {"body": "x"})
+        self.assertEqual(len(stand.seen), 1)
+        api.limit((("PUT", MERGE_PATH), ("POST", COMMENTS_PATH)))
+        api.limit((("PUT", MERGE_PATH),))
+        self.answering()
+        with self.assertRaises(ValueError):
+            api._request("POST", "repos/o/r/issues/7/comments", {"body": "x"})
+        with self.assertRaises(ValueError):
+            api.limit((("PUT", MERGE_PATH), ("POST", COMMENTS_PATH)))
+        api.limit(())
+        with self.assertRaises(ValueError):
+            api.limit((("PUT", MERGE_PATH),))
+
+    def test_a_list_of_another_shape_is_refused_and_changes_nothing(self):
+        for bad in (None, "PUT", [("PUT", MERGE_PATH)], (("PUT", MERGE_PATH.pattern),), (("PUT",),),
+                    ((1, MERGE_PATH),), (("put", MERGE_PATH),), (("PUT", MERGE_PATH, 1),)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                api.limit(bad)
+        self.assertIsNone(api._allowed)
+
+    def test_no_public_name_resets_or_widens_the_list(self):
+        public = {n for n in vars(api) if not n.startswith("_")}
+        for word in ("reset", "unlimit", "widen", "clear", "allow"):
+            self.assertEqual({n for n in public if word in n.lower()}, set(), word)
+        self.assertEqual(list(inspect.signature(api.limit).parameters), ["allowed"])
 
 
 CREATED = "created=%3E%3D2026-12-05"
