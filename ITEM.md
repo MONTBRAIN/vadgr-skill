@@ -48,9 +48,11 @@ goes into a test first, then a fix, and the cell runs again from a clean state.
 
 Open the pull request. Ask others: `PY SKILL/obligations/handoff.py request --key <worktree> --what
 code-review --host <host>`, with a host of another machine, and `--what closing`. Later
-`handoff.py collect --key <worktree>`, and commit the evidence to the documents, with a
-`.gitattributes` of exactly `* -text` in the item's evidence folder there before its first file,
-committed first or with it, so git stores every file as written. When you conduct,
+`handoff.py collect --key <worktree>`, which also writes a `.gitattributes` of exactly `* -text` at
+the top of `<VADGR_HOME>/evidence/<item>`. Copy every file of that folder whose path has no part
+that starts with a dot, at its path there, and the `.gitattributes` at its top, to the top of
+`e2e_evidence/<repo>-<minor>/` of the documents, and commit them with the `.gitattributes` first
+or in the same commit, so git stores every file as written. When you conduct,
 `cells.py approve --key <worktree> --part <X> --platform <p>` for each exclusion of the matrix that
 is true. Three closing passes: `review.py ask --gate closing --slot <1 to 3>`.
 
