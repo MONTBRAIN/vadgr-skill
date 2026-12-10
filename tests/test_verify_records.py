@@ -150,6 +150,13 @@ class SameObjectTests(unittest.TestCase):
         self.assertIsNot(cells.newest_results, R.newest)
         self.assertFalse(hasattr(cells, "newest"))
 
+    def test_every_module_that_checks_an_item_id_reads_the_one_pattern(self):
+        for name in ("gates.items", "verify.pulls", "fleet.keep", "supervisor.assign"):
+            with self.subTest(module=name):
+                module = importlib.import_module(name)
+                self.assertIs(module.ITEM_ID, R.ITEM_ID)
+                self.assertFalse(hasattr(module, "_ITEM"))
+
     def test_the_modules_left_with_nothing_are_gone(self):
         for name in ("obligations.runbook", "obligations.state"):
             with self.subTest(name=name):
