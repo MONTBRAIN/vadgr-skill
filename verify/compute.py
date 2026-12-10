@@ -288,6 +288,7 @@ class Entry:
     evidence: dict | None = None     # the commit its evidence is read at, and its evidence pull request
     review_app: int | None = None
     findings: list = field(default_factory=list)
+    check: int | None = None         # the id of the review check the review gate judged
 
 
 def _check_runs(get: _Get, full: str, head: str) -> tuple[list, object]:
@@ -345,7 +346,7 @@ class _Reader:
         try:
             self.gates(e, k)
         except Exception as exc:     # one pull request's reading fails alone; the next one is read
-            e.evidence, e.review_app = None, None
+            e.evidence, e.review_app, e.check = None, None, None
             e.findings = [Finding("read", "unread", f"{type(exc).__name__}: {exc}")]
         return e
 
@@ -411,7 +412,7 @@ class _Reader:
         if what == "evidence":
             add(checks.product(p, k, run.records, run.settings["products"], run.hosts["machine_account"],
                                self.product_open, self.every_pull()))
-        e.review_app, e.findings = app, found
+        e.review_app, e.check, e.findings = app, checks.review_check(runs, app, p.head), found
 
     def design(self, phase: int, number: int) -> Finding | None:
         """In an A iteration, the designs of the item's iteration merged with the owner's approval. The
@@ -487,7 +488,8 @@ def select(entries: list[Entry], docs: str, halt: bool, level: str) -> list[dict
 
 
 def _merge(e: Entry, after: int | None) -> dict:
-    return {"repo": e.pull.repo, "number": e.pull.number, "head": e.pull.head, "review_app": e.review_app, "after": after}
+    return {"repo": e.pull.repo, "number": e.pull.number, "head": e.pull.head, "review_app": e.review_app, "check": e.check,
+            "after": after}
 
 
 # -- the decision -----------------------------------------------------------------------------
@@ -503,10 +505,12 @@ def decide_run(run: Run) -> Decision:
     if record.digest is None:
         raise ValueError("a record read under no sha256")
     ceiling = {"level": run.ceiling.level, "frozen": run.ceiling.frozen, "why": run.ceiling.why}
+    machine = run.hosts["machine_account"]
+    bases = {full: {"branch": run.branches[full], "tip": run.tips[full]} for full in run.branches}
     if not run.pulls:
         return Decision(record.digest, dict(record.run), record.skill, run.control, run.halt, ceiling,
                         {"record": run.mode.mode, "open": None, "why": run.mode.why}, None,
-                        "no pull request is considered, so the oracle is not read", [], [])
+                        "no pull request is considered, so the oracle is not read", [], machine, bases, [], [])
     modes = _modes(run)
     brake_, brake_why = _brake(run)
     reader = _Reader(run, modes)
@@ -515,7 +519,7 @@ def decide_run(run: Run) -> Decision:
     why = "; ".join(w for w in (run.mode.why, modes.why) if w)
     return Decision(record.digest, dict(record.run), record.skill, run.control, run.halt, ceiling,
                     {"record": run.mode.mode, "open": modes.open_name, "why": why}, brake_, brake_why,
-                    [_pull(e) for e in entries], merges)
+                    [_pull(e) for e in entries], machine, bases, [], merges)
 
 
 def decide(record: Record) -> Decision:

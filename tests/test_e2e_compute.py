@@ -142,7 +142,9 @@ class OfflineTests(unittest.TestCase):
     def decision(self, pulls, merges=()) -> Decision:
         return Decision("e" * 64, {"repository": DOCS, "id": 1, "attempt": 1, "sha": "a" * 40, "started": "2026-12-20T00:00:00Z"},
                         "b" * 40, "c" * 40, False, {"level": "L4", "frozen": False, "why": ""},
-                        {"record": "A", "open": None, "why": ""}, None, "x", list(pulls), list(merges))
+                        {"record": "A", "open": None, "why": ""}, None, "x", list(pulls), BOT,
+                        {DOCS: {"branch": "main", "tip": "a" * 40}, VADGR: {"branch": "main", "tip": "d" * 40}}, [],
+                        list(merges))
 
     def pull(self, number, findings):
         return {"repo": VADGR, "number": number, "head": f"{number:040x}", "branch": "vadgr/4.2/x", "kind": "item",

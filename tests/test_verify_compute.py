@@ -577,6 +577,31 @@ class DecisionTests(ComputeCase):
         self.assertEqual(d.run, record.run)
         self.assertEqual((d.skill, d.control), (record.skill, self.w.ref(self.w.docs, "control")))
 
+    def test_machine_bases_and_each_merges_check_are_filled_from_the_run(self):
+        d = self.decided()
+        self.assertEqual(d.machine, BOT)
+        self.assertEqual(d.bases, {DOCS: {"branch": "main", "tip": self.w.docs.tip()},
+                                   SKILL: {"branch": "main", "tip": self.w.skill_tip},
+                                   VADGR: {"branch": "main", "tip": self.w.tip}})
+        self.assertEqual(d.records, [])
+        self.assertEqual([m["check"] for m in d.merges], [2, 2])
+        self.assertEqual(d.merges[0], {"repo": VADGR, "number": 5, "head": self.w.head, "review_app": APP, "check": 2,
+                                       "after": None})
+
+    def test_the_check_is_the_newest_review_check_compute_judged(self):
+        runs = self.gh.checks[f"repos/{VADGR}/commits/{self.w.head}/check-runs?"]
+        older = dict(runs[1], id=1, completed_at="2026-12-18T00:00:00Z")
+        newer = dict(runs[1], id=9)
+        self.gh.checks[f"repos/{VADGR}/commits/{self.w.head}/check-runs?"] = [runs[0], older, newer]
+        self.assertEqual([m["check"] for m in self.decided().merges], [9, 2])
+
+    def test_an_idle_run_still_names_the_machine_and_every_base(self):
+        self.gh.lists[f"repos/{VADGR}/pulls?state=open&base=main&sort=created&direction=asc&"] = []
+        self.gh.lists[f"repos/{DOCS}/pulls?state=open&base=main&sort=created&direction=asc&"] = []
+        d = self.decided()
+        self.assertEqual((d.pulls, d.merges, d.records, d.machine), ([], [], [], BOT))
+        self.assertEqual(set(d.bases), {DOCS, SKILL, VADGR})
+
     def test_a_record_read_under_no_sha256_is_refused(self):
         record = self.record()
         with self.assertRaises(ValueError):
@@ -659,7 +684,7 @@ class CliTests(ComputeCase):
 def entry(repo, number, kind="item", ref=None, role=None, evidence=None, findings=(), order=None, app=APP, head=None):
     role = role or ("docs" if repo == DOCS else "skill" if repo == SKILL else "product")
     pull = Pull(repo, number, head or H[number], ref or f"vadgr/4.2/i{number}", number if order is None else order)
-    e = Entry(pull, role, kind, None, "B", evidence, app, [Finding(*f) for f in findings])
+    e = Entry(pull, role, kind, None, "B", evidence, app, [Finding(*f) for f in findings], check=1)
     return e
 
 
@@ -779,8 +804,33 @@ def dump_of(merges, entries):
     pulls = [compute._pull(e) for e in sorted(entries, key=lambda e: e.pull.order)]
     d = Decision("e" * 64, {"repository": DOCS, "id": 1, "attempt": 1, "sha": H[1], "started": "2026-12-20T00:00:00Z"},
                  H[2], H[3], False, {"level": "L4", "frozen": False, "why": ""}, {"record": "B", "open": "4.2", "why": ""},
-                 None, "x", pulls, merges)
+                 None, "x", pulls, BOT, {DOCS: {"branch": "main", "tip": H[1]}, SKILL: {"branch": "main", "tip": H[4]},
+                                         VADGR: {"branch": "main", "tip": H[5]}}, [], merges)
     return dump(d)
+
+
+class ReviewCheckTests(unittest.TestCase):
+    """The id of the review check the review gate judged: the review app's newest on the head."""
+
+    def run_(self, id_, completed="2026-12-19T00:00:00Z", app=APP, head=H[1], status="completed", name="review"):
+        return {"id": id_, "name": name, "app": {"id": app}, "head_sha": head, "status": status,
+                "completed_at": completed if status == "completed" else None, "conclusion": "success"}
+
+    def test_the_newest_by_completion_then_id(self):
+        runs = [self.run_(3, "2026-12-18T00:00:00Z"), self.run_(5), self.run_(4)]
+        self.assertEqual(checks.review_check(runs, APP, H[1]), 5)
+        self.assertEqual(checks.review_check([self.run_(7), self.run_(6, "2026-12-20T00:00:00Z")], APP, H[1]), 6)
+
+    def test_other_apps_heads_and_names_are_left_out(self):
+        runs = [self.run_(2), self.run_(8, app=APP + 1), self.run_(9, head=H[2]), self.run_(10, name="test")]
+        self.assertEqual(checks.review_check(runs, APP, H[1]), 2)
+
+    def test_none_when_the_review_gate_cannot_pass(self):
+        self.assertIsNone(checks.review_check([self.run_(2)], None, H[1]))
+        self.assertIsNone(checks.review_check([], APP, H[1]))
+        self.assertIsNone(checks.review_check([self.run_(2), self.run_(3, status="in_progress")], APP, H[1]))
+        self.assertIsNone(checks.review_check([self.run_("2")], APP, H[1]))
+        self.assertIsNone(checks.review_check([self.run_(2, completed=None)], APP, H[1]))
 
 
 class PureTests(unittest.TestCase):

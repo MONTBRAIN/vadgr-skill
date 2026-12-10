@@ -18,8 +18,12 @@ def entry(repo=PRODUCT, number=5, head=H1, kind="item", item="x", mode="B", evid
             "kind": kind, "item": item, "mode": mode, "evidence": evidence, "findings": [list(f) for f in findings]}
 
 
-def merge(repo=PRODUCT, number=5, head=H1, app=77, after=None):
-    return {"repo": repo, "number": number, "head": head, "review_app": app, "after": after}
+def merge(repo=PRODUCT, number=5, head=H1, app=77, after=None, check=2):
+    return {"repo": repo, "number": number, "head": head, "review_app": app, "check": check, "after": after}
+
+
+BASES = {DOCS: {"branch": "main", "tip": H4}, PRODUCT: {"branch": "main", "tip": "1" * 40},
+         SKILL: {"branch": "master", "tip": "2" * 40}}
 
 
 def sample(**changes) -> Decision:
@@ -33,7 +37,8 @@ def sample(**changes) -> Decision:
                  mode={"record": "schedule", "open": "4.2", "why": ""},
                  brake={"state": "on", "tripped_at": "2026-12-19T00:00:00Z", "lifts_after": "2026-12-26T00:00:00Z",
                         "minors": ["vadgr 0.7.0"]},
-                 brake_why="", pulls=pulls, merges=merges)
+                 brake_why="", pulls=pulls, machine="vadgr-bot", bases={k: dict(v) for k, v in BASES.items()},
+                 records=[], merges=merges)
     return replace(d, **changes)
 
 
@@ -60,10 +65,12 @@ class DumpTests(unittest.TestCase):
         obj = json.loads(data)
         self.assertEqual(data, raw(obj))
         self.assertEqual(obj["schema"], SCHEMA)
-        self.assertEqual(SCHEMA, 1)
+        self.assertEqual(SCHEMA, 2)
         self.assertEqual(list(obj), sorted(obj))
         self.assertEqual(set(obj), {"schema", "record", "run", "skill", "control", "halt", "ceiling", "mode", "brake",
-                                    "brake_why", "pulls", "merges"})
+                                    "brake_why", "pulls", "machine", "bases", "records", "merges"})
+        self.assertEqual(obj["bases"], BASES)
+        self.assertEqual([m["check"] for m in as_dict(sample())["merges"]], [2, 2, 2])
         self.assertIn(b"\\u00e9", data)
 
     def test_dump_refuses_a_decision_load_would_refuse(self):
@@ -93,6 +100,10 @@ class LoadTests(unittest.TestCase):
         for key in whole["pulls"][0]:
             with self.subTest(pull_missing=key):
                 self.refused({**whole, "pulls": [{k: v for k, v in whole["pulls"][0].items() if k != key}] + whole["pulls"][1:]})
+        for key in whole["bases"][DOCS]:
+            with self.subTest(base_missing=key):
+                self.refused({**whole, "bases": {**whole["bases"], DOCS: {k: v for k, v in whole["bases"][DOCS].items() if k != key}}})
+        self.refused({**whole, "bases": {**whole["bases"], DOCS: {**whole["bases"][DOCS], "x": 1}}})
         for key in whole["merges"][0]:
             with self.subTest(merge_missing=key):
                 self.refused({**whole, "merges": [{k: v for k, v in whole["merges"][0].items() if k != key}] + whole["merges"][1:]})
@@ -100,8 +111,10 @@ class LoadTests(unittest.TestCase):
 
     def test_a_type_off_its_pattern_is_refused(self):
         whole = as_dict(sample())
-        top = {"schema": [2, True, "1"], "record": ["e" * 63, "E" * 64, 1], "skill": ["a" * 39, None], "control": ["g" * 40],
-               "halt": [0, "false", None], "brake_why": [None, 1], "pulls": [{}, None], "merges": [{}, None]}
+        top = {"schema": [1, 3, True, "2"], "record": ["e" * 63, "E" * 64, 1], "skill": ["a" * 39, None], "control": ["g" * 40],
+               "halt": [0, "false", None], "brake_why": [None, 1], "pulls": [{}, None], "merges": [{}, None],
+               "machine": [None, "", "  ", 3, ["vadgr-bot"]], "bases": [None, [], "x"],
+               "records": [None, {}, [{"iteration": "4.2", "mode": "A"}], ["x"]]}
         for key, values in top.items():
             for value in values:
                 with self.subTest(key=key, value=value):
@@ -124,7 +137,16 @@ class LoadTests(unittest.TestCase):
             for value in values:
                 with self.subTest(pull=key, value=value):
                     self.refused({**whole, "pulls": [{**whole["pulls"][0], key: value}] + whole["pulls"][1:]})
-        merge_ = {"repo": ["docs"], "number": [0, True], "head": ["x"], "review_app": [None, True, "77", 0], "after": ["0", True, -1]}
+        merge_ = {"repo": ["docs"], "number": [0, True], "head": ["x"], "review_app": [None, True, "77", 0], "after": ["0", True, -1],
+                  "check": [None, 0, -2, True, "2", 2.0]}
+        base = {"branch": [None, "", "-x", "a b", "a..b", "a/b", 3], "tip": [None, "A" * 40, H1[:39], 1]}
+        for key, values in base.items():
+            for value in values:
+                with self.subTest(base=key, value=value):
+                    self.refused({**whole, "bases": {**whole["bases"], DOCS: {**whole["bases"][DOCS], key: value}}})
+        for name in ("docs", "ORG/docs/x", "", "ORG/do cs"):
+            with self.subTest(base_name=name):
+                self.refused({**whole, "bases": {**whole["bases"], name: {"branch": "main", "tip": H1}}})
         for key, values in merge_.items():
             for value in values:
                 with self.subTest(merge=key, value=value):
@@ -175,6 +197,25 @@ class LoadTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             dump(sample(halt=True))
 
+    def test_a_pull_request_of_a_repository_missing_from_bases_is_refused(self):
+        whole = as_dict(sample())
+        for name in (SKILL, PRODUCT, DOCS):
+            with self.subTest(missing=name):
+                self.refused({**whole, "bases": {k: v for k, v in whole["bases"].items() if k != name}})
+        idle = as_dict(sample(pulls=[], merges=[]))
+        self.assertEqual(load(raw({**idle, "bases": {DOCS: BASES[DOCS]}})).bases, {DOCS: BASES[DOCS]})
+
+    def test_schema_1_is_refused_with_its_own_keys_or_with_the_new_ones(self):
+        whole = as_dict(sample())
+        self.refused({**whole, "schema": 1})
+        old = {k: v for k, v in whole.items() if k not in ("machine", "bases", "records")}
+        self.refused({**old, "schema": 1, "merges": [{k: v for k, v in m.items() if k != "check"} for m in old["merges"]]})
+
+    def test_records_are_always_empty_until_the_mode_record_exists(self):
+        self.assertEqual(load(dump(sample())).records, [])
+        with self.assertRaises(ValueError):
+            dump(sample(records=[{"repo": DOCS, "number": 10, "iteration": "4.2", "mode": "A"}]))
+
     def test_findings_out_of_order_and_a_pull_request_twice_are_refused(self):
         whole = as_dict(sample())
         two = [["merge", "held", "b"], ["ci", "wait", "a"]]
@@ -185,7 +226,8 @@ class LoadTests(unittest.TestCase):
 
     def test_bytes_not_in_the_canonical_form_are_refused(self):
         data = dump(sample())
-        twice = data.replace(b'{"brake"', b'{"merges":[],"brake"', 1)       # a key twice: JSON keeps the last
+        twice = data.replace(b'{"bases"', b'{"merges":[],"bases"', 1)       # a key twice: JSON keeps the last
+        self.assertNotEqual(twice, data)
         for other in (data + b"\n", b" " + data, data.replace(b'"halt":false', b'"halt": false'), twice):
             with self.subTest(other=other[:40]):
                 with self.assertRaises(ValueError):
