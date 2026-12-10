@@ -27,8 +27,8 @@ from supervisor.machine import boot_id  # noqa: E402
 from supervisor.config import read_config  # noqa: E402
 from supervisor.state import State  # noqa: E402
 from supervisor.tokens import main_problem  # noqa: E402
+from verify.records import ITEM_ID  # noqa: E402
 
-_ITEM = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")
 _REPO = re.compile(r"\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 
 
@@ -38,7 +38,7 @@ def _refused(why: str) -> dict:
 
 def assign(args, host: H.Host, config) -> dict:
     platform, repos = host_platform(), [r for r in args.repos.split(",") if r]
-    if not _ITEM.match(args.item) or not repos or not all(_REPO.match(r) for r in repos):
+    if not ITEM_ID.match(args.item) or not repos or not all(_REPO.match(r) for r in repos):
         return _refused("give an item id and its repositories as owner/name")
     why = item_id_problem(args.item)
     if why is not None:

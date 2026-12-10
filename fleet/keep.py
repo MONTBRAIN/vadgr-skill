@@ -10,10 +10,10 @@ from effects.kinds import KINDS, Found, problem
 from ledger import gitcmd
 from ledger.records import Record
 from supervisor.config import Config
+from verify.records import ITEM_ID
 
 _TIMEOUT_S = 600
 _BRANCH = re.compile(r"\A[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\Z")
-_ITEM = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")
 
 
 def _epochs(records: list[Record]) -> dict[str, dict[int, str]]:
@@ -50,7 +50,7 @@ def branches(home: Path, config: Config, records: list[Record]) -> list[tuple[di
         if not isinstance(claim, dict) or not isinstance(fields, dict):
             continue
         item, epoch = claim.get("item"), claim.get("epoch")
-        of = epochs.get(item, {}) if isinstance(item, str) and _ITEM.match(item) else {}
+        of = epochs.get(item, {}) if isinstance(item, str) and ITEM_ID.match(item) else {}
         if type(epoch) is not int or of.get(epoch) != r.host or epoch >= max(of, default=0):
             continue
         repo, branch = str(fields.get("repo")).rpartition("/")[2], str(fields.get("branch"))
