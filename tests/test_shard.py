@@ -1,0 +1,173 @@
+import io
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+import uuid
+from pathlib import Path
+
+from tests import shard as S
+
+ROOT = Path(__file__).resolve().parent.parent
+CI = ROOT / ".github" / "workflows" / "ci.yml"
+
+
+def case(name: str) -> unittest.TestCase:
+    return type(name, (unittest.TestCase,), {"test_it": lambda self: None})("test_it")
+
+
+def modules(count: int) -> unittest.TestSuite:
+    """A discovered suite: one suite for each module, each holding one class suite."""
+    return unittest.TestSuite(unittest.TestSuite([unittest.TestSuite([case(f"M{i}")])]) for i in range(count))
+
+
+def names(suite: unittest.TestSuite) -> list[str]:
+    out = []
+    for module in suite:
+        for cls in module:
+            out += [type(test).__name__ for test in cls]
+    return out
+
+
+class PartTests(unittest.TestCase):
+    def test_every_module_is_in_exactly_one_shard(self):
+        for count in (1, 2, 7, 120):
+            for n in (1, 2, 3, 4, 5):
+                parts = [names(S.part(modules(count), k, n)) for k in range(1, n + 1)]
+                flat = [name for part in parts for name in part]
+                self.assertEqual(sorted(flat), sorted(f"M{i}" for i in range(count)), (count, n))
+                self.assertEqual(len(flat), len(set(flat)), (count, n))
+
+    def test_the_modules_go_in_turn(self):
+        self.assertEqual(names(S.part(modules(7), 1, 3)), ["M0", "M3", "M6"])
+        self.assertEqual(names(S.part(modules(7), 2, 3)), ["M1", "M4"])
+        self.assertEqual(names(S.part(modules(7), 3, 3)), ["M2", "M5"])
+
+    def test_one_shard_is_the_whole_suite(self):
+        self.assertEqual(names(S.part(modules(5), 1, 1)), [f"M{i}" for i in range(5)])
+
+
+class World:
+    """A folder with a test package of three modules, the second of which fails when FAIL is set."""
+
+    def __init__(self, fail: bool = False, empty: bool = False):
+        self.top = Path(tempfile.mkdtemp())
+        self.package = f"shard_{uuid.uuid4().hex}"
+        folder = self.top / self.package
+        folder.mkdir()
+        (folder / "__init__.py").write_text("")
+        if not empty:
+            for i, body in enumerate(("pass", "self.fail('red')" if fail else "pass", "pass")):
+                (folder / f"test_m{i}.py").write_text(
+                    "import unittest\n\n\nclass T(unittest.TestCase):\n"
+                    f"    def test_a(self):\n        {body}\n\n    def test_b(self):\n        pass\n")
+        self.start = str(folder)
+
+    def close(self):
+        for name in [m for m in sys.modules if m == self.package or m.startswith(self.package + ".")]:
+            del sys.modules[name]
+        while str(self.top) in sys.path:
+            sys.path.remove(str(self.top))
+        shutil.rmtree(self.top)
+
+
+class RunTests(unittest.TestCase):
+    def world(self, **keys) -> World:
+        world = World(**keys)
+        self.addCleanup(world.close)
+        return world
+
+    def run_shard(self, world: World, k: int, n: int) -> tuple[int, str]:
+        stream = io.StringIO()
+        code = S.run(k, n, start=world.start, top=str(world.top), stream=stream)
+        return code, stream.getvalue()
+
+    def test_a_passing_shard_exits_zero_and_runs_only_its_modules(self):
+        world = self.world()
+        code, text = self.run_shard(world, 1, 2)
+        self.assertEqual(code, 0, text)
+        self.assertIn("Ran 4 tests", text)
+        code, text = self.run_shard(world, 2, 2)
+        self.assertEqual(code, 0, text)
+        self.assertIn("Ran 2 tests", text)
+
+    def test_a_failing_test_exits_one(self):
+        world = self.world(fail=True)
+        code, text = self.run_shard(world, 2, 2)
+        self.assertEqual(code, 1, text)
+        self.assertIn("red", text)
+        code, text = self.run_shard(world, 1, 2)
+        self.assertEqual(code, 0, text)
+
+    def test_a_shard_with_no_test_exits_one(self):
+        world = self.world(empty=True)
+        code, text = self.run_shard(world, 1, 1)
+        self.assertEqual(code, 1)
+        self.assertIn("no test", text)
+        world = self.world()
+        code, text = self.run_shard(world, 4, 4)
+        self.assertEqual(code, 1)
+        self.assertIn("no test", text)
+
+
+class ArgumentTests(unittest.TestCase):
+    def test_a_shard_is_k_of_n(self):
+        self.assertEqual(S.shard_of("1/1"), (1, 1))
+        self.assertEqual(S.shard_of("3/4"), (3, 4))
+        self.assertEqual(S.shard_of("4/4"), (4, 4))
+
+    def test_anything_else_is_refused(self):
+        for text in ("0/3", "4/3", "3", "a/b", "1/0", "-1/3", "1/3/5", "", " 1/3", "1 /3", "１/3"):
+            with self.subTest(text=text), self.assertRaises(SystemExit) as raised:
+                S.shard_of(text)
+            self.assertNotEqual(raised.exception.code, 0)
+
+    def test_main_takes_one_argument(self):
+        for argv in (["shard"], ["shard", "1/2", "x"]):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit) as raised:
+                S.main(argv)
+            self.assertNotEqual(raised.exception.code, 0)
+
+
+def matrix(text: str) -> list[dict]:
+    """The include entries of the suite job: each `- os:` line opens an entry of `key: value` lines."""
+    entries = []
+    for line in text.splitlines():
+        found = re.fullmatch(r"\s*(-\s+)?(os|minutes|shard):\s*(\S+)\s*", line)
+        if not found:
+            continue
+        if found.group(1):
+            entries.append({})
+        entries[-1][found.group(2)] = found.group(3).strip('"')
+    return entries
+
+
+class CiTests(unittest.TestCase):
+    def setUp(self):
+        self.text = CI.read_text(encoding="utf-8")
+        self.entries = matrix(self.text)
+
+    def test_each_system_runs_every_shard_once(self):
+        systems = {}
+        for entry in self.entries:
+            self.assertEqual(set(entry), {"os", "minutes", "shard"}, entry)
+            systems.setdefault(entry["os"], []).append(S.shard_of(entry["shard"]))
+        self.assertEqual(set(systems), {"ubuntu-latest", "macos-latest", "windows-latest"})
+        for system, shards in systems.items():
+            n = shards[0][1]
+            self.assertEqual(sorted(shards), [(k, n) for k in range(1, n + 1)], system)
+
+    def test_the_suite_step_runs_the_shard_of_the_entry(self):
+        runs = re.findall(r"^\s*run:\s*(.+)$", self.text, flags=re.M)
+        self.assertEqual(runs, ["python -m tests.shard ${{ matrix.shard }}"])
+        self.assertNotIn("unittest discover", self.text)
+
+    def test_every_job_has_a_time_limit_from_its_entry(self):
+        self.assertIn("timeout-minutes: ${{ matrix.minutes }}", self.text)
+        for entry in self.entries:
+            self.assertTrue(entry["minutes"].isdigit() and 0 < int(entry["minutes"]) <= 120, entry)
+
+
+if __name__ == "__main__":
+    unittest.main()
