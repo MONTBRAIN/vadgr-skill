@@ -41,6 +41,7 @@ TAG = re.compile(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 BRANCH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 _CONCLUSIONS = ("success", "failure")
 _CANDIDATE = "candidate.yml"
+ARCHITECTURES = ("x64", "arm64")  # the one input a dispatch of the candidate workflow sends
 _DIGITS = re.compile(r"[0-9]+")
 _METHOD = re.compile(r"[A-Z]+")
 # The writes a job still allows, as (method, compiled pattern) pairs; None until it calls `limit`.
@@ -209,13 +210,24 @@ def tag(guard: Callable[[], bool], repositories: dict, repo: str, name: str, com
     return _request("POST", f"repos/{repo}/git/refs", {"ref": f"refs/tags/{name}", "sha": commit})
 
 
-def dispatch(guard: Callable[[], bool], repositories: dict, repo: str, branch: str) -> Answer:
-    """Start the candidate workflow on a branch; a dispatch names a branch, never a commit."""
+def dispatch(guard: Callable[[], bool], repositories: dict, repo: str, branch: str, architecture: str) -> Answer:
+    """Start the candidate workflow on a branch for one architecture; a dispatch names a branch,
+    never a commit."""
     _guarded(guard)
     repo = _repository(repositories, repo)
     if type(branch) is not str or not BRANCH.fullmatch(branch) or ".." in branch or COMMIT.fullmatch(branch):
         raise ValueError("a branch of a shape the API module does not send")
-    return _request("POST", f"repos/{repo}/actions/workflows/{_CANDIDATE}/dispatches", {"ref": branch})
+    if type(architecture) is not str or architecture not in ARCHITECTURES:
+        raise ValueError("an architecture outside the list")
+    return _request("POST", f"repos/{repo}/actions/workflows/{_CANDIDATE}/dispatches",
+                    {"ref": branch, "inputs": {"architecture": architecture}})
+
+
+def publish(guard: Callable[[], bool], repositories: dict, repo: str, release: int) -> Answer:
+    """Make a draft release public; the one field it sends is draft false."""
+    _guarded(guard)
+    repo, release = _repository(repositories, repo), _number(release, "release id")
+    return _request("PATCH", f"repos/{repo}/releases/{release}", {"draft": False})
 
 
 def rerun(guard: Callable[[], bool], repositories: dict, repo: str, run: int) -> Answer:

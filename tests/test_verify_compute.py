@@ -206,11 +206,11 @@ class RunTests(ComputeCase):
         d = self.decided()
         self.assertIn(["item", "wait", "the item is implementing"], self.findings(d, VADGR, 5))
 
-    def test_an_idle_record_gives_no_pulls_no_merges_and_no_brake(self):
+    def test_an_idle_record_gives_no_pulls_and_no_merges_and_still_the_brake(self):
         self.gh.lists = {k: v for k, v in self.gh.lists.items() if "state=open" not in k}
         d = self.decided()
-        self.assertEqual((d.pulls, d.merges, d.brake), ([], [], None))
-        self.assertTrue(d.brake_why)
+        self.assertEqual((d.pulls, d.merges, d.reruns), ([], [], []))
+        self.assertEqual((d.brake["state"], d.brake_why), ("off", ""))
         self.assertEqual(d.mode, {"record": "B", "open": None, "why": ""})
         self.assertEqual(load(dump(d)), d)
 
@@ -834,10 +834,10 @@ class ReviewCheckTests(unittest.TestCase):
 
 
 class PureTests(unittest.TestCase):
-    def test_the_five_modules_import_only_the_standard_library_verify_and_oracle(self):
+    def test_the_pure_modules_import_only_the_standard_library_verify_and_oracle(self):
         allowed = {"__future__", "argparse", "dataclasses", "hashlib", "json", "re", "sys", "typing", "pathlib",
                    "verify", "oracle"}
-        for name in ("pulls.py", "checks.py", "verdict.py", "decision.py", "compute.py"):
+        for name in ("pulls.py", "checks.py", "verdict.py", "decision.py", "compute.py", "candidates.py"):
             tree = ast.parse((SKILL_ROOT / "verify" / name).read_text(encoding="utf-8"))
             names = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
             modules = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}

@@ -333,9 +333,11 @@ class ApiTests(unittest.TestCase):
                       "PUT", "repos/MONTBRAIN/vadgr/pulls/7/merge", {"sha": HEAD, "merge_method": "squash"}),
             "tag": (lambda g: api.tag(g, REPOS, "MONTBRAIN/vadgr", "v0.5.10", HEAD),
                     "POST", "repos/MONTBRAIN/vadgr/git/refs", {"ref": "refs/tags/v0.5.10", "sha": HEAD}),
-            "dispatch": (lambda g: api.dispatch(g, REPOS, "MONTBRAIN/vadgr", "master"),
+            "dispatch": (lambda g: api.dispatch(g, REPOS, "MONTBRAIN/vadgr", "master", "arm64"),
                          "POST", "repos/MONTBRAIN/vadgr/actions/workflows/candidate.yml/dispatches",
-                         {"ref": "master"}),
+                         {"ref": "master", "inputs": {"architecture": "arm64"}}),
+            "publish": (lambda g: api.publish(g, REPOS, "MONTBRAIN/vadgr", 987654321),
+                        "PATCH", "repos/MONTBRAIN/vadgr/releases/987654321", {"draft": False}),
             "rerun": (lambda g: api.rerun(g, REPOS, "MONTBRAIN/vadgr", 123456789),
                       "POST", "repos/MONTBRAIN/vadgr/actions/runs/123456789/rerun-failed-jobs", None),
             "check_run": (lambda g: api.check_run(g, REPOS, "MONTBRAIN/vadgr-docs", HEAD, "failure", "fail",
@@ -382,7 +384,7 @@ class ApiTests(unittest.TestCase):
             with self.subTest(write=name):
                 stand.answers.append(ok({}, 201))
                 call(guard)
-        self.assertEqual(order, [0, 1, 2, 3, 4])
+        self.assertEqual(order, [0, 1, 2, 3, 4, 5])
 
     def test_a_field_off_its_pattern_is_refused_and_nothing_is_sent(self):
         bad = {
@@ -391,7 +393,8 @@ class ApiTests(unittest.TestCase):
                 lambda: api.merge(passes, REPOS, "vadgr", 7, HEAD),
                 lambda: api.tag(passes, {"x": "MONTBRAIN/../x"}, "MONTBRAIN/../x", "v1.2.3", HEAD),
                 lambda: api.tag(passes, {"x": "o/r?x=1"}, "o/r?x=1", "v1.2.3", HEAD),
-                lambda: api.dispatch(passes, {"x": "o/r/actions"}, "o/r/actions", "main"),
+                lambda: api.dispatch(passes, {"x": "o/r/actions"}, "o/r/actions", "main", "x64"),
+                lambda: api.publish(passes, REPOS, "MONTBRAIN/other", 5),
                 lambda: api.rerun(passes, {"x": "o"}, "o", 5),
                 lambda: api.check_run(passes, REPOS, None, HEAD, "success", "pass", "ok"),
                 lambda: api.check_run(passes, ["MONTBRAIN/vadgr"], "MONTBRAIN/vadgr", HEAD, "success", "pass", "ok"),
@@ -415,7 +418,7 @@ class ApiTests(unittest.TestCase):
                  "v\u0661.2.3", "x", "", None, "v1.2.3\n")
             ],
             "branch": [
-                lambda b=b: api.dispatch(passes, REPOS, "MONTBRAIN/vadgr", b) for b in
+                lambda b=b: api.dispatch(passes, REPOS, "MONTBRAIN/vadgr", b, "x64") for b in
                 ("", "a/b", "a..b", "-x", "refs/heads/main", HEAD, "a b", "main\n", None)
             ],
             "check run": [
@@ -445,7 +448,7 @@ class ApiTests(unittest.TestCase):
                          {"title": "t" * api.TITLE, "summary": "s" * api.SUMMARY})
 
     def test_no_write_takes_a_method_or_a_path(self):
-        for name in ("get", "merge", "tag", "dispatch", "rerun", "check_run"):
+        for name in ("get", "merge", "tag", "dispatch", "publish", "rerun", "check_run"):
             params = set(inspect.signature(getattr(api, name)).parameters)
             self.assertEqual(params & {"method", "url"}, set(), name)
             if name != "get":
@@ -453,7 +456,61 @@ class ApiTests(unittest.TestCase):
                 self.assertEqual(next(iter(inspect.signature(getattr(api, name)).parameters)), "guard", name)
         public = {n for n, v in vars(api).items() if callable(v) and not n.startswith("_")
                   and getattr(v, "__module__", None) == api.__name__}
-        self.assertEqual(public, {"get", "merge", "tag", "dispatch", "rerun", "check_run", "transport", "Answer", "limit"})
+        self.assertEqual(public, {"get", "merge", "tag", "dispatch", "publish", "rerun", "check_run", "transport", "Answer",
+                                  "limit"})
+
+
+class DispatchApiTests(unittest.TestCase):
+    setUp, answering = ApiTests.setUp, ApiTests.answering
+
+    def test_dispatch_sends_exactly_the_branch_and_the_architecture(self):
+        self.assertEqual(api.ARCHITECTURES, ("x64", "arm64"))
+        for architecture in api.ARCHITECTURES:
+            with self.subTest(architecture=architecture):
+                stand = self.answering(ok(None, 204))
+                self.assertEqual(api.dispatch(passes, REPOS, "MONTBRAIN/vadgr", "master", architecture).status, 204)
+                self.assertEqual(json.loads(stand.seen[0].data), {"ref": "master", "inputs": {"architecture": architecture}})
+
+    def test_the_api_module_the_candidates_and_the_decision_name_the_same_architectures(self):
+        from verify import candidates, decision
+        self.assertEqual(api.ARCHITECTURES, candidates.ARCHITECTURES)
+        self.assertEqual(api.ARCHITECTURES, decision._ARCHITECTURES)
+
+    def test_an_architecture_outside_the_list_is_refused_and_nothing_is_sent(self):
+        stand = self.answering()
+        for architecture in ("x86", "X64", "arm", "", None, "x64\n", ["x64"], 64):
+            with self.subTest(architecture=architecture), self.assertRaises(ValueError):
+                api.dispatch(passes, REPOS, "MONTBRAIN/vadgr", "master", architecture)
+        self.assertEqual(stand.seen, [])
+
+
+class PublishApiTests(unittest.TestCase):
+    setUp, answering = ApiTests.setUp, ApiTests.answering
+
+    def test_publish_calls_the_guard_first_and_sends_only_draft_false(self):
+        stand = self.answering(ok({"draft": False}))
+        order = []
+
+        def guard():
+            order.append(len(stand.seen))
+            return True
+
+        self.assertEqual(api.publish(guard, REPOS, "MONTBRAIN/vadgr", 42).status, 200)
+        self.assertEqual(order, [0])
+        seen = stand.seen[0]
+        self.assertEqual((seen.method, seen.url), ("PATCH", "https://api.github.com/repos/MONTBRAIN/vadgr/releases/42"))
+        self.assertEqual(json.loads(seen.data), {"draft": False})
+
+    def test_a_repository_not_named_or_a_number_that_is_not_whole_is_refused_and_nothing_is_sent(self):
+        stand = self.answering()
+        calls = [lambda: api.publish(passes, REPOS, "MONTBRAIN/other", 42), lambda: api.publish(passes, REPOS, "vadgr", 42)]
+        calls += [lambda n=n: api.publish(passes, REPOS, "MONTBRAIN/vadgr", n) for n in (0, -1, True, "42", 4.2, None)]
+        for k, call in enumerate(calls):
+            with self.subTest(case=k), self.assertRaises(ValueError):
+                call()
+        with self.assertRaises(ValueError):
+            api.publish(lambda: False, REPOS, "MONTBRAIN/vadgr", 42)
+        self.assertEqual(stand.seen, [])
 
 
 MERGE_PATH = re.compile(r"repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pulls/[1-9][0-9]*/merge")

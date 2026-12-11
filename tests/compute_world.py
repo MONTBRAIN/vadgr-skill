@@ -146,7 +146,7 @@ class World:
     product pull request's head on `vadgr/4.2/x` and `evidence` the documents' head on the same
     branch, with the item's evidence."""
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, tip_files: dict | None = None):
         self.root = Path(root)
         self.docs = Clone(self.root / "docs")
         self.docs.files = {"PLANS.md": PLAN, "general/PATCHES.md": PATCHES, "README.md": "docs\n", "CODEOWNERS": OWNERS}
@@ -161,7 +161,7 @@ class World:
         self.c1 = self.product.commit({"README.md": "vadgr\n", "src/a.rs": "0\n", "CODEOWNERS": OWNERS,
                                        "E2E/0.7.0/e2e.md": RUNBOOK}, "first", "2026-12-01T00:00:00Z")
         self.product.tag("v0.6.0", self.c1)
-        self.tip = self.product.commit({"src/a.rs": "1\n"}, "second", "2026-12-06T00:00:00Z")
+        self.tip = self.product.commit({"src/a.rs": "1\n", **(tip_files or {})}, "second", "2026-12-06T00:00:00Z")
         self.head = self.product.commit({"src/a.rs": "2\n"}, "x", "2026-12-15T00:00:00Z", parents=[self.tip],
                                         branch="vadgr/4.2/x")
         self.product.files = dict(self.product.files)

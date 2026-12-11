@@ -107,10 +107,17 @@ def scrubbed_paths(paths: list, names: list[str]) -> list:
     return [fetch_driver.unnamed(p if isinstance(p, str) else " ".join(p), names) for p in paths]
 
 
+def pull_lines(decision, lines: list) -> list:
+    """Act's lines without those of the release entries, which `tests/e2e_release.py` judges."""
+    released = {r["repo"] for r in decision.releases}
+    return [line for line in lines if not (line.number is None and line.repo in released)]
+
+
 def judge_a1(decision, lines: list, asked: list, methods: list, raised: str, branch: str) -> tuple[dict, bool]:
     """No merge, the guard and the control ref asked and nothing else, one skipped line per listed
     pull request with its findings, no failed line, and GET alone on the wire."""
     docs = decision.run["repository"]
+    every, lines = lines, pull_lines(decision, lines)
     want = [f"repos/{docs}", f"repos/{docs}/git/ref/heads/{branch}", f"repos/{docs}/git/ref/heads/control"]
     per_pull = [(line.what, line.repo, line.number) for line in lines] == [
         ("skipped", p["repo"], p["number"]) for p in decision.pulls]
@@ -119,7 +126,7 @@ def judge_a1(decision, lines: list, asked: list, methods: list, raised: str, bra
     observed = {"merges": len(decision.merges), "asked": len(asked), "asked_only_guard_and_control": asked == want,
                 "lines": len(lines), "one_skipped_line_per_pull": per_pull, "findings_said": findings,
                 "methods": sorted({m for m, _ in methods}), "raised": raised,
-                "exit": 1 if any(line.what in act_module.FAILED for line in lines) else 0}
+                "exit": 1 if any(line.what in act_module.FAILED for line in every) else 0}
     passed = (not raised and decision.merges == [] and asked == want and per_pull and findings and bool(decision.pulls)
               and observed["methods"] == ["GET"] and observed["exit"] == 0)
     return observed, passed

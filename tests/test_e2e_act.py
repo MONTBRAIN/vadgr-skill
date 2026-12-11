@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 import urllib.request
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -72,8 +73,8 @@ class CellTests(DriverCase):
         a1, a2, a3 = (self.cell(results, f"E2E-A{n}") for n in (1, 2, 3))
         self.assertEqual((a1["result"], a2["result"], a3["result"]), ("pass", "pass", "pass"), text)
         self.assertEqual(code, 0)
-        self.assertEqual(a1["observed"]["lines"], [["skipped", "docs", 9, a1["observed"]["lines"][0][3]],
-                                                   ["skipped", "vadgr", 5, a1["observed"]["lines"][1][3]]])
+        self.assertEqual([line[:3] for line in a1["observed"]["lines"]],
+                         [["skipped", "docs", 9], ["skipped", "vadgr", 5], ["nothing", "vadgr", None]])
         self.assertIn("review owner: the rules name no review app", a1["observed"]["lines"][0][3])
         self.assertEqual(a1["observed"]["asked"], 3)
         self.assertEqual(a3["observed"]["asked"], 2)
@@ -91,7 +92,7 @@ class CellTests(DriverCase):
         self.assertEqual(a1["observed"]["merges"], 2)
         self.assertEqual(a1["observed"]["raised"], "")
         lines = a1["observed"]["lines"]
-        self.assertEqual([line[:3] for line in lines], [["unknown", "vadgr", 5], ["skipped", "docs", 9]])
+        self.assertEqual([line[:3] for line in lines], [["unknown", "vadgr", 5], ["nothing", "vadgr", None], ["skipped", "docs", 9]])
         self.assertIn("a write outside the list this job allows", lines[0][3])
         self.assertEqual(code, 1)
         self.assertEqual([m for m, _ in self.gh.log if m != "GET"], [])
@@ -168,8 +169,8 @@ class JudgeTests(unittest.TestCase):
     def decision(self, merges=()):
         from verify.act import Line
         pulls = [{"repo": VADGR, "number": 5, "head": "a" * 40, "findings": [["review", "owner", "no app"]]}]
-        d = mock.Mock(run={"repository": DOCS}, pulls=pulls, merges=list(merges))
-        return d, [Line("skipped", VADGR, 5, "review owner: no app")]
+        d = mock.Mock(run={"repository": DOCS}, pulls=pulls, merges=list(merges), releases=[{"repo": VADGR}])
+        return d, [Line("skipped", VADGR, 5, "review owner: no app"), Line("nothing", VADGR, None, "not a candidate: x")]
 
     def want(self) -> list:
         return [f"repos/{DOCS}", f"repos/{DOCS}/git/ref/heads/main", f"repos/{DOCS}/git/ref/heads/control"]
@@ -200,9 +201,10 @@ class MergeCellTests(DriverCase):
         return path
 
     def decided(self):
+        """The decision without the compute job's release entries: these cells judge the merges."""
         d = decide(self.w.fetched(self.gh, self.store()))
         self.gh.log.clear()
-        return d
+        return replace(d, releases=[])
 
     def env(self) -> dict:
         return {"GITHUB_RUN_ATTEMPT": "1", "GITHUB_REPOSITORY": DOCS, "GITHUB_SHA": self.w.docs.tip(), "GITHUB_RUN_ID": "7"}

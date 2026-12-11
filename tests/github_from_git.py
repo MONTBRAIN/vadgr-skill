@@ -204,7 +204,7 @@ class GitHubFromGit(urllib.request.HTTPSHandler):
 
     def _empty(self, path: str, listed) -> tuple[int, Any]:
         """What GitHub gives for a list of a known repository that holds nothing: an empty list, an
-        empty list of runs or check runs, and no pull request of a commit it has."""
+        empty list of artifacts, runs or check runs, and no pull request of a commit it has."""
         full = next((f for f in self.repos if path.startswith(f"repos/{f}/")), None)
         if full is None:
             return 404, {"message": "Not Found"}
@@ -213,6 +213,8 @@ class GitHubFromGit(urllib.request.HTTPSHandler):
             return (200, []) if self._kind(full, pulls["id"]) == "commit" else (422, {"message": "No commit"})
         if listed is None:
             return 404, {"message": "Not Found"}
+        if "/artifacts?" in path:
+            return 200, {"total_count": 0, "artifacts": []}
         if "/actions/" in path:
             return 200, {"total_count": 0, "workflow_runs": []}
         if "/check-runs?" in path:
