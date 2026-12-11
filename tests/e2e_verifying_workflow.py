@@ -51,11 +51,99 @@ SCRIPT = HERE.parent / "verifying_workflow.py"
 
 def with_entries(constants: dict) -> dict:
     """The control constants with the three entries the file needs."""
-    return dict(constants)
+    out = dict(constants)
+    for key, names in ENTRIES.items():
+        out[key] = list(constants.get(key, [])) + [n for n in names if n not in constants.get(key, [])]
+    listed = dict(constants.get("set_one_workflows", {}))
+    listed[REPO] = list(listed.get(REPO, [])) + ([PATH] if PATH not in listed.get(REPO, []) else [])
+    out["set_one_workflows"] = listed
+    return out
+
+
+def _none(x):
+    """PyYAML's BaseLoader reads an empty value as an empty string, the subset as None."""
+    if isinstance(x, dict):
+        return {k: _none(v) for k, v in x.items()}
+    if isinstance(x, list):
+        return [_none(v) for v in x]
+    return None if x == "" else x
+
+
+def _content(gh, full: str, path: str, ref: str) -> bytes:
+    body = gh(f"repos/{full}/contents/{path}?ref={ref}")
+    if body.get("encoding") != "base64":
+        raise ValueError(f"{full} {path}: encoding {body.get('encoding')}")
+    return base64.b64decode(body["content"])
+
+
+def _workflows(gh, ref: str) -> dict:
+    listing = gh(f"repos/{DOCS}/contents/{FOLDER}?ref={ref}")
+    return {f"{FOLDER}/{e['name']}": _content(gh, DOCS, f"{FOLDER}/{e['name']}", ref)
+            for e in listing if e.get("type") == "file" and e["name"].endswith((".yml", ".yaml"))}
+
+
+def skill_of(gh, fixture: dict) -> tuple[str, str]:
+    """The settings' skill and where it was read: the control branch's settings, else the fixture's."""
+    tree = gh(f"repos/{DOCS}/git/trees/{CONTROL}?recursive=1")["tree"]
+    if any(e.get("path") == SETTINGS for e in tree):
+        return json.loads(_content(gh, DOCS, SETTINGS, CONTROL))["skill"], "control"
+    given = fixture["files"][SETTINGS]
+    return (given if isinstance(given, dict) else json.loads(given))["skill"], "fixture"
+
+
+def _repositories(doc: dict) -> list:
+    out = []
+    for job in (doc.get("jobs") or {}).values():
+        for step in (job or {}).get("steps") or []:
+            if str(step.get("uses") or "").startswith("actions/checkout@"):
+                out.append((step.get("with") or {}).get("repository"))
+    return out
 
 
 def w1(gh, ref: str, fixture: dict, work: Path, python: str = sys.executable) -> tuple[dict, bool]:
-    return {}, False
+    import yaml
+
+    sha = gh(f"repos/{DOCS}/commits/{ref}")["sha"]
+    files = _workflows(gh, sha)
+    branch = gh(f"repos/{DOCS}")["default_branch"]
+    base = _workflows(gh, branch).get(PATH)
+    constants = with_entries(json.loads(_content(gh, DOCS, "constants.json", CONTROL)))
+    skill, skill_from = skill_of(gh, fixture)
+    observed = {"ref": ref, "sha": sha, "files": {p: hashlib.sha256(d).hexdigest() for p, d in sorted(files.items())},
+                "base_sha256": hashlib.sha256(base).hexdigest() if base is not None else None, "skill_from": skill_from}
+    observed["problems"] = check(files, constants)
+    if PATH not in files:
+        return observed, False
+    data = files[PATH]
+    text = data.decode("utf-8")
+    w = read(REPO, PATH, data, base, Rules.of(constants))
+    observed["set"], observed["refused"] = w.set, list(w.refused)
+    try:
+        doc = load(text)
+    except Refused as e:
+        observed["parity"] = f"refused: {e}"
+        return observed, False
+    found = closure({PATH: File("100644", data, blob(data))}, {PATH: ROOT}, {PATH: doc}, constants["python"],
+                    Allow.of(constants))
+    observed["closure_refused"] = [list(r) for r in found.refused]
+    observed["parity"] = "same" if _none(doc) == _none(yaml.load(text, Loader=yaml.BaseLoader)) else "different"
+    repositories = _repositories(doc)
+    observed["repositories_are_the_skill"] = bool(repositories) and all(r == skill for r in repositories)
+    pin = constants["action_allow"].get(UPLOAD)
+    action = yaml.safe_load(_content(gh, UPLOAD, "action.yml", pin)) if pin else {}
+    given = ((action or {}).get("inputs") or {}).get("if-no-files-found") or {}
+    observed["upload_pin"] = pin
+    observed["if_no_files_found_reads_error"] = "error" in re.split(r"[^a-z]+", str(given.get("description", "")).lower())
+    root = work / "docs"
+    for path, d in files.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_bytes(d)
+    r = subprocess.run([python, "-B", str(SCRIPT), "--folder", str(root)], capture_output=True, text=True, timeout=300)
+    observed["command"] = {"exit": r.returncode, "names": sorted({line.split(": ", 1)[0] for line in r.stdout.splitlines()})}
+    passed = (not observed["problems"] and w.set == 1 and not w.refused and not found.refused
+              and observed["parity"] == "same" and observed["repositories_are_the_skill"]
+              and observed["if_no_files_found_reads_error"] and r.returncode == 0)
+    return observed, passed
 
 
 def gh_api(path: str):
