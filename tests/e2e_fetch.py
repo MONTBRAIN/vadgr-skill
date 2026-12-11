@@ -217,7 +217,8 @@ class Overlay:
     def row_of(self, path: str) -> str:
         """The row of the question table a request belongs to. A tree is row 5 when a commit read
         by row 4 named it, else row 21; a pull request's commits are row 11 inside a unit, row 18
-        after the first history list outside one; a list of every repository is row 13 there."""
+        after the first history list outside one; a list of every repository is row 13 there. The
+        commit of a pull request's head is row 4 by its path."""
         m = re.fullmatch(r"repos/([^/]+/[^/?]+)(.*)", path)
         if m is None:
             return "other"
@@ -241,7 +242,9 @@ class Overlay:
                  (r"/tags\?.*", "15 tags" if later else "13 tags of every repository"),
                  (r"/releases\?.*", "16 releases" if later else "13 releases of every repository"),
                  (r"/actions/runs/[0-9]+/attempts/1", "24 first attempt"), (r"/actions/runs\?branch=.*", "22 runs of a tag"),
-                 (r"/actions/workflows/candidate\.yml/runs\?.*", "23 candidate runs"))
+                 (r"/actions/workflows/candidate\.yml/runs\?.*", "23 candidate runs"),
+                 (r"/pulls/[0-9]+", "29 the tip's pull request"), (r"/actions/runs\?head_sha=.*", "30 runs on a head"),
+                 (r"/actions/runs/[0-9]+/artifacts\?.*", "31 artifacts of a keyed run"))
         tree = re.fullmatch(r"/git/trees/([0-9a-f]{40})\?recursive=1", rest)
         if tree:
             return "5 tree of a read commit" if tree.group(1) in self._read_trees else "21 tree of a line commit"

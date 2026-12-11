@@ -1,12 +1,15 @@
 """The compute job of the verifying workflow: it holds no token and makes no request. Its only input
 is the fetch job's record; from it alone it builds what the gates of every considered pull request
-take, runs them all, chooses the merges, and writes one decision file.
+take, runs them all, chooses the merges, the one release step of each product and the CI re-runs,
+and writes one decision file. The brake and the releases are decided in every run, a pull request
+considered or not.
 
     python -B -m verify.compute --store DIR --record SHA --out FILE
                                 prints decision=<sha256>; exit 1 and no file when the run cannot be decided
 
 A failure every pull request shares, of the record, the owner's files or the ledger, ends the run.
-A failure of one pull request is an `unread` finding of that one, and the others are decided. The
+A failure of one pull request is an `unread` finding of that one, and the others are decided. A
+release that cannot be read is an `unread` entry, which holds the merges into its product. The
 merge reads neither the brake nor the freeze: those stop releases. Compute still reads both, so the
 release path reads them from the same decision. Every time is the run's start, so one record gives
 the same bytes each time."""
@@ -16,6 +19,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,25 +28,31 @@ from oracle.answers import PAGE, PAGES, body, listed
 from oracle.brake import Brake, brake
 from oracle.plans import RULING, iterations
 from oracle.read import PATCH_LOG, Inputs, compute as oracle_compute
-from oracle.signals import Repo
+from oracle.signals import START, Line, Repo, runs as listed_runs
 from verify import checks
 from verify.checks import Finding
 from verify.closure import bytes_of
 from verify.compare import compare, lines
 from verify.control import CEILING, LEVELS, MODE, Mode, ceiling_of, mode_of, settings, validate_constants, validate_hosts
-from verify.decision import Decision, dump
+from verify.candidates import ARCHITECTURES, WORKFLOW, first_keyed
+from verify.decision import ASSET, TAG, Decision, dump
 from verify.facts import Facts
 from verify.mode import modes as mode_table, open_iteration, read_facts
 from verify.pulls import Pull, considered, evidence_commit, folder, kind
 from verify.record import Record, read
 from verify.records import current, is_host_id, newest, parse_lines
-from verify.replay import Replay, listing, manifest, rows
+from verify.replay import Replay, history, listing, manifest, rows
 
 CONSTANTS, HOSTS, SETTINGS = "constants.json", "hosts.json", "authority/settings.json"
 CONTROL, LEDGER = "control", "ledger"
 HALT = "HALT"
 MERGE_LEVEL = "L3"
 TAKEN = "this run's merge into the documents is taken"
+RELEASE_LEVEL = "L4"         # the one ceiling at which a release step is made
+RERUN_LEVEL = "L1"           # the lowest ceiling at which a failed CI run is run again
+RERUNS = 2                   # the CI re-run cap of a head
+_FAILED_RUN = ("failure", "timed_out")
+_ARTIFACT = re.compile(r"release\.([0-9a-f]{64})\.(.*)", re.DOTALL)
 
 
 class _Get:
@@ -188,13 +198,12 @@ def _read_run(record: Record) -> Run:
         for number, head, ref in considered(listed(_Get(record), path), machine, branches[full]):
             run.pulls.append((role, Pull(full, number, head, ref, order)))
             order += 1
-    if run.pulls:
-        tip_files = run.files(docs, tips[docs])
-        run.plan = _document(tip_files, constants["plan"]["plans"])
-        run.patch_log = _document(tip_files, PATCH_LOG)
-        run.products = [Repo(full.rpartition("/")[2], full, f"refs/heads/{branches[full]}", "refs/tags/", branches[full])
-                        for full in products]
-        run.replay = Replay(record, run.products)
+    tip_files = run.files(docs, tips[docs])
+    run.plan = _document(tip_files, constants["plan"]["plans"])
+    run.patch_log = _document(tip_files, PATCH_LOG)
+    run.products = [Repo(full.rpartition("/")[2], full, f"refs/heads/{branches[full]}", "refs/tags/", branches[full])
+                    for full in products]
+    run.replay = Replay(record, run.products)
     return run
 
 
@@ -429,14 +438,286 @@ class _Reader:
         return checks.design_held(it, m.facts, self.run.mode, m.schedule)
 
 
+# -- the release path -------------------------------------------------------------------------
+
+class _NoCandidate(Exception):
+    """The tip fails a rule of a candidate: it is read, and there is nothing to release."""
+
+
+@dataclass
+class Release:
+    """One product's release entry of the decision, and the finding of each of its passing pull
+    requests it holds, or None."""
+    entry: dict
+    hold: str | None
+
+
+def _blocked(run: Run, brake: dict | None, continuity: str) -> str | None:
+    """Why no release write may be made in this run, or None: every check before a release write."""
+    if run.halt:
+        return "HALT"
+    if run.ceiling.level != RELEASE_LEVEL:
+        return f"the ceiling is {run.ceiling.level}"
+    if run.ceiling.frozen:
+        return "the ceiling is frozen"
+    if brake is None:
+        return "the brake cannot be read"
+    if brake["state"] != "off":
+        return "the brake is on"
+    if continuity != "none":
+        return "continuity is unread"
+    return None
+
+
+def releases(run: Run, brake: dict | None, continuity: str) -> list[Release]:
+    """At most one release step for each product, in the constants' order; a product that waits
+    holds no other."""
+    blocked = _blocked(run, brake, continuity)
+    order = [full for full in run.constants["repositories"].values() if full in run.settings["products"]]
+    return [_release(run, full, blocked) for full in order]
+
+
+def _release(run: Run, full: str, blocked: str | None) -> Release:
+    tip = run.tips[full]
+    entry = {"repo": full, "path": "tag", "commit": tip, "version": None, "pull": None, "step": "none", "state": "",
+             "runs": {a: None for a in ARCHITECTURES}, "assets": []}
+    try:
+        known = history(run.record, full)
+        if tip not in known:
+            raise ValueError(f"the tip {tip[:12]} of {full} is in no commit list read")
+        tree = known[tip].tree
+        path = f"repos/{full}/git/trees/{tree}?recursive=1"
+        if any(e[0] == WORKFLOW for e in listing(_ok(run.record, path), f"the tree of the tip of {full}")):
+            entry["path"] = "candidate"
+        try:
+            number, version, tags = _candidate(run, full, tip, tree)
+        except _NoCandidate as why:
+            entry["state"] = f"not a candidate: {why}"
+            return Release(entry, None)
+        entry["pull"], entry["version"] = number, version
+        started = _step(run, entry, tags)
+    except Exception as exc:     # a release that cannot be read holds the product's merges
+        unread = {**entry, "version": None, "pull": None, "step": "none", "runs": {a: None for a in ARCHITECTURES},
+                  "assets": [], "state": f"unread: {type(exc).__name__}: {exc}"}
+        return Release(unread, f"the release of {full} cannot be read")
+    if entry["step"] != "none" and blocked is not None:
+        entry.update(step="none", state=f"no release: {blocked}", assets=[])
+    finished = entry["state"] == "released" or entry["state"].startswith("refused")
+    hold = not finished and (blocked is None or started)
+    return Release(entry, f"the release of {entry['version']} on {tip[:12]} is not finished" if hold else None)
+
+
+def _candidate(run: Run, full: str, tip: str, tree: str) -> tuple[int, str, list]:
+    """The tip's pull request, the version it releases and the release tags; _NoCandidate when a
+    rule fails."""
+    record, get = run.record, _Get(run.record)
+    tags = [(t.get("name"), _at(t, "commit", "sha")) for t in listed(get, f"repos/{full}/tags?")]
+    tags = [(name, sha) for name, sha in tags if type(name) is str and TAG.match(name)]
+    repo = next(r for r in run.products if r.full == full)
+    if tip not in Line(repo, run.replay).since(START) and tip not in {sha for _, sha in tags}:
+        raise _NoCandidate("the tip is older than the oracle's start")
+    found = _ok(record, f"repos/{full}/commits/{tip}/pulls")
+    if not isinstance(found, list):
+        raise ValueError(f"the pull requests of the tip of {full} cannot be read")
+    if len(found) != 1:
+        raise _NoCandidate(f"{len(found)} pull requests of the tip")
+    number = found[0].get("number") if isinstance(found[0], dict) else None
+    if type(number) is not int or number <= 0:
+        raise ValueError("a pull request number that is not a whole number above 0")
+    pull = _ok(record, f"repos/{full}/pulls/{number}")
+    if not (type(pull.get("merged_at")) is str and _at(pull, "base", "ref") == run.branches[full]
+            and pull.get("merge_commit_sha") == tip):
+        raise _NoCandidate("the tip is not the merge commit of its pull request into the default branch")
+    head, ref = _at(pull, "head", "sha"), _at(pull, "head", "ref")
+    if type(head) is not str or type(ref) is not str:
+        raise ValueError("a pull request with no head")
+    k = kind(Pull(full, number, head, ref, 0), "product")
+    if k[0] not in ("item", "patch"):
+        raise _NoCandidate(f"a branch of kind {k[0]}")
+    by = pull.get("merged_by") if isinstance(pull.get("merged_by"), dict) else {}
+    if str(by.get("login")).casefold() == run.settings["owner"].casefold():
+        raise _NoCandidate("an owner merge")
+    if by.get("type") != "Bot":
+        raise _NoCandidate("a merge by an account that is not a bot")
+    if _at(_ok(record, f"repos/{full}/git/commits/{head}"), "tree", "sha") != tree:
+        raise _NoCandidate("the merged tree is not the tree of the head the gates checked")
+    version = _version(run, repo, k)
+    if any(name == version and sha != tip for name, sha in tags):
+        raise _NoCandidate(f"{version} is on another commit")
+    if any(name != version and _numbers(name) >= _numbers(version) for name, _ in tags):
+        raise _NoCandidate(f"{version} is not higher than every other release tag")
+    return number, version, tags
+
+
+def _at(obj, *keys: str):
+    for key in keys:
+        obj = obj.get(key) if isinstance(obj, dict) else None
+    return obj
+
+
+def _numbers(tag: str) -> tuple:
+    return tuple(int(n) for n in tag[1:].split("."))
+
+
+def _version(run: Run, repo: Repo, k: tuple) -> str:
+    """The release tag of the tip's branch: a patch branch's own version, or the item record's
+    minor when it is in its repository's column of the branch's iteration exactly once."""
+    what, phase, number, item, patch = k
+    if what == "patch":
+        version = patch
+    else:
+        try:
+            rec = current(run.records, item)
+        except ValueError:
+            rec = None
+        if rec is None or rec.repo != repo.full or (rec.phase, rec.iteration) != (phase, number):
+            raise _NoCandidate("no version")
+        column = [v for it in iterations(run.plan) if (it.phase, it.number) == (phase, number)
+                  for v in it.versions.get(repo.name, ())]
+        if column.count(rec.minor) != 1:
+            raise _NoCandidate("no version")
+        version = rec.minor
+    if not TAG.match(f"v{version}"):
+        raise _NoCandidate("no version")
+    return f"v{version}"
+
+
+def _step(run: Run, entry: dict, tags: list) -> bool:
+    """Fills the entry's step, state, runs and assets from what the API reports; whether a keyed
+    run or the tag exists for the tip."""
+    get, full, tip, version = _Get(run.record), entry["repo"], entry["commit"], entry["version"]
+    tagged = (version, tip) in tags
+    published = any(r.get("tag_name") == version and r.get("draft") is False
+                    for r in listed(get, f"repos/{full}/releases?"))
+    if entry["path"] == "tag":
+        if tagged and published:
+            entry["state"] = "released"
+        elif not tagged:
+            entry.update(step="tag", state=f"{version} is not tagged")
+        else:
+            on = listed_runs(get, full, branch=version)
+            if not on:
+                entry["state"] = f"waiting: no run on {version} since the tag"
+            elif any(r.get("status") != "completed" for r in on):
+                entry["state"] = "waiting: the release workflow runs"
+            elif not any(r.get("conclusion") == "success" for r in on):
+                entry["state"] = "refused: the release workflow failed"
+            else:
+                entry["state"] = f"waiting: a run on {version} passed and no release is published"
+        return tagged
+    found = listed_runs(get, full, workflow="candidate.yml")
+    keyed = {a: first_keyed(found, tip, a) for a in ARCHITECTURES}
+    for a, r in keyed.items():
+        if r is not None and (type(r.get("id")) is not int or r["id"] <= 0):
+            raise ValueError("a candidate run whose id is not a whole number above 0")
+    entry["runs"] = {a: (r["id"] if r is not None else None) for a, r in keyed.items()}
+    missing = [a for a, r in keyed.items() if r is None]
+    if tagged and published:
+        entry["state"] = "released"
+    elif missing:
+        entry.update(step="dispatch", state=f"no keyed run on {tip[:12]} for {', '.join(missing)}")
+    elif any(r.get("status") != "completed" for r in keyed.values()):
+        entry["state"] = "waiting: the candidate runs"
+    elif any(not (r.get("run_attempt") == 1 and r.get("conclusion") == "success") for r in keyed.values()):
+        entry["state"] = "refused: the candidate failed"
+    else:
+        pairs, why = _assets(get, full, [r["id"] for r in keyed.values()])
+        if why:
+            entry["state"] = f"refused: {why}"
+        elif not tagged:
+            entry.update(step="tag", state="both candidate runs passed with their assets", assets=pairs)
+        else:
+            entry.update(step="publish", state=f"{version} is on the tip and its release is not published", assets=pairs)
+    return tagged or any(r is not None for r in keyed.values())
+
+
+def _assets(get: _Get, full: str, ids: list) -> tuple[list, str]:
+    """The sorted (asset name, sha256) pairs the keyed runs' `release.` artifacts name, or why there
+    are none to release."""
+    pairs: dict = {}
+    for run_id in ids:
+        for artifact in _artifacts(get, full, run_id):
+            name = artifact.get("name") if isinstance(artifact, dict) else None
+            if type(name) is not str:
+                raise ValueError("an artifact with no name")
+            if not name.startswith("release."):
+                continue
+            named = _ARTIFACT.fullmatch(name)
+            if named is None or not ASSET.match(named.group(2)):
+                return [], "the candidate gave an artifact whose name cannot be read"
+            if pairs.setdefault(named.group(2), named.group(1)) != named.group(1):
+                return [], f"two hashes for {named.group(2)}"
+    if not pairs:
+        return [], "the candidate gave no asset"
+    return [[name, pairs[name]] for name in sorted(pairs)], ""
+
+
+def _artifacts(get: _Get, full: str, run_id: int) -> list:
+    path = f"repos/{full}/actions/runs/{run_id}/artifacts?"
+    found: list = []
+    for page in range(1, PAGES + 1):
+        some = body(get, f"{path}per_page={PAGE}&page={page}")
+        rows_ = some.get("artifacts") if isinstance(some, dict) else None
+        if not isinstance(rows_, list):
+            raise ValueError(f"{path} cannot be read")
+        found += rows_
+        if len(rows_) < PAGE:
+            return found
+    raise ValueError(f"{path} has more than {PAGES} pages")
+
+
+# -- the CI re-runs ---------------------------------------------------------------------------
+
+def reruns(run: Run, entries: list[Entry]) -> list[dict]:
+    """A re-run of the failed run with the lowest id for each pull request whose findings are only
+    the CI row's, one refused and none waiting or unread, while its head is below the cap. The count
+    is read from the API: the attempts past the first of every run on the head."""
+    if run.halt or LEVELS.index(run.ceiling.level) < LEVELS.index(RERUN_LEVEL):
+        return []
+    out, seen = [], set()
+    for e in entries:
+        found = [(f.gate, f.kind) for f in e.findings]
+        if (not found or any(gate != "ci" for gate, _ in found) or ("ci", "refused") not in found
+                or any(k in ("wait", "unread") for _, k in found) or (e.pull.repo, e.pull.head) in seen):
+            continue
+        try:
+            one = _rerun(run, e)
+        except Exception:      # a reading that fails gives no re-run
+            continue
+        if one is not None:
+            seen.add((e.pull.repo, e.pull.head))
+            out.append(one)
+    return out
+
+
+def _rerun(run: Run, e: Entry) -> dict | None:
+    full, head = e.pull.repo, e.pull.head
+    defined = {path for path in run.files(full, run.tips[full]) if path.startswith(".github/workflows/")}
+    found = listed_runs(_Get(run.record), full, head_sha=head)
+    if not all(type(r.get("run_attempt")) is int and r["run_attempt"] >= 1 and type(r.get("id")) is int for r in found):
+        raise ValueError("a run whose attempt or id is not a whole number")
+    if sum(r["run_attempt"] - 1 for r in found) >= RERUNS:
+        return None
+    failed = [r for r in found if r.get("path") in defined and r.get("status") == "completed"
+              and r.get("conclusion") in _FAILED_RUN]
+    if not failed:
+        return None
+    first = min(failed, key=lambda r: r["id"])
+    return {"repo": full, "number": e.pull.number, "head": head, "run": first["id"], "attempt": first["run_attempt"]}
+
+
 # -- the selection ----------------------------------------------------------------------------
 
-def select(entries: list[Entry], docs: str, halt: bool, level: str) -> list[dict]:
+def select(entries: list[Entry], docs: str, halt: bool, level: str, held: dict | None = None) -> list[dict]:
     """The merges, in order, and a `held` finding for each passing pull request that does not merge.
-    Every passing pull request outside the documents merges, but a product whose evidence is the head
-    of an open evidence pull request merges only with it. One merge goes into the documents, last:
-    the first passing lone evidence pull request, else the first such pair's evidence, else the first
+    A passing product pull request whose product's release `held` names waits for it first. Every
+    passing pull request outside the documents merges, but a product whose evidence is the head of an
+    open evidence pull request merges only with it. One merge goes into the documents, last: the
+    first passing lone evidence pull request, else the first such pair's evidence, else the first
     passing design or other documents pull request."""
+    for e in entries:
+        if not e.findings and e.role == "product" and e.pull.repo in (held or {}):
+            e.findings.append(Finding("merge", "held", held[e.pull.repo]))
     passing = [e for e in entries if not e.findings]
     ok = {id(e) for e in passing}
 
@@ -507,19 +788,18 @@ def decide_run(run: Run) -> Decision:
     ceiling = {"level": run.ceiling.level, "frozen": run.ceiling.frozen, "why": run.ceiling.why}
     machine = run.hosts["machine_account"]
     bases = {full: {"branch": run.branches[full], "tip": run.tips[full]} for full in run.branches}
-    if not run.pulls:
-        return Decision(record.digest, dict(record.run), record.skill, run.control, run.halt, ceiling,
-                        {"record": run.mode.mode, "open": None, "why": run.mode.why}, None,
-                        "no pull request is considered, so the oracle is not read", [], machine, bases, [], [])
-    modes = _modes(run)
     brake_, brake_why = _brake(run)
+    continuity = "unread" if any(r.kind == "continuity" for r in run.records) else "none"
+    found = releases(run, brake_, continuity)
+    modes = _modes(run) if run.pulls else _Modes()
     reader = _Reader(run, modes)
     entries = [reader.entry(role, p) for role, p in run.pulls]
-    merges = select(entries, run.docs, run.halt, run.ceiling.level)
+    again = reruns(run, entries)
+    merges = select(entries, run.docs, run.halt, run.ceiling.level, {r.entry["repo"]: r.hold for r in found if r.hold})
     why = "; ".join(w for w in (run.mode.why, modes.why) if w)
     return Decision(record.digest, dict(record.run), record.skill, run.control, run.halt, ceiling,
                     {"record": run.mode.mode, "open": modes.open_name, "why": why}, brake_, brake_why,
-                    [_pull(e) for e in entries], machine, bases, [], merges)
+                    [_pull(e) for e in entries], machine, bases, [], merges, [r.entry for r in found], continuity, again)
 
 
 def decide(record: Record) -> Decision:

@@ -5,13 +5,16 @@ It parses no file an agent can write. It reads the API's answers, and three file
 branch that only the owner writes, each with the validator its hosts use. A question is built only
 from a whole number, an object id, a repository the constants name, a release tag, a default
 branch GitHub gives in the branch pattern, or a fixed literal; whether to ask also depends on a
-login equal to the machine account, a path or branch of a fixed full pattern, and a time against
-the oracle's start. Every other file it reads it stores without reading. It asks a superset of the
+login equal to the machine account, a path or branch of a fixed full pattern, a time against the
+oracle's start, and, for a candidate run, a field equal to an object id the run read and a title of
+a fixed literal joined with that id and an architecture. Every other file it reads it stores
+without reading. It asks a superset of the
 oracle's and the mode's questions instead of running them, and pages each list with the oracle's
 own helpers, so the compute job's replay fails closed on any question the record lacks.
 
-The questions of the whole run come first: the documents' tip, the oracle and the mode. Then each
-repository's base and each considered pull request is read as a unit with a budget of its own. A
+The questions of the whole run come first: the documents' tip and the oracle with the rows of the
+release path in every run, then the mode when a pull request is considered. Then each repository's
+base and each considered pull request is read as a unit with a budget of its own. A
 unit that passes it, or meets a reading error, stops; the record names its pull requests as not
 fetched whole, and the run goes on. Of each tree a unit reads only the blobs `chosen` names; the
 rest stay in the manifest by path, mode and blob id.
@@ -38,6 +41,7 @@ from oracle.plans import RULING
 from oracle.read import PATCH_LOG
 from oracle.signals import START, Line, Repo
 from verify import api, closure, pulls, registries, runbooks
+from verify.candidates import ARCHITECTURES, WORKFLOW, first_keyed
 from verify.control import settings, validate_constants, validate_hosts
 from verify.facts import wanted
 from verify.guard import default_branch, first_attempt_at_tip, head
@@ -49,7 +53,7 @@ CONSTANTS, HOSTS, SETTINGS = "constants.json", "hosts.json", "authority/settings
 OWNER_FILES = (CONSTANTS, HOSTS, SETTINGS, "authority/ceiling.json", "authority/mode.json")
 CONTROL, LEDGER = "control", "ledger"
 EVIDENCE = "e2e_evidence/"
-_CANDIDATE = ".github/workflows/candidate.yml"
+_CANDIDATE = WORKFLOW
 _ENV = ("GITHUB_RUN_ATTEMPT", "GITHUB_REPOSITORY", "GITHUB_SHA", "GITHUB_RUN_ID")
 ITEM = re.compile(r"\Avadgr/([0-9]+)\.([0-9]+)/(.+)\Z")     # the oracle's and the mode's iteration branch
 _RUN_ID = re.compile(r"[0-9]{1,18}")
@@ -199,7 +203,8 @@ class _Job:
         return found
 
     def cut(self, path: str, field: str | None = None) -> None:
-        """Pages of a list to a short page; past page 20 a list of check runs fails, any other is cut."""
+        """Pages of a list to a short page; past page 20 a list read by a field, of check runs or of
+        artifacts, fails, and any other is cut."""
         for page in range(1, PAGES + 1):
             body = self.rec.ask(f"{path}per_page={PAGE}&page={page}").body
             rows = body.get(field) if field and isinstance(body, dict) else body
@@ -245,6 +250,7 @@ class _Job:
             else:
                 self.cut(path, None if how == "cut" else how)
         self.rec.listed(f"repos/{full}/pulls/{number}/reviews?")
+        signals.runs(self.rec, full, head_sha=head)
 
     def units(self, considered: list[tuple[str, int, str]], until: float) -> None:
         """In the order of row 10: each repository's base, then each of its pull requests."""
@@ -277,7 +283,8 @@ class _Job:
 
         line = Line(repo, Replay(self.rec.held(), [repo])).since(START)
         tip_tree = self.listing(full, of(tip).tree)
-        for commit in dict.fromkeys(line + [c for _, c in released]):
+        pulled = dict.fromkeys(line + [c for _, c in released])
+        for commit in pulled:
             self.rec.ask(f"repos/{full}/commits/{commit}/pulls")
             self.listing(full, of(commit).tree)
             if of(commit).parents:
@@ -293,10 +300,31 @@ class _Job:
                     self.rec.listed(f"repos/{full}/pulls/{number}/files?")
         for name, _ in released:
             signals.runs(self.rec, full, branch=name)
+        candidates = []
         if any(path == _CANDIDATE for path, *_ in tip_tree):
-            for run in signals.runs(self.rec, full, workflow="candidate.yml"):
+            candidates = signals.runs(self.rec, full, workflow="candidate.yml")
+            for run in candidates:
                 if run.get("status") == "completed" and _number(run.get("run_attempt")) > 1:
                     self.rec.ask(f"repos/{full}/actions/runs/{_number(run.get('id'))}/attempts/1")
+        if tip in pulled:
+            self.tip_pull(full, tip)
+        for architecture in ARCHITECTURES:
+            run = first_keyed(candidates, tip, architecture)
+            if run is not None:
+                self.cut(f"repos/{full}/actions/runs/{_number(run.get('id'))}/artifacts?", "artifacts")
+
+    def tip_pull(self, full: str, tip: str) -> None:
+        """The one pull request of the tip, by its number, and the commit of its head; nothing when
+        the tip has no pull request or more than one."""
+        path = f"repos/{full}/commits/{tip}/pulls"
+        rows = self.rec.ask(path).body
+        if not isinstance(rows, list):
+            raise ValueError(f"{path} cannot be read")
+        if len(rows) == 1:
+            number = _number(_field(rows[0], "number"))
+            path = f"repos/{full}/pulls/{number}"
+            head = _object(_field(_ok(self.rec.ask(path), path), "head", "sha"))
+            self.rec.ask(f"repos/{full}/git/commits/{head}")
 
     def mode(self) -> None:
         for full in (self.docs, *self.products):
@@ -325,10 +353,10 @@ def fetch(env: Mapping[str, str], store: Path, now: str, get: Callable = api.get
     job.repositories()
     job.ledger()
     considered = job.considered()
+    job.documents()
+    for full in job.products:
+        job.oracle(full)
     if considered:
-        job.documents()
-        for full in job.products:
-            job.oracle(full)
         job.mode()
         job.units(considered, start + UNITS_FOR_S)
     run = {"repository": docs, "id": int(env["GITHUB_RUN_ID"]), "attempt": 1, "sha": env["GITHUB_SHA"], "started": now}

@@ -220,17 +220,19 @@ class PureTests(unittest.TestCase):
         self.assertNotIn("subprocess", found)
         self.assertEqual(self.closure_of("verify/guard.py"), ["verify/__init__.py", "verify/api.py", "verify/guard.py"])
 
-    def test_the_act_job_imports_the_api_the_decision_the_guard_and_the_verdict_alone(self):
+    def test_the_act_job_imports_the_api_the_candidates_the_decision_the_guard_and_the_verdict_alone(self):
         found = self.modules_of("act.py")
         outside = {m for m in found if m.partition(".")[0] not in sys.stdlib_module_names}
-        self.assertEqual(outside, {"verify.api", "verify.decision", "verify.guard", "verify.verdict"})
+        self.assertEqual(outside, {"verify.api", "verify.candidates", "verify.decision", "verify.guard", "verify.verdict"})
+        self.assertEqual({m for m in self.modules_of("candidates.py") if m.partition(".")[0] not in sys.stdlib_module_names},
+                         set())
         for name in ("act.py", "guard.py"):
             names = {m.split(".")[-1] for m in self.modules_of(name)}
             for other in ("fetch", "compute", "checks", "closure", "compare", "replay", "record", "oracle", "subprocess"):
                 self.assertNotIn(other, names, f"{name} imports {other}")
         self.assertEqual(self.closure_of("verify/act.py"),
-                         ["verify/__init__.py", "verify/act.py", "verify/api.py", "verify/decision.py", "verify/guard.py",
-                          "verify/verdict.py"])
+                         ["verify/__init__.py", "verify/act.py", "verify/api.py", "verify/candidates.py", "verify/decision.py",
+                          "verify/guard.py", "verify/verdict.py"])
 
     def test_every_import_of_oracle_names_the_standard_library_or_oracle(self):
         found = self.imports("oracle")

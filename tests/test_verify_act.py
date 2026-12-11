@@ -10,6 +10,7 @@ import os
 import re
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -73,10 +74,12 @@ class ActCase(unittest.TestCase):
         env = {"GITHUB_RUN_ATTEMPT": "1", "GITHUB_REPOSITORY": DOCS, "GITHUB_SHA": self.w.docs.tip(), "GITHUB_RUN_ID": "7"}
         return {**env, **changes}
 
-    def decided(self):
+    def decided(self, releases: bool = False):
+        """The decision of the world; with the compute job's release entries only when asked, so a
+        test of the merges reads the merges' lines alone."""
         d = decide(self.w.fetched(self.gh, self.store()))
         self.gh.log.clear()
-        return d
+        return d if releases else replace(d, releases=[])
 
     def acted(self, d, env=None, get=None) -> list:
         env = env or self.env()
@@ -114,27 +117,22 @@ class ActCase(unittest.TestCase):
 # -- the closed list ---------------------------------------------------------------------------------
 
 class WriteListTests(ActCase):
-    def test_writes_holds_the_merge_alone_and_its_pattern_is_exact(self):
-        self.assertEqual(A.WRITES, (("PUT", A.MERGE),))
+    def test_writes_holds_the_five_pairs_and_the_merge_pattern_is_exact(self):
+        self.assertEqual(A.WRITES, (("PUT", A.MERGE), ("POST", A.DISPATCH), ("POST", A.TAG), ("PATCH", A.PUBLISH),
+                                    ("POST", A.RERUN)))
         self.assertTrue(A.MERGE.fullmatch(f"repos/{VADGR}/pulls/5/merge"))
         for path in (f"repos/{VADGR}/pulls/5/merge/x", f"repos/{VADGR}/pulls/0/merge", f"repos/{VADGR}/issues/5/comments",
                      f"repos/{VADGR}/pulls/5", "repos/o/r/x/pulls/5/merge", f"repos/{VADGR}/pulls/05/merge"):
             with self.subTest(path=path):
                 self.assertIsNone(A.MERGE.fullmatch(path))
 
-    def test_under_writes_every_other_write_function_raises_and_sends_nothing(self):
+    def test_under_writes_the_check_run_raises_and_sends_nothing(self):
         api.limit(A.WRITES)
         repos = {"d": DOCS, "p": VADGR}
-        calls = {"tag": lambda: api.tag(lambda: True, repos, VADGR, "v0.7.0", self.w.head),
-                 "dispatch": lambda: api.dispatch(lambda: True, repos, VADGR, "main"),
-                 "rerun": lambda: api.rerun(lambda: True, repos, VADGR, 5),
-                 "check_run": lambda: api.check_run(lambda: True, repos, VADGR, self.w.head, "success", "t", "s")}
-        for name, call in calls.items():
-            with self.subTest(write=name), self.assertRaises(ValueError):
-                call()
+        with self.assertRaises(ValueError):
+            api.check_run(lambda: True, repos, VADGR, self.w.head, "success", "t", "s")
         for method, path in (("PUT", f"repos/{DOCS}/issues/9/comments"), ("POST", self.put(VADGR, 5)),
-                             ("DELETE", self.put(VADGR, 5)), ("PATCH", f"repos/{VADGR}/pulls/5"),
-                             ("POST", f"repos/{VADGR}/git/refs")):
+                             ("DELETE", self.put(VADGR, 5)), ("PATCH", f"repos/{VADGR}/pulls/5")):
             with self.subTest(method=method, path=path), self.assertRaises(ValueError):
                 api._request(method, path, {})
         self.assertEqual(self.gh.log, [])
@@ -165,7 +163,7 @@ class WriteListTests(ActCase):
         self.assertEqual(self.gh.log[0], ("LIMIT", ""))
         self.assertGreater(len(self.gh.log), 1)
 
-    def test_act_takes_get_limit_and_merge_alone_from_the_api_module(self):
+    def test_act_takes_get_limit_and_the_five_writes_alone_from_the_api_module(self):
         tree = ast.parse((SKILL_ROOT / "verify" / "act.py").read_text(encoding="utf-8"))
         names = set()
         for node in ast.walk(tree):
@@ -175,10 +173,43 @@ class WriteListTests(ActCase):
                 self.assertNotIn("api", {a.name for a in node.names})
             elif isinstance(node, ast.Import):
                 self.assertNotIn("verify.api", {a.name for a in node.names})
-        self.assertEqual(names, {"get", "limit", "merge"})
+        self.assertEqual(names, {"get", "limit", "merge", "dispatch", "tag", "publish", "rerun"})
 
 
 # -- the run -----------------------------------------------------------------------------------------
+
+class ReleaseWriteListTests(ActCase):
+    """The release writes the list allows, and every other write it refuses before any request."""
+
+    def test_each_of_the_five_writes_passes_the_list(self):
+        api.limit(A.WRITES)
+        repos = {"d": DOCS, "p": VADGR}
+        api.merge(lambda: True, repos, VADGR, 5, self.w.head)
+        api.dispatch(lambda: True, repos, VADGR, "main", "x64")
+        api.tag(lambda: True, repos, VADGR, "v0.7.0", self.w.tip)
+        api.publish(lambda: True, repos, VADGR, 123456789012345678)
+        api.rerun(lambda: True, repos, VADGR, 987654321)
+        self.assertEqual(self.gh.writes(), [
+            ("PUT", self.put(VADGR, 5)), ("POST", f"repos/{VADGR}/actions/workflows/candidate.yml/dispatches"),
+            ("POST", f"repos/{VADGR}/git/refs"), ("PATCH", f"repos/{VADGR}/releases/123456789012345678"),
+            ("POST", f"repos/{VADGR}/actions/runs/987654321/rerun-failed-jobs")])
+
+    def test_a_release_creation_deletion_asset_change_run_cancel_pull_request_change_or_other_dispatch_is_refused(self):
+        api.limit(A.WRITES)
+        for method, path in (("POST", f"repos/{VADGR}/releases"), ("DELETE", f"repos/{VADGR}/releases/5"),
+                             ("POST", f"repos/{VADGR}/releases/5/assets"), ("PATCH", f"repos/{VADGR}/releases/assets/5"),
+                             ("DELETE", f"repos/{VADGR}/releases/assets/5"), ("POST", f"repos/{VADGR}/actions/runs/5/cancel"),
+                             ("POST", f"repos/{VADGR}/actions/runs/5/force-cancel"), ("PATCH", f"repos/{VADGR}/pulls/5"),
+                             ("POST", f"repos/{VADGR}/actions/workflows/release.yml/dispatches"),
+                             ("POST", f"repos/{VADGR}/actions/runs/5/rerun"), ("PATCH", f"repos/{VADGR}/git/refs/tags/v0.7.0"),
+                             ("DELETE", f"repos/{VADGR}/git/refs/tags/v0.7.0"), ("POST", f"repos/{VADGR}/git/refs/tags/v0.7.0"),
+                             ("POST", f"repos/{VADGR}/git/refs/heads/main"), ("PATCH", f"repos/{VADGR}/releases/0"),
+                             ("PATCH", f"repos/{VADGR}/releases/1234567890123456789"),
+                             ("POST", f"repos/{VADGR}/actions/runs/0/rerun-failed-jobs")):
+            with self.subTest(method=method, path=path), self.assertRaises(ValueError):
+                api._request(method, path, {})
+        self.assertEqual(self.gh.log, [])
+
 
 class SameRunTests(ActCase):
     def test_a_file_whose_sha256_is_not_the_one_given_exits_1_with_no_request(self):

@@ -359,15 +359,14 @@ class LedgerTests(FetchCase):
 
 
 class IdleTests(FetchCase):
-    LATER = ("/pulls/", "codeowners", "commits?sha=", "/tags?", "/releases?", "state=closed", "/actions/",
-             "state=all", "/rules/", "/check-runs")
+    UNITS = ("/pulls/5/", "codeowners", "state=all", "/rules/", "/check-runs", "/reviews?", "head_sha=")
 
-    def test_an_idle_run_asks_rows_1_to_10_and_the_control_and_ledger_trees_and_blobs_only(self):
+    def test_an_idle_run_asks_the_documents_and_the_oracle_and_no_mode_row_and_no_unit(self):
         record = self.fetched()
-        self.assertEqual(len(self.gh.asked), 22)
-        self.assertEqual(len(record.rows), 22)
-        self.assertEqual([p for p in self.gh.asked if any(k in p for k in self.LATER)], [])
-        self.assertNotIn(f"repos/{DOCS}/git/commits/{self.w['docs_tip']}", self.asked())
+        self.assertEqual([p for p in self.gh.asked if any(k in p for k in self.UNITS)], [])
+        for path in (f"repos/{DOCS}/git/commits/{self.w['docs_tip']}", f"repos/{DOCS}/git/blobs/{self.blob_of(PLAN)}",
+                     f"repos/{DOCS}/git/blobs/{self.blob_of(PATCHES)}"):
+            self.assertIn(path, self.asked())
         self.assertEqual(record.skill, self.w["skill"])
         self.assertEqual({p for p in self.gh.asked if OPEN in p},
                          {f"repos/{full}/{OPEN}per_page=100&page=1" for full in (DOCS, SKILL, VADGR)})
@@ -402,10 +401,15 @@ class PullTests(FetchCase):
             self.assertNotIn(f"repos/{VADGR}/pulls/{number}/commits?per_page=100&page=1", self.asked())
             self.assertNotIn(f"repos/{VADGR}/git/commits/{sha}", self.asked())
 
-    def test_a_strangers_pull_request_asks_nothing(self):
-        self.consider(login="someone")
+    def test_a_strangers_pull_request_asks_what_an_idle_run_asks(self):
         self.fetched()
-        self.assertEqual(len(self.gh.asked), 22)
+        idle = list(self.gh.asked)
+        self.gh = github(self.w)
+        self.consider(login="someone")
+        store = Path(tempfile.mkdtemp())
+        self.addCleanup(discard, store)
+        self.fetched(store)
+        self.assertEqual(self.gh.asked, idle)
 
     def test_a_number_or_head_of_another_shape_ends_the_run(self):
         for row in ({"number": "5"}, {"number": 0}, {"number": True}, {"number": -1}):
@@ -655,11 +659,11 @@ class UnitTests(FetchCase):
 
     def test_a_retry_that_passes_the_requests_left_stops_the_unit_with_requests(self):
         self.consider()
-        with mock.patch.object(record_module, "UNIT_REQUESTS", 6):     # the pull unit's requests exactly
+        with mock.patch.object(record_module, "UNIT_REQUESTS", 7):     # the pull unit's requests exactly
             self.assertEqual(self.quiet()[0].unfetched, {})
             self.gh = github(self.w)
             self.consider()
-            last = f"repos/{VADGR}/pulls/5/reviews?per_page=100&page=1"     # the unit's last request
+            last = f"repos/{VADGR}/actions/runs?head_sha={self.w['head']}&per_page=100&page=1"     # the unit's last request
             self.gh.faults[last] = [(502, {"message": "x"})]
             store = Path(tempfile.mkdtemp())
             self.addCleanup(discard, store)
@@ -835,8 +839,8 @@ class OrderTests(FetchCase):
         """The row of the table a question belongs to, in the order the job asks the rows; None for a
         commit, tree or blob, which several rows ask. Rows 7 and 8, and 25 and 26, are asked in pairs
         for each repository, so each pair has one rank. The rows of a unit come after the run-wide
-        part: the base's code owners errors, then the pull request's commits and the answers of
-        `wanted`."""
+        part: the base's code owners errors, then the pull request's commits, the answers of
+        `wanted`, its reviews and, last, the runs on its head."""
         tip = self.w["docs_tip"]
         exact = {f"repos/{DOCS}": 1, f"repos/{DOCS}/git/ref/heads/main": 2, f"repos/{DOCS}/git/ref/heads/control": 3,
                  f"repos/{SKILL}": 7, f"repos/{VADGR}": 7, f"repos/{SKILL}/git/ref/heads/main": 7,
@@ -848,7 +852,7 @@ class OrderTests(FetchCase):
                    ("/commits?sha=", 14), ("/tags?", 15), ("/releases?", 16), ("/pulls", 17), (CLOSED, 18),
                    ("/pulls/3/commits?", 19), ("/pulls/3/files?", 20), ("/actions/runs?branch=", 21),
                    ("/candidate.yml/runs?", 22), ("/attempts/1", 23), (ALL, 24), ("/reviews?", 24),
-                   ("/pulls/5/reviews?", 33))
+                   ("/pulls/5/reviews?", 33), ("/actions/runs?head_sha=", 34))
         found = [r for key, r in ordered if (path.endswith(key) if key == "/pulls" else key in path)]
         return found[-1] if found and not path.startswith(f"repos/{DOCS}/git/commits/{tip}") else None
 
@@ -857,7 +861,7 @@ class OrderTests(FetchCase):
         self.fetched()
         ranks = [(r, p) for p in self.gh.asked if (r := self.rank(p)) is not None]
         self.assertEqual([r for r, _ in ranks], sorted(r for r, _ in ranks), [p for _, p in ranks])
-        self.assertEqual({r for r, _ in ranks}, {1, 2, 3, 7, 9, 10, 13.5, *range(14, 25), 30, 31, 32, 33})
+        self.assertEqual({r for r, _ in ranks}, {1, 2, 3, 7, 9, 10, 13.5, *range(14, 25), 30, 31, 32, 33, 34})
         for full in (SKILL, VADGR):
             pair = [p for p in self.gh.asked if p in (f"repos/{full}", f"repos/{full}/git/ref/heads/main")]
             self.assertEqual(pair, [f"repos/{full}", f"repos/{full}/git/ref/heads/main"])
@@ -874,7 +878,8 @@ class OrderTests(FetchCase):
         tip = (f"repos/{DOCS}/git/commits/{self.w['docs_tip']}", f"repos/{DOCS}/git/blobs/{self.blob_of(PLAN)}",
                f"repos/{DOCS}/git/blobs/{self.blob_of(PATCHES)}")
         wide = [n for n, p in enumerate(asked)
-                if p in tip or any(k in p for k in ("/commits?sha=", "/tags?", "/releases?", CLOSED, "/actions/", ALL))
+                if p in tip or any(k in p for k in ("/commits?sha=", "/tags?", "/releases?", CLOSED, ALL))
+                or ("/actions/" in p and "head_sha=" not in p)
                 or ("/reviews?" in p and "/pulls/5/" not in p)]
         self.assertGreater(len(wide), 10)
         self.assertLess(max(wide), first)
@@ -934,6 +939,151 @@ class FetchRowTests(FetchCase):
             self.fetched()
         self.assertEqual(spy.call_count, 3)
         self.assertEqual({c.args[1] for c in spy.call_args_list}, {BOT})
+
+
+class FetchReleaseRowTests(FetchCase):
+    """The rows of the release path: the tip's one pull request, the commit of its head, the runs on
+    the head of each considered pull request, and the artifacts of the first keyed candidate run of
+    each architecture. The documents and the oracle are read in every run; the mode, the units and
+    the runs on a head only for a considered pull request."""
+
+    CANDIDATES = f"repos/{VADGR}/actions/workflows/candidate.yml/runs?created=%3E%3D2026-12-05&"
+
+    def tip_pulls(self, rows: list) -> None:
+        """Row 20's answer for the tip, and row 29's for each of its pull requests."""
+        self.gh.fixture[f"repos/{VADGR}/commits/{self.w['c5']}/pulls"] = rows
+        for row in rows:
+            self.gh.fixture[f"repos/{VADGR}/pulls/{row['number']}"] = row
+
+    def merged(self, number: int = 9, head: str | None = None) -> dict:
+        return {"number": number, "merged_by": {"login": "release[bot]", "type": "Bot"}, "merge_commit_sha": self.w["c5"],
+                "base": {"ref": "main"}, "head": {"ref": "vadgr/4.2/x", "sha": head or self.w["head"]}}
+
+    def keyed(self, run: int, number: int, architecture: str = "x64", **changes) -> dict:
+        tip = self.w["c5"]
+        return {"id": run, "run_number": number, "run_attempt": 1, "head_sha": tip, "status": "completed",
+                "conclusion": "success", "created_at": "2026-12-08T00:00:00Z", "path": ".github/workflows/candidate.yml",
+                "event": "workflow_dispatch", "display_title": f"candidate {tip} {architecture}", **changes}
+
+    def with_runs(self, *runs: dict) -> None:
+        self.gh.runs[self.CANDIDATES] = list(self.gh.runs[self.CANDIDATES]) + list(runs)
+
+    def artifacts(self, run: int, page: int = 1) -> str:
+        return f"repos/{VADGR}/actions/runs/{run}/artifacts?per_page=100&page={page}"
+
+    def asked_artifacts(self) -> set[int]:
+        return {int(p.split("/runs/")[1].split("/")[0]) for p in self.gh.asked if "/artifacts?" in p}
+
+    def test_with_no_pull_considered_the_documents_and_the_oracle_are_read_and_no_mode_row_or_head_runs(self):
+        self.fetched()
+        asked = self.asked()
+        tip = self.w["c5"]
+        for path in (f"repos/{DOCS}/git/blobs/{self.blob_of(PLAN)}", f"repos/{DOCS}/git/blobs/{self.blob_of(PATCHES)}",
+                     f"repos/{VADGR}/commits?sha={tip}&per_page=100&page=1", f"repos/{VADGR}/tags?per_page=100&page=1",
+                     f"repos/{VADGR}/releases?per_page=100&page=1", f"repos/{VADGR}/{CLOSED}per_page=100&page=1",
+                     f"repos/{VADGR}/pulls/3/commits?per_page=100&page=1", f"repos/{VADGR}/pulls/3/files?per_page=100&page=1",
+                     f"repos/{VADGR}/commits/{tip}/pulls", f"repos/{VADGR}/actions/runs?branch=v0.7.0&per_page=100&page=1",
+                     f"{self.CANDIDATES}per_page=100&page=1", f"repos/{VADGR}/actions/runs/41/attempts/1"):
+            self.assertIn(path, asked)
+        self.assertEqual([p for p in self.gh.asked if ALL in p or "/reviews?" in p or "head_sha=" in p], [])
+
+    def test_row_29_is_asked_for_the_one_pull_request_of_the_tip_and_row_32_for_its_head(self):
+        self.tip_pulls([self.merged()])
+        record = self.fetched()
+        for path in (f"repos/{VADGR}/pulls/9", f"repos/{VADGR}/git/commits/{self.w['head']}"):
+            with self.subTest(path=path):
+                self.assertEqual(self.gh.asked.count(path), 1)
+                self.assertIn(path, {r.path for r in record.rows})
+        self.assertLess(self.gh.asked.index(f"repos/{VADGR}/pulls/9"),
+                        self.gh.asked.index(f"repos/{VADGR}/git/commits/{self.w['head']}"))
+
+    def test_no_row_29_or_32_unless_row_20_gives_exactly_one_pull_request_for_the_tip(self):
+        for rows in ([], [self.merged(9), self.merged(10)]):
+            with self.subTest(count=len(rows)):
+                self.gh = github(self.w)
+                self.tip_pulls(rows)
+                store = Path(tempfile.mkdtemp())
+                self.addCleanup(discard, store)
+                self.fetched(store)
+                self.assertEqual([p for p in self.gh.asked if re.fullmatch(rf"repos/{VADGR}/pulls/[0-9]+", p)], [])
+                self.assertNotIn(f"repos/{VADGR}/git/commits/{self.w['head']}", self.asked())
+
+    def test_a_number_or_a_head_of_another_shape_fails_the_reading(self):
+        bad = {"a number in text": {**self.merged(), "number": "9"}, "a number of 0": {**self.merged(), "number": 0}}
+        for name, row in bad.items():
+            with self.subTest(name=name):
+                self.gh = github(self.w)
+                self.tip_pulls([row])
+                with self.assertRaises(ValueError):
+                    self.fetched()
+        self.gh = github(self.w)
+        self.tip_pulls([self.merged()])
+        self.gh.fixture[f"repos/{VADGR}/pulls/9"] = self.merged(head="abc")
+        with self.assertRaises(ValueError):
+            self.fetched()
+
+    def test_row_31_is_asked_for_the_first_keyed_run_of_each_architecture_by_run_number(self):
+        self.with_runs(self.keyed(53, 9, "x64"), self.keyed(50, 3, "x64"), self.keyed(51, 4, "arm64"),
+                       self.keyed(52, 5, "x64"), self.keyed(54, 6, "arm64"))
+        record = self.fetched()
+        self.assertEqual(self.asked_artifacts(), {50, 51})
+        for run in (50, 51):
+            self.assertIn(self.artifacts(run), {r.path for r in record.rows})
+
+    def test_a_run_that_is_not_keyed_is_not_asked_and_the_next_keyed_one_is(self):
+        tip, other = self.w["c5"], self.w["c4"]
+        cases = {"another head": {"head_sha": other}, "another title": {"display_title": f"candidate {other} x64"},
+                 "another architecture's title": {"display_title": f"candidate {tip} arm"},
+                 "another workflow": {"path": ".github/workflows/other.yml"}, "a push": {"event": "push"},
+                 "cancelled": {"conclusion": "cancelled"}, "skipped": {"conclusion": "skipped"}}
+        for name, change in cases.items():
+            with self.subTest(name=name):
+                self.gh = github(self.w)
+                self.with_runs(self.keyed(60, 3, "x64", **change), self.keyed(61, 4, "x64"))
+                store = Path(tempfile.mkdtemp())
+                self.addCleanup(discard, store)
+                self.fetched(store)
+                self.assertEqual(self.asked_artifacts(), {61})
+
+    def test_a_first_keyed_run_still_running_is_asked(self):
+        self.with_runs(self.keyed(62, 3, "x64", status="in_progress", conclusion=None), self.keyed(63, 4, "x64"))
+        self.fetched()
+        self.assertEqual(self.asked_artifacts(), {62})
+
+    def test_the_artifacts_are_paged_to_a_short_page(self):
+        self.with_runs(self.keyed(50, 3, "x64"))
+        row = {"id": 1, "name": "release.x", "archive_download_url": "u"}
+        self.gh.fixture[self.artifacts(50, 1)] = {"total_count": 101, "artifacts": [row] * 100}
+        self.gh.fixture[self.artifacts(50, 2)] = {"total_count": 101, "artifacts": [row]}
+        self.fetched()
+        self.assertEqual([p for p in self.gh.asked if "/artifacts?" in p], [self.artifacts(50, 1), self.artifacts(50, 2)])
+
+    def test_no_row_31_when_the_tip_holds_no_candidate_workflow(self):
+        self.with_runs(self.keyed(50, 3, "x64"), self.keyed(51, 4, "arm64"))
+        with mock.patch.object(F, "_CANDIDATE", ".github/workflows/none.yml"):
+            self.fetched()
+        self.assertEqual(self.asked_artifacts(), set())
+        self.assertNotIn(f"{self.CANDIDATES}per_page=100&page=1", self.asked())
+
+    def test_row_30_is_asked_last_in_each_considered_pull_requests_unit(self):
+        self.consider()
+        self.consider(number=6, head=self.w["c4"], ref="vadgr/4.2/y")
+        record = self.fetched()
+        for number, head in ((5, self.w["head"]), (6, self.w["c4"])):
+            with self.subTest(number=number):
+                path = f"repos/{VADGR}/actions/runs?head_sha={head}&per_page=100&page=1"
+                self.assertEqual(self.gh.asked.count(path), 1)
+                self.assertIn(path, {r.path for r in record.rows})
+                self.assertEqual(self.gh.asked.index(path),
+                                 self.gh.asked.index(f"repos/{VADGR}/pulls/{number}/reviews?per_page=100&page=1") + 1)
+
+    def test_runs_on_a_head_whose_count_differs_cut_its_unit_as_unreadable(self):
+        self.consider()
+        self.consider(number=6, head=self.w["c4"], ref="vadgr/4.2/y")
+        self.gh.fixture[f"repos/{VADGR}/actions/runs?head_sha={self.w['head']}&per_page=100&page=1"] = {
+            "total_count": 2, "workflow_runs": [self.keyed(70, 1)]}
+        record, _ = self.quiet()
+        self.assertEqual(record.unfetched, {(VADGR, 5): ("head", "unreadable")})
 
 
 class BranchPatternTests(unittest.TestCase):

@@ -269,10 +269,12 @@ class Pulls:
         return next((p for p in self.merged if p.get("number") == n), None)
 
 
-def runs(answers: Answers, full: str, *, branch: str | None = None, workflow: str | None = None) -> list[dict]:
-    """The runs of a repository, by tag or branch or of one workflow, every page, with the
-    total GitHub gives checked."""
+def runs(answers: Answers, full: str, *, branch: str | None = None, workflow: str | None = None,
+         head_sha: str | None = None) -> list[dict]:
+    """The runs of a repository, by tag or branch, on one head commit, or of one workflow, every
+    page, with the total GitHub gives checked."""
     path = (f"repos/{full}/actions/workflows/{workflow}/runs?created=%3E%3D{START[:10]}&" if workflow
+            else f"repos/{full}/actions/runs?head_sha={head_sha}&" if head_sha
             else f"repos/{full}/actions/runs?branch={branch}&")
     rows: list[dict] = []
     for page in range(1, PAGES + 1):
