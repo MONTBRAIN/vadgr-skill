@@ -548,6 +548,13 @@ class OtherRuleTests(Case):
             "an id on an upload": lambda d: put(step(d, "compute", "upload"), "id", "up"),
         })
 
+    def test_a_key_with_its_own_rule_is_named_by_that_rule_alone(self):
+        for rule, change in (("with-keys", lambda d: put(step(d, "act", "act"), "with", {"a": "b"})),
+                             ("merge-environment", lambda d: put(d["jobs"]["compute"], "environment", "read")),
+                             ("token-step", lambda d: put(step(d, "act", "checkout"), "env", {"X": "1"}))):
+            with self.subTest(rule=rule):
+                self.assertNotIn("jobs", names(self.named(rule, change)))
+
     def test_the_entry_steps_run_exactly_the_contracts_commands(self):
         self.each("entry", {
             "fetch's command": lambda d: put(step(d, "fetch", "fetch"), "run", step(d, "fetch", "fetch")["run"].replace("-B ", "")),
