@@ -25,13 +25,14 @@ def top_imports(tree: ast.Module) -> list[str]:
         elif isinstance(node, ast.ImportFrom) and node.level == 0:
             out.append(node.module.split(".")[0])
         elif not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            todo += [c for c in ast.iter_child_nodes(node) if isinstance(c, (ast.stmt, ast.excepthandler))]
+            todo += [c for c in ast.iter_child_nodes(node) if isinstance(c, (ast.stmt, ast.excepthandler, ast.match_case))]
     return out
 
 
 def foreign(source: str) -> list[str]:
-    """What a module imports when it loads that neither the standard library nor this repository has."""
-    ours = {p.parent.name for p in ROOT.glob("*/*.py")} | {p.stem for p in ROOT.glob("*/*.py")}
+    """What a module imports when it loads that neither the standard library nor this repository has:
+    a package of this repository, or a script a test puts on its path."""
+    ours = {p.parent.name for p in ROOT.glob("*/*.py")} | {p.stem for p in ROOT.glob("scripts/*.py")}
     return [name for name in top_imports(ast.parse(source)) if name not in sys.stdlib_module_names | ours]
 
 
