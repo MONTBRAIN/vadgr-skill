@@ -621,7 +621,7 @@ class CliTests(ComputeCase):
         code, said, _ = self.call(record.store, record.digest, out)
         self.assertEqual(code, 0)
         data = out.read_bytes()
-        self.assertEqual(said, f"decision={hashlib.sha256(data).hexdigest()}\n")
+        self.assertEqual(said.splitlines()[0], f"decision={hashlib.sha256(data).hexdigest()}")
         self.assertEqual(load(data).merges, decide(record).merges)
 
     def test_an_interpreter_not_the_pinned_one_exits_1_with_no_file(self):
@@ -677,6 +677,36 @@ class CliTests(ComputeCase):
             code, said, err = self.call(record.store, record.digest, out)
         self.assertEqual((code, said, spy.called), (1, "", False))
         self.assertIn("cannot be removed", err)
+
+
+class ComputeOutputTests(CliTests):
+    """What main prints is what the workflow's job outputs read: the decision, then the decision's skill."""
+
+    def test_a_decision_prints_its_sha256_then_its_skill_and_nothing_else(self):
+        record = self.record()
+        out = self.store() / "decision.json"
+        code, said, _ = self.call(record.store, record.digest, out)
+        self.assertEqual(code, 0)
+        data = out.read_bytes()
+        skill = load(data).skill
+        self.assertRegex(skill, r"\A[0-9a-f]{40}\Z")
+        self.assertEqual(skill, record.skill)
+        self.assertEqual(said, f"decision={hashlib.sha256(data).hexdigest()}\nskill={skill}\n")
+
+    def test_each_exit_1_prints_nothing_on_standard_output(self):
+        record = self.record()
+        out = self.store() / "decision.json"
+        with mock.patch.object(compute, "_interpreter", return_value="3.11"):
+            self.assertEqual(self.call(record.store, record.digest, out)[:2], (1, ""))
+        self.assertEqual(self.call(record.store, "0" * 64, out)[:2], (1, ""))
+        self.assertEqual(self.call(record.store, record.digest, self.store() / "missing" / "decision.json")[:2], (1, ""))
+        with mock.patch.object(Path, "write_bytes", side_effect=OSError("the disk is full")):
+            self.assertEqual(self.call(record.store, record.digest, out)[:2], (1, ""))
+        folder = self.store() / "decision.json"
+        folder.mkdir()
+        self.assertEqual(self.call(record.store, record.digest, folder)[:2], (1, ""))
+        with mock.patch.object(compute, "decide_run", side_effect=ValueError("no decision")):
+            self.assertEqual(self.call(record.store, record.digest, out)[:2], (1, ""))
 
 
 # -- the selection, from values ------------------------------------------------------------------
