@@ -179,12 +179,15 @@ class TopImportsTests(unittest.TestCase):
                   "if x:\n    import j\nelse:\n    import k\n"
                   "try:\n    import m\nexcept E:\n    import n\nelse:\n    import o\nfinally:\n    import p\n"
                   "with q:\n    import r\nclass S:\n    import t\nfor u in v:\n    import w\n"
+                  "match aa:\n    case 1:\n        import bb\n"
                   "def x():\n    import y\nasync def z():\n    import zz\n")
-        self.assertEqual(sorted(top_imports(ast.parse(source))), ["a", "c", "d", "j", "k", "m", "n", "o", "p", "r", "t", "w"])
+        self.assertEqual(sorted(top_imports(ast.parse(source))),
+                         ["a", "bb", "c", "d", "j", "k", "m", "n", "o", "p", "r", "t", "w"])
 
     def test_only_a_tool_outside_the_standard_library_and_this_repository_is_foreign(self):
-        source = "import json\nimport yaml\nfrom verify import cells\nimport scan\nfrom tests import shard\n"
-        self.assertEqual(foreign(source), ["yaml"])
+        # A module file of this repository is no package: `github` is effects/github.py, and PyGithub.
+        source = "import json\nimport yaml\nfrom verify import cells\nimport scan\nfrom tests import shard\nimport github\n"
+        self.assertEqual(sorted(foreign(source)), ["github", "yaml"])
 
 
 class CiTests(unittest.TestCase):
