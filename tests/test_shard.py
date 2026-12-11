@@ -1,3 +1,4 @@
+import ast
 import io
 import re
 import shutil
@@ -11,6 +12,22 @@ from tests import shard as S
 
 ROOT = Path(__file__).resolve().parent.parent
 CI = ROOT / ".github" / "workflows" / "ci.yml"
+
+
+def top_imports(tree: ast.Module) -> list[str]:
+    """The first name of each import run when the module loads: its own body, and the branches of an
+    if, a try or a with there, not a function's body."""
+    out, todo = [], list(tree.body)
+    while todo:
+        node = todo.pop()
+        if isinstance(node, ast.Import):
+            out += [alias.name.split(".")[0] for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0:
+            out.append(node.module.split(".")[0])
+        elif isinstance(node, (ast.If, ast.Try, ast.With)):
+            todo += [*node.body, *getattr(node, "orelse", []), *getattr(node, "finalbody", []),
+                     *[s for h in getattr(node, "handlers", []) for s in h.body]]
+    return out
 
 
 def case(name: str) -> unittest.TestCase:
@@ -182,6 +199,15 @@ class CiTests(unittest.TestCase):
         self.assertIn("timeout-minutes: ${{ matrix.minutes }}", self.text)
         for entry in self.entries:
             self.assertTrue(entry["minutes"].isdigit() and 0 < int(entry["minutes"]) <= 120, entry)
+
+    def test_every_test_module_loads_with_nothing_installed(self):
+        # The step installs nothing, so a module's own imports name only the standard library and
+        # this repository; a tool only a host has is imported inside the function that needs it.
+        ours = {p.parent.name for p in ROOT.glob("*/*.py")} | {p.stem for p in ROOT.glob("*/*.py")}
+        found = [(path.name, name) for path in sorted((ROOT / "tests").glob("*.py"))
+                 for name in top_imports(ast.parse(path.read_text(encoding="utf-8")))
+                 if name not in sys.stdlib_module_names | ours]
+        self.assertEqual(found, [])
 
 
 if __name__ == "__main__":
