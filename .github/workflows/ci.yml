@@ -2,7 +2,8 @@ name: ci
 
 # The skill's suites on Linux, Windows and macOS. Standard runners cost nothing on a
 # public repository; each job's timeout and the cancel below keep a stuck or replaced
-# run short.
+# run short. The slower runners run the suite in shards (tests/shard.py), each module in
+# exactly one shard, so every job ends well inside its timeout.
 on:
   pull_request:
   push:
@@ -23,10 +24,25 @@ jobs:
         include:
           - os: ubuntu-latest
             minutes: 30
+            shard: "1/1"
           - os: macos-latest
             minutes: 60
+            shard: "1/2"
+          - os: macos-latest
+            minutes: 60
+            shard: "2/2"
           - os: windows-latest
-            minutes: 180
+            minutes: 120
+            shard: "1/4"
+          - os: windows-latest
+            minutes: 120
+            shard: "2/4"
+          - os: windows-latest
+            minutes: 120
+            shard: "3/4"
+          - os: windows-latest
+            minutes: 120
+            shard: "4/4"
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.minutes }}
     steps:
@@ -35,4 +51,4 @@ jobs:
         with:
           python-version: "3.12"
       - name: The suite
-        run: python -m unittest discover -s tests -t .
+        run: python -m tests.shard ${{ matrix.shard }}
