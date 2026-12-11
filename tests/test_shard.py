@@ -47,16 +47,17 @@ class PartTests(unittest.TestCase):
     def test_one_shard_is_the_whole_suite(self):
         self.assertEqual(names(S.part(modules(5), 1, 1)), [f"M{i}" for i in range(5)])
 
-    def test_a_module_with_no_test_takes_no_turn(self):
+    def test_a_module_with_no_test_still_takes_its_turn(self):
         suite = modules(4)
         suite._tests.insert(0, unittest.TestSuite())
-        suite._tests.insert(3, unittest.TestSuite([unittest.TestSuite()]))
-        self.assertEqual(names(S.part(suite, 1, 2)), ["M0", "M2"])
-        self.assertEqual(names(S.part(suite, 2, 2)), ["M1", "M3"])
+        self.assertEqual(names(S.part(suite, 1, 2)), ["M1", "M3"])
+        self.assertEqual(names(S.part(suite, 2, 2)), ["M0", "M2"])
 
 
 class World:
-    """A folder with a test package of three modules, the second of which fails when FAIL is set."""
+    """A folder with a test package of three modules, the second of which fails when FAIL is set.
+    Discovery gives the package's own empty suite first, so shard 1 of 2 holds it and the second
+    module, and shard 2 of 2 holds the first and the third."""
 
     def __init__(self, fail: bool = False, empty: bool = False):
         self.top = Path(tempfile.mkdtemp())
@@ -94,17 +95,17 @@ class RunTests(unittest.TestCase):
         world = self.world()
         code, text = self.run_shard(world, 1, 2)
         self.assertEqual(code, 0, text)
-        self.assertIn("Ran 4 tests", text)
+        self.assertIn("Ran 2 tests", text)
         code, text = self.run_shard(world, 2, 2)
         self.assertEqual(code, 0, text)
-        self.assertIn("Ran 2 tests", text)
+        self.assertIn("Ran 4 tests", text)
 
     def test_a_failing_test_exits_one(self):
         world = self.world(fail=True)
-        code, text = self.run_shard(world, 2, 2)
+        code, text = self.run_shard(world, 1, 2)
         self.assertEqual(code, 1, text)
         self.assertIn("red", text)
-        code, text = self.run_shard(world, 1, 2)
+        code, text = self.run_shard(world, 2, 2)
         self.assertEqual(code, 0, text)
 
     def test_a_shard_with_no_test_exits_one(self):
@@ -113,7 +114,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("no test", text)
         world = self.world()
-        code, text = self.run_shard(world, 4, 4)
+        code, text = self.run_shard(world, 5, 5)
         self.assertEqual(code, 1)
         self.assertIn("no test", text)
 
@@ -169,6 +170,13 @@ class CiTests(unittest.TestCase):
         runs = re.findall(r"^\s*run:\s*(.+)$", self.text, flags=re.M)
         self.assertEqual(runs, ["python -m tests.shard ${{ matrix.shard }}"])
         self.assertNotIn("unittest discover", self.text)
+
+    def test_every_job_runs_on_the_system_of_its_entry(self):
+        self.assertIn("runs-on: ${{ matrix.os }}", self.text)
+
+    def test_a_red_shard_cannot_pass(self):
+        self.assertNotIn("continue-on-error", self.text)
+        self.assertNotRegex(self.text, r"(?m)^\s*(-\s+)?if:")
 
     def test_every_job_has_a_time_limit_from_its_entry(self):
         self.assertIn("timeout-minutes: ${{ matrix.minutes }}", self.text)
