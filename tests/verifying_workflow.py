@@ -81,8 +81,10 @@ JOB_KEYS = {"fetch": {"runs-on", "timeout-minutes", "environment", "outputs", "s
             "compute": {"needs", "if", "runs-on", "timeout-minutes", "outputs", "steps"},
             "act": {"needs", "if", "runs-on", "timeout-minutes", "environment", "steps"}}
 TOP_KEYS = {"name", "on", "permissions", "concurrency", "jobs"}
-# Keys whose own rule names them, so the jobs rule leaves them alone.
-OWN_RULE = {"env", "permissions", "concurrency", "environment", "with", "continue-on-error"}
+# Keys whose own rule names them at that level, so the jobs rule leaves them alone there.
+TOP_OWN = {"env", "permissions", "concurrency"}
+JOB_OWN = {"env", "permissions", "concurrency", "environment"}
+STEP_OWN = {"env", "with"}
 KEYS_OR_VARS = re.compile(r"\b(?:secrets|vars)\b|\bgithub\s*(?:\.\s*token\b|\[)", re.I)
 THE_TOKEN = re.compile(r"\bsteps\s*(?:\.\s*token\b|\[)", re.I)
 
@@ -164,7 +166,7 @@ class _Check:
         if self.doc.get("name") != "verify":
             self.say("jobs", f"the file is named {_canon(self.doc.get('name'))}")
         for k in self.doc:
-            if k not in TOP_KEYS | OWN_RULE:
+            if k not in TOP_KEYS | TOP_OWN:
                 self.say("jobs", f"a top key {k}")
         names = list(_map(self.doc.get("jobs")))
         if sorted(names) != sorted(JOBS) or len(self.jobs) != len(names):
@@ -173,7 +175,7 @@ class _Check:
             for k in job:
                 if k in ("continue-on-error", "container", "services", "uses"):
                     self.say("jobs", f"job {j} has {k}")
-                elif k not in JOB_KEYS.get(j, set()) | OWN_RULE:
+                elif k not in JOB_KEYS.get(j, set()) | JOB_OWN:
                     self.say("jobs", f"job {j} has the key {k}")
             given = job.get("needs")
             given = [given] if isinstance(given, str) else given if given is not None else []
@@ -187,7 +189,7 @@ class _Check:
                 for k in s:
                     if k == "continue-on-error":
                         self.say("jobs", f"job {j} step {i} has continue-on-error")
-                    elif k not in STEP_KEYS.get(kind, set()) | OWN_RULE:
+                    elif k not in STEP_KEYS.get(kind, set()) | STEP_OWN:
                         self.say("jobs", f"job {j} step {i} has the key {k}")
             entry = self.entry(j)
             if j == "act" and (entry is None or self.steps(j)[entry].get("id") != "act"):

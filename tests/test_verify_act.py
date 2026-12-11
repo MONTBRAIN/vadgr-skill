@@ -25,6 +25,11 @@ from verify.compute import decide
 from verify.decision import dump
 from verify.verdict import Verdict, dump as verdict
 
+# A test module that can set the API module's limit: it calls limit, imports act in any form, names
+# act's module to a loader or a patch, or imports a live driver that imports act.
+REACHES_ACT = re.compile(r"\bapi\.limit\(|from verify import (?:\([^)]*|[^\n]*)\bact\b|(?:from|import) verify\.act\b"
+                         r"|(?:import_module|__import__|patch)\(\s*[\"']verify\.act\b|\be2e_(?:act|release)\b")
+
 C1, C2, H, TIP = "c" * 40, "e" * 40, "a" * 40, "b" * 40
 STOPPED = "the run stopped on an unknown write"
 MOVED_IN_RUN = "the control branch moved in this run"
@@ -639,7 +644,7 @@ class LimitTests(unittest.TestCase):
         found = []
         for path in sorted((SKILL_ROOT / "tests").glob("test_*.py")):
             text = path.read_text(encoding="utf-8")
-            if re.search(r"\bapi\.limit\(|from verify import act\b|(?:from|import) verify\.act\b|e2e_act\b", text):
+            if REACHES_ACT.search(text):
                 found.append(path.name)
                 self.assertIn('mock.patch.object(api, "_allowed", None)', text, path.name)
         self.assertIn("test_verify_act.py", found)
@@ -653,7 +658,9 @@ class LimitTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertRegex(text, REACHES_ACT)
         for text in ('MODULES = ["verify.fetch", "verify.compute", "verify.act"]', "then `verify.act` over the decision",
-                     "from verify import actions", "from verify import api, compute", "the act job"):
+                     "from verify import actions", "from verify import api, compute", "the act job",
+                     "import tests.my_e2e_act", "import tests.e2e_actions", 'importlib.import_module("verify.actions")',
+                     "from verify.actions import x"):
             with self.subTest(text=text):
                 self.assertNotRegex(text, REACHES_ACT)
 
