@@ -1,8 +1,9 @@
 """python -m tests.shard K/N: runs shard K of N of the suite, so a slow runner can run it as N jobs.
 
-The discovered modules go to the shards in turn, so every module is in exactly one shard and the
-slow modules, which sit together by name, spread over them. 1/1 is the whole suite. A shard that
-finds no test fails, so a wrong folder or an N larger than the suite cannot pass."""
+The discovered modules go to the shards in turn, in the order of their file names, so every module
+is in exactly one shard whatever it holds, and the slow modules, which sit together by name, spread
+over them. 1/1 is the whole suite. A shard that finds no test fails, so a wrong folder or an N
+larger than the suite cannot pass."""
 import re
 import sys
 import unittest
@@ -16,9 +17,7 @@ def shard_of(text: str) -> tuple[int, int]:
 
 
 def part(suite: unittest.TestSuite, k: int, n: int) -> unittest.TestSuite:
-    """The modules that hold a test, in turn; a package's own empty suite takes no turn."""
-    modules = [module for module in suite if module.countTestCases()]
-    return unittest.TestSuite(module for i, module in enumerate(modules) if i % n == k - 1)
+    return unittest.TestSuite(module for i, module in enumerate(suite) if i % n == k - 1)
 
 
 def run(k: int, n: int, start: str = "tests", top: str = ".", stream=sys.stderr) -> int:
