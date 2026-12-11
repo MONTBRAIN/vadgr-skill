@@ -247,8 +247,8 @@ class CheckTests(FetchCase):
     def test_a_run_prints_its_record_and_a_failed_reading_exits_1(self):
         code, out = self.run_main(self.env)
         self.assertEqual(code, 0)
-        digest = out.strip().removeprefix("record=")
-        self.assertEqual(out, f"record={digest}\n")
+        digest = out.splitlines()[0].removeprefix("record=")
+        self.assertEqual(out.splitlines()[0], f"record={digest}")
         self.assertEqual(read(self.store, digest).run["sha"], self.w["docs_tip"])
         self.gh.faults[f"repos/{DOCS}"] = [(404, {}), (404, {})]
         self.assertEqual(self.run_main(self.env), (1, ""))
@@ -903,6 +903,36 @@ class OrderTests(FetchCase):
         self.assertEqual(len(self.gh.asked), at + 1)
         for stored in store.iterdir():
             self.assertNotIn(b'"unfetched":', stored.read_bytes(), stored.name)
+
+
+class FetchOutputTests(FetchCase):
+    """What main prints is what the workflow's job outputs read: the record, then the record's skill."""
+
+    def run_main(self, env: dict) -> tuple[int, str]:
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = F.main(["--store", str(self.store)])
+        return code, out.getvalue()
+
+    def test_a_run_prints_the_record_then_the_skill_the_record_names_and_nothing_else(self):
+        code, out = self.run_main(self.env)
+        self.assertEqual(code, 0)
+        first, _, rest = out.partition("\n")
+        digest = first.removeprefix("record=")
+        self.assertRegex(digest, r"\A[0-9a-f]{64}\Z")
+        skill = read(self.store, digest).skill
+        self.assertRegex(skill, r"\A[0-9a-f]{40}\Z")
+        self.assertNotEqual(skill, self.env["GITHUB_SHA"])
+        self.assertEqual(out, f"record={digest}\nskill={skill}\n")
+        self.assertEqual(skill, self.w["clones"][SKILL].tip("main"))
+
+    def test_a_run_ended_at_the_check_prints_nothing(self):
+        self.assertEqual(self.run_main({**self.env, "GITHUB_RUN_ATTEMPT": "2"}), (0, ""))
+        self.assertEqual(self.run_main({**self.env, "GITHUB_SHA": self.w["c1"]}), (0, ""))
+
+    def test_a_failed_run_prints_nothing_on_standard_output(self):
+        self.gh.faults[f"repos/{DOCS}"] = [(404, {}), (404, {})]
+        self.assertEqual(self.run_main(self.env), (1, ""))
 
 
 class FetchRowTests(FetchCase):

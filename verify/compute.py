@@ -5,7 +5,8 @@ and writes one decision file. The brake and the releases are decided in every ru
 considered or not.
 
     python -B -m verify.compute --store DIR --record SHA --out FILE
-                                prints decision=<sha256>; exit 1 and no file when the run cannot be decided
+                                prints decision=<sha256>, then skill=<the decision's skill>; exit 1 and
+                                no file when the run cannot be decided
 
 A failure every pull request shares, of the record, the owner's files or the ledger, ends the run.
 A failure of one pull request is an `unread` finding of that one, and the others are decided. A
@@ -827,7 +828,8 @@ def main(argv: list[str] | None = None) -> int:
         pin = run.constants["python"]
         if _interpreter() != pin:
             raise ValueError(f"the interpreter is {_interpreter()}, not the pinned {pin}")
-        data = dump(decide_run(run))
+        decision = decide_run(run)
+        data = dump(decision)
     except Exception as exc:         # no decision: the act job does not run
         print(f"the compute failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
@@ -841,6 +843,7 @@ def main(argv: list[str] | None = None) -> int:
             pass
         return 1
     print(f"decision={hashlib.sha256(data).hexdigest()}")
+    print(f"skill={decision.skill}")     # the commit the act job checks out
     return 0
 
 
