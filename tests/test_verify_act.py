@@ -645,6 +645,18 @@ class LimitTests(unittest.TestCase):
         self.assertIn("test_verify_act.py", found)
         self.assertIn("test_verify_api.py", found)
 
+    def test_the_rule_sees_each_way_to_reach_act_and_not_its_name_as_data(self):
+        for text in ("api.limit(x)", "from verify import act as A", "from verify import api, act",
+                     "from verify import (\n    api,\n    act,\n)", "from verify.act import Line", "import verify.act",
+                     'importlib.import_module("verify.act")', "__import__('verify.act')",
+                     'mock.patch("verify.act.api.limit")', "from tests import e2e_act", "import tests.e2e_release"):
+            with self.subTest(text=text):
+                self.assertRegex(text, REACHES_ACT)
+        for text in ('MODULES = ["verify.fetch", "verify.compute", "verify.act"]', "then `verify.act` over the decision",
+                     "from verify import actions", "from verify import api, compute", "the act job"):
+            with self.subTest(text=text):
+                self.assertNotRegex(text, REACHES_ACT)
+
 
 if __name__ == "__main__":
     unittest.main()
