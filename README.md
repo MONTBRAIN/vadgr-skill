@@ -35,5 +35,8 @@ The standard library of Python 3.12 is all the code needs:
 python -m unittest discover -s tests -t .
 ```
 
+CI runs the same suite in shards on the slower runners: `python -m tests.shard K/N` runs
+shard K of N, and every module is in exactly one shard.
+
 The live drivers in `tests/e2e_*.py` run against real machines and real repositories, and need
 the setup that each one names in its first lines.

@@ -47,6 +47,13 @@ class PartTests(unittest.TestCase):
     def test_one_shard_is_the_whole_suite(self):
         self.assertEqual(names(S.part(modules(5), 1, 1)), [f"M{i}" for i in range(5)])
 
+    def test_a_module_with_no_test_takes_no_turn(self):
+        suite = modules(4)
+        suite._tests.insert(0, unittest.TestSuite())
+        suite._tests.insert(3, unittest.TestSuite([unittest.TestSuite()]))
+        self.assertEqual(names(S.part(suite, 1, 2)), ["M0", "M2"])
+        self.assertEqual(names(S.part(suite, 2, 2)), ["M1", "M3"])
+
 
 class World:
     """A folder with a test package of three modules, the second of which fails when FAIL is set."""
@@ -118,7 +125,7 @@ class ArgumentTests(unittest.TestCase):
         self.assertEqual(S.shard_of("4/4"), (4, 4))
 
     def test_anything_else_is_refused(self):
-        for text in ("0/3", "4/3", "3", "a/b", "1/0", "-1/3", "1/3/5", "", " 1/3", "1 /3", "１/3"):
+        for text in ("0/3", "4/3", "3", "a/b", "1/0", "-1/3", "1/3/5", "1/3/", "", " 1/3", "1 /3", "１/3"):
             with self.subTest(text=text), self.assertRaises(SystemExit) as raised:
                 S.shard_of(text)
             self.assertNotEqual(raised.exception.code, 0)
