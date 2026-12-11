@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import yaml
+
 from tests import e2e_verifying_workflow as E
 from tests.support import discard
 from tests.test_verifying_workflow import CONSTANTS, OTHER, PIN, SKILL, contract, drop, other_file, text
@@ -120,6 +122,36 @@ class W1Tests(unittest.TestCase):
         code, results = self.run_cell(host)
         self.assertEqual((code, results["removed"]), (1, True))
         self.assertIn("RuntimeError", results["cells"][0]["observed"]["reason"])
+
+    def test_a_subset_tree_that_differs_from_baseloaders_fails(self):
+        real = yaml.load
+
+        def other(stream, Loader):
+            return {"on": None} if Loader is yaml.BaseLoader else real(stream, Loader=Loader)
+
+        with mock.patch.object(yaml, "load", side_effect=other):
+            code, results = self.run_cell(Host({PATH: text(contract())}))
+        observed = results["cells"][0]["observed"]
+        self.assertEqual((code, observed["parity"], observed["if_no_files_found_reads_error"]), (1, "different", True))
+
+    def command(self, code: int) -> Path:
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(discard, folder)
+        (folder / "stand_in.py").write_text(f"import sys\nsys.exit({code})\n", encoding="utf-8")
+        return folder / "stand_in.py"
+
+    def test_the_cell_judges_the_commands_exit_and_the_problems_each_on_its_own(self):
+        with mock.patch.object(E, "SCRIPT", self.command(1)):
+            code, results = self.run_cell(Host({PATH: text(contract())}))
+        observed = results["cells"][0]["observed"]
+        self.assertEqual((code, observed["problems"], observed["command"]["exit"]), (1, [], 1))
+        broken = contract()
+        drop(broken["jobs"]["act"], "if")
+        with mock.patch.object(E, "SCRIPT", self.command(0)):
+            code, results = self.run_cell(Host({PATH: text(broken)}))
+        observed = results["cells"][0]["observed"]
+        self.assertEqual((code, observed["command"]["exit"], observed["set"], observed["refused"]), (1, 0, 1, []))
+        self.assertTrue(observed["problems"])
 
     def test_the_constants_gain_the_three_entries_once(self):
         given = {"script_env": ["GH_TOKEN"], "script_modules": [], "set_one_workflows": {"vadgr-docs": ["a.yml"]}}

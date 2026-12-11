@@ -427,6 +427,9 @@ class TokenTests(Case):
             "a token step in compute": compute_token,
             "a job env": job_env,
             "a top env": lambda d: put(d, "env", {"GH_TOKEN": TOKEN}),
+            "a top env with a plain value": lambda d: put(d, "env", {"X": "1"}),
+            "a step between the token step and the entry step": lambda d: steps(d, "act").insert(
+                at(d, "act", "act"), {"shell": "bash", "run": "true"}),
             "before the download": token_before_download,
             "first": token_first,
             "GH_TOKEN in compute": lambda d: put(step(d, "compute", "compute")["env"], "GH_TOKEN", TOKEN),
