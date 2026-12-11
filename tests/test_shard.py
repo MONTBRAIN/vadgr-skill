@@ -15,8 +15,8 @@ CI = ROOT / ".github" / "workflows" / "ci.yml"
 
 
 def top_imports(tree: ast.Module) -> list[str]:
-    """The first name of each import run when the module loads: its own body, and the branches of an
-    if, a try or a with there, not a function's body."""
+    """The first name of each absolute import run when the module loads: every statement but the
+    body of a function, which runs only when called."""
     out, todo = [], list(tree.body)
     while todo:
         node = todo.pop()
@@ -24,10 +24,15 @@ def top_imports(tree: ast.Module) -> list[str]:
             out += [alias.name.split(".")[0] for alias in node.names]
         elif isinstance(node, ast.ImportFrom) and node.level == 0:
             out.append(node.module.split(".")[0])
-        elif isinstance(node, (ast.If, ast.Try, ast.With)):
-            todo += [*node.body, *getattr(node, "orelse", []), *getattr(node, "finalbody", []),
-                     *[s for h in getattr(node, "handlers", []) for s in h.body]]
+        elif not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            todo += [c for c in ast.iter_child_nodes(node) if isinstance(c, (ast.stmt, ast.excepthandler))]
     return out
+
+
+def foreign(source: str) -> list[str]:
+    """What a module imports when it loads that neither the standard library nor this repository has."""
+    ours = {p.parent.name for p in ROOT.glob("*/*.py")} | {p.stem for p in ROOT.glob("*/*.py")}
+    return [name for name in top_imports(ast.parse(source)) if name not in sys.stdlib_module_names | ours]
 
 
 def case(name: str) -> unittest.TestCase:
@@ -168,6 +173,20 @@ def matrix(text: str) -> list[dict]:
     return entries
 
 
+class TopImportsTests(unittest.TestCase):
+    def test_every_import_run_at_load_is_named_and_a_functions_is_not(self):
+        source = ("import a.b, c\nfrom d.e import f\nfrom . import g\nfrom .h import i\n"
+                  "if x:\n    import j\nelse:\n    import k\n"
+                  "try:\n    import m\nexcept E:\n    import n\nelse:\n    import o\nfinally:\n    import p\n"
+                  "with q:\n    import r\nclass S:\n    import t\nfor u in v:\n    import w\n"
+                  "def x():\n    import y\nasync def z():\n    import zz\n")
+        self.assertEqual(sorted(top_imports(ast.parse(source))), ["a", "c", "d", "j", "k", "m", "n", "o", "p", "r", "t", "w"])
+
+    def test_only_a_tool_outside_the_standard_library_and_this_repository_is_foreign(self):
+        source = "import json\nimport yaml\nfrom verify import cells\nimport scan\nfrom tests import shard\n"
+        self.assertEqual(foreign(source), ["yaml"])
+
+
 class CiTests(unittest.TestCase):
     def setUp(self):
         self.text = CI.read_text(encoding="utf-8")
@@ -203,10 +222,8 @@ class CiTests(unittest.TestCase):
     def test_every_test_module_loads_with_nothing_installed(self):
         # The step installs nothing, so a module's own imports name only the standard library and
         # this repository; a tool only a host has is imported inside the function that needs it.
-        ours = {p.parent.name for p in ROOT.glob("*/*.py")} | {p.stem for p in ROOT.glob("*/*.py")}
         found = [(path.name, name) for path in sorted((ROOT / "tests").glob("*.py"))
-                 for name in top_imports(ast.parse(path.read_text(encoding="utf-8")))
-                 if name not in sys.stdlib_module_names | ours]
+                 for name in foreign(path.read_text(encoding="utf-8"))]
         self.assertEqual(found, [])
 
 

@@ -3,23 +3,31 @@ from texts built from the check's test parts, so the cell's judgement runs with 
 
 import base64
 import json
+import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
-
-import yaml
 
 from tests import e2e_verifying_workflow as E
 from tests.support import discard
 from tests.test_verifying_workflow import CONSTANTS, OTHER, PIN, SKILL, contract, drop, other_file, text
 from tests.verifying_workflow import PATH
+from verify.workflow_yaml import load
 
 REF = "feat/workflow"
 SHA = "e" * 40
 FOLDER = ".github/workflows"
 # The upload action's input as its own file describes it, in a few words.
 ACTION = "inputs:\n  if-no-files-found:\n    description: 'One of warn, error or ignore.'\n    default: warn\n"
+# The suite runs where nothing is installed, so PyYAML, the live run's oracle, is stood in for by the
+# subset's own reader: the cell judges the same, and only the live run compares with PyYAML.
+def _read(stream) -> object:
+    return load(stream.decode("utf-8") if isinstance(stream, bytes) else stream)    # PyYAML takes both
+
+
+yaml = types.SimpleNamespace(BaseLoader=object(), load=lambda stream, Loader: _read(stream), safe_load=_read)
 
 
 def encoded(data) -> dict:
@@ -61,7 +69,7 @@ class W1Tests(unittest.TestCase):
     def run_cell(self, host: Host, fixture: dict = FIXTURE) -> tuple[int, dict]:
         evidence = Path(tempfile.mkdtemp())
         self.addCleanup(discard, evidence)
-        with mock.patch("sys.stdout"):
+        with mock.patch.dict(sys.modules, {"yaml": yaml}), mock.patch("sys.stdout"):
             code = E.main(evidence, REF, fixture, gh=host)
         results = json.loads(next(evidence.glob("*/results.json")).read_text(encoding="utf-8"))
         return code, results
