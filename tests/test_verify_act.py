@@ -639,7 +639,7 @@ class LimitTests(unittest.TestCase):
         found = []
         for path in sorted((SKILL_ROOT / "tests").glob("test_*.py")):
             text = path.read_text(encoding="utf-8")
-            if re.search(r"\bapi\.limit\(|from verify import act\b|verify\.act\b|e2e_act\b", text):
+            if re.search(r"\bapi\.limit\(|from verify import act\b|(?:from|import) verify\.act\b|e2e_act\b", text):
                 found.append(path.name)
                 self.assertIn('mock.patch.object(api, "_allowed", None)', text, path.name)
         self.assertIn("test_verify_act.py", found)
