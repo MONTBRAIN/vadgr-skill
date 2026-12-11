@@ -252,9 +252,7 @@ class _Check:
     def environments(self) -> None:
         for j, job in self.jobs.items():
             env = job.get("environment")
-            if env is not None and (not isinstance(env, str) or "${{" in env):
-                self.say("merge-environment", f"job {j} names its environment as {_canon(env)}")
-            elif env != ENVIRONMENTS.get(j):
+            if env != ENVIRONMENTS.get(j):
                 self.say("merge-environment", f"job {j} names the environment {_canon(env)}")
 
     def app_keys(self) -> None:
