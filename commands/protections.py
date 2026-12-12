@@ -439,8 +439,11 @@ def check_agent(run: probes.Run) -> list[str]:
         reasons.append(login.why)
     # From an empty folder: the settings of the folder setup starts in could hide a connector
     # that every other session shows.
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as empty:
-        call = run(["claude", "mcp", "list"], 2 * _API_TIMEOUT_S, cwd=empty)
+    try:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as empty:
+            call = run(["claude", "mcp", "list"], 2 * _API_TIMEOUT_S, cwd=empty)
+    except OSError:
+        call = probes.Call(None, "", "no empty folder")
     if call.code != 0:
         reasons.append("the connectors of the agent login cannot be read")
     elif any(line.startswith("claude.ai") for line in call.out.splitlines()):

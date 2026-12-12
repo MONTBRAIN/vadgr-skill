@@ -5,6 +5,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests.control_support import VERSION_ONE
 from tests.fake_github import (BOT, CEILING, DOCS, LOCKED, OWNER, PR_RULE, PRODUCTS, READ, RECORDED, SETTINGS,
@@ -405,6 +406,10 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(held, [])
         self.assertNotEqual(Path(cwd).resolve(), Path.cwd().resolve())
         self.assertFalse(Path(cwd).exists())
+
+    def test_no_empty_folder_is_a_reason(self):
+        with mock.patch.object(P.tempfile, "TemporaryDirectory", side_effect=PermissionError("no")):
+            self.assertEqual(self.check(), ["the connectors of the agent login cannot be read"])
 
     def test_no_value_is_printed(self):
         self.assertNotIn("secret.example", repr(self.check(agent={"loggedIn": False, "email": "fleet@secret.example"})))

@@ -68,11 +68,19 @@ class TurnOffTests(unittest.TestCase):
     def test_the_file_keeps_its_mode_and_a_new_one_is_private(self):
         self.assertIsNone(connectors.turn_off(self.user))
         self.assertEqual(stat.S_IMODE(self.file.stat().st_mode), 0o600)
-        for mode in (0o600, 0o640):
+        for mode in (0o600, 0o640, 0o664):
             self.holds("{}")
             self.file.chmod(mode)
             self.assertIsNone(connectors.turn_off(self.user))
             self.assertEqual(stat.S_IMODE(self.file.stat().st_mode), mode)
+
+    @unittest.skipUnless(os.name == "nt", "elsewhere a file that is read only can be replaced")
+    def test_a_read_only_file_is_a_reason_and_nothing_is_left(self):
+        self.holds("{}")
+        self.file.chmod(stat.S_IREAD)
+        self.addCleanup(self.file.chmod, stat.S_IWRITE)
+        self.assertIn("~/.claude/settings.json", connectors.turn_off(self.user))
+        self.assertEqual([p.name for p in self.file.parent.iterdir()], ["settings.json"])
 
     def test_a_link_stays_a_link(self):
         real = self.user / "kept.json"
