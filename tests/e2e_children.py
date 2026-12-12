@@ -134,7 +134,7 @@ def main(evidence: Path) -> int:
                                         "child_reads": resumed.stdout.strip()},
              refused["exit"] == 1 and waiting["state"] == "waiting" and answered["state"] == "started" and len(mine) == 2
              and json.loads(resumed.stdout) == {"kind": "review", "item": "item-1", "duration_s": 600,
-                                                "brief": "look at the one thing", "nonce": nonce})
+                                                "brief": "look at the one thing", "nonce": supervisor.nonce})
 
         read = until(lambda: ask("read", token)["findings"] is not None, 150)
         got = ask("read", token)

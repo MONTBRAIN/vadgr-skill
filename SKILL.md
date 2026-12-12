@@ -57,7 +57,8 @@ Then repeat this tick, for as long as the answers let you:
 ## `resume --child <token>`: you are a child
 
 `PY SKILL/commands/resume.py --child <token>` prints your kind, your item, your
-duration and your brief. Anything but exit 0: end your turn. Do what the brief says, within
+duration, your brief and the `nonce`. A script that asks for `--nonce` and `--token` takes that
+nonce and your own token. Anything but exit 0: end your turn. Do what the brief says, within
 the duration. Write your findings to a file and run
 `PY SKILL/supervisor/ask.py findings <token> --file <file>`. You make no effect
 of your own: no push, no comment, no install. Then end your turn.
