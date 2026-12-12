@@ -27,15 +27,19 @@ HERE, GONE = Seen(None, "10-5"), Seen("this account does not have the screen", "
 class HeavyCase(TokenCase):
     def setUp(self):
         super().setUp()
-        self.ended, self.others = [], []
-        patch = mock.patch.object(heavy, "host_platform", lambda: NATIVE)
-        patch.start()
-        self.addCleanup(patch.stop)
+        self.others, self.started, real = [], [], heavy.detached.start
+
+        def start(args, log):
+            self.started.append(real(args, log))
+            return self.started[-1]
+        for patch in (mock.patch.object(heavy, "host_platform", lambda: NATIVE), mock.patch.object(heavy.detached, "start", start)):
+            patch.start()
+            self.addCleanup(patch.stop)
         # Before the home goes, or a holder would write into a removed folder.
         self.addCleanup(self.stop_all)
 
     def stop_all(self):
-        for p in self.others:
+        for p in (*self.others, *self.started):
             p.kill()
             p.wait(20)
         for token in (MAIN, CHILD):
@@ -189,12 +193,9 @@ class TakeTests(HeavyCase):
 
     def test_a_holder_that_never_answers(self):
         self.entry()
-        started, real = [], heavy.detached.start
         with mock.patch.object(heavy, "_command", lambda *a: [sys.executable, "-c", "import time; time.sleep(300)"]), \
-                mock.patch.object(heavy, "ANSWER_S", 0.5), \
-                mock.patch.object(heavy.detached, "start", lambda *a: started.append(real(*a)) or started[0]):
+                mock.patch.object(heavy, "ANSWER_S", 0.5):
             got = self.take()
-        self.others += started
         self.assertEqual((got["exit"], got["state"]), (1, "error"))
 
 
