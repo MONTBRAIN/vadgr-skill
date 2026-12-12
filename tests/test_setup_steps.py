@@ -34,7 +34,7 @@ class FullMachine:
         self.upped: list[list[str]] = []
         self.checks = [c for t in TOOLS for c in t.check.values()]
 
-    def __call__(self, args, timeout_s):
+    def __call__(self, args, timeout_s, cwd=None):
         if args[:2] == ["tailscale", "status"]:
             state = {"BackendState": "Running" if self.joined else "NeedsLogin",
                      "Self": {"HostName": self.node, "TailscaleIPs": ["100.64.0.1"], "Online": True}}

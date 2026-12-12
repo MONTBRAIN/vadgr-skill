@@ -15,7 +15,7 @@ DOCS, STORE, SKILL = "ORG/docs", "ORG/store", "ORG/skill"
 PRODUCTS = ["ORG/vadgr", "ORG/vadgr-mobile"]
 RECORDED = ("bypass_actors", "collaborators", "members_cannot_create", "fork_workflows_read_only",
             "store_actions_off", "secretless_trusts", "tailnet_copy_rule", "tailnet_host_policy",
-            "agent_login_dedicated")
+            "agent_login_connectors_off")
 SETTINGS = {"schema": 1, "owner": OWNER, "docs": DOCS, "store": STORE, "skill": SKILL, "products": PRODUCTS,
             "recorded": {key: "2026-12-01" for key in RECORDED}}
 CEILING = {"schema": 1, "ceiling": "L2", "frozen": False}
@@ -85,7 +85,7 @@ class FakeGitHub:
         self.cmdkey = "Currently stored credentials:" + chr(10)
         self.asked: list[str] = []
 
-    def __call__(self, args: list[str], timeout_s: float) -> Call:
+    def __call__(self, args: list[str], timeout_s: float, cwd: str | None = None) -> Call:
         if args[:3] == ["gh", "api", "--include"]:
             return self._api(args[3])
         if args[:3] == ["gh", "auth", "status"]:

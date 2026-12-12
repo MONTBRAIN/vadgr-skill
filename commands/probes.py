@@ -45,7 +45,7 @@ class Tailnet:
     peers: list[Node]
 
 
-Run = Callable[[list[str], float], Call]
+Run = Callable[..., Call]          # (args, timeout_s, cwd=None)
 
 
 def _text(file: Any) -> str:

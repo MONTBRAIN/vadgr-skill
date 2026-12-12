@@ -15,8 +15,8 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from commands import (admission, clones, expiry, identity, machine_lock, probes, protections, register,  # noqa: E402
-                      toolchain)
+from commands import (admission, clones, connectors, expiry, identity, machine_lock, probes,  # noqa: E402
+                      protections, register, toolchain)
 from commands.identity import os_hostname  # noqa: E402
 from commands.machine_lock import host_platform  # noqa: E402
 from commands.probes import run_tool  # noqa: E402
@@ -93,8 +93,12 @@ def _identity(context: Context) -> Result:
 def _protections(context: Context) -> Result:
     account, api = context.host_map["machine_account"], protections.Api(context.run)
     settings, reasons = protections.check_records(context.view)
-    reasons += protections.check_token(api, account)
-    reasons += protections.check_owner_credentials(context.run, user_home(), context.platform, account)
+    others = protections.check_token(api, account)
+    others += protections.check_owner_credentials(context.run, user_home(), context.platform, account)
+    reasons += others
+    # Only in the agents' own account: the owner keeps his connectors in his.
+    kept_on = None if others else connectors.turn_off(user_home())
+    reasons += [kept_on] if kept_on else []
     reasons += protections.check_agent(context.run)
     context.settings = settings
     if settings is not None:

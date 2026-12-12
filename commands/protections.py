@@ -8,6 +8,7 @@ import base64
 import binascii
 import json
 import re
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -436,7 +437,13 @@ def check_agent(run: probes.Run) -> list[str]:
     login = probes.agent(run)
     if login.result != "pass":
         reasons.append(login.why)
-    call = run(["claude", "mcp", "list"], 2 * _API_TIMEOUT_S)
+    # From an empty folder: the settings of the folder setup starts in could hide a connector
+    # that every other session shows.
+    try:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as empty:
+            call = run(["claude", "mcp", "list"], 2 * _API_TIMEOUT_S, cwd=empty)
+    except OSError:
+        call = probes.Call(None, "", "no empty folder")
     if call.code != 0:
         reasons.append("the connectors of the agent login cannot be read")
     elif any(line.startswith("claude.ai") for line in call.out.splitlines()):

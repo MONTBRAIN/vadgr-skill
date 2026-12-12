@@ -24,7 +24,7 @@ DOCS, SKILL, VADGR, STORE = "ORG/docs", "ORG/skill", "ORG/vadgr", "ORG/store"
 BOT, OWNER, APP = "vadgr-bot", "the-owner", 77
 REPOSITORIES = {"vadgr-docs": DOCS, "vadgr-skill": SKILL, "vadgr": VADGR}
 RECORDED = ("bypass_actors", "collaborators", "members_cannot_create", "fork_workflows_read_only", "store_actions_off",
-            "secretless_trusts", "tailnet_copy_rule", "tailnet_host_policy", "agent_login_dedicated")
+            "secretless_trusts", "tailnet_copy_rule", "tailnet_host_policy", "agent_login_connectors_off")
 SETTINGS = {"schema": 1, "owner": OWNER, "docs": DOCS, "store": STORE, "skill": SKILL, "products": [VADGR],
             "recorded": {key: "2026-12-01" for key in RECORDED}}
 HOSTS = host_map([host("vadgr-win-01", "m1", "windows", (20000, 20099)), host("vadgr-linux-01", "m2", "linux", (20000, 20099))])

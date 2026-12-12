@@ -56,11 +56,13 @@ def _replace(tmp: Path, path: Path, patience_s: float) -> None:
             time.sleep(0.02)
 
 
-def write_durably(path: Path, text: str, patience_s: float = 2.0) -> None:
-    """Whole or not at all. Two processes may write the same file."""
+def write_durably(path: Path, text: str, patience_s: float = 2.0, mode: int | None = None) -> None:
+    """Whole or not at all. Two processes may write the same file. `mode` is the file's, where there is one."""
     tmp = path.with_name(f"{path.name}.{os.getpid()}-{secrets.token_hex(4)}.tmp")
     try:
         with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            if mode is not None and os.name != "nt":
+                os.fchmod(fh.fileno(), mode)      # before the text is in it
             fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
