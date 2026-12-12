@@ -1,0 +1,351 @@
+import contextlib
+import io
+import json
+import subprocess
+import sys
+import time
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from unittest import mock
+
+from tests.test_effects_run import PLATFORM, TokenCase
+
+from commands import heavy
+from commands.desktop import Seen
+from commands.machine_lock import Holder as LockHolder
+from commands.machine_lock import MachineLock, read_holder
+from supervisor import machine as M
+from supervisor.state import State
+
+# WSL's kernel is Linux, so there the suite proves the flock branch.
+NATIVE = "linux" if PLATFORM == "wsl" else PLATFORM
+MAIN, CHILD = "a" * 32, "b" * 32
+HERE, GONE = Seen(None, "10-5"), Seen("this account does not have the screen", "10-5")
+
+
+class HeavyCase(TokenCase):
+    def setUp(self):
+        super().setUp()
+        self.ended, self.others = [], []
+        patch = mock.patch.object(heavy, "host_platform", lambda: NATIVE)
+        patch.start()
+        self.addCleanup(patch.stop)
+        # Before the home goes, or a holder would write into a removed folder.
+        self.addCleanup(self.stop_all)
+
+    def stop_all(self):
+        for p in self.others:
+            p.kill()
+            p.wait(20)
+        for token in (MAIN, CHILD):
+            named = self.holder(token)
+            if named is not None and named.alive(NATIVE):
+                M.end(named, NATIVE)
+
+    def other(self) -> M.Process:
+        """A process that stands for a session's."""
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"])
+        self.others.append(p)
+        return M.Process(p.pid, M.started(p.pid, NATIVE), M.boot_id(PLATFORM))
+
+    def call(self, what, *more, token=MAIN, nonce=None):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = heavy.main([what, "--home", str(self.home), "--nonce", nonce or self.nonce, "--token", token, *more])
+        return {"exit": code, **json.loads(out.getvalue())}
+
+    def take(self, cell="H01", *more, token=MAIN, duration="60", **kw):
+        return self.call("take", "--cell", cell, "--duration", duration, *more, token=token, **kw)
+
+    def record(self, token=MAIN):
+        return State(self.home).read(heavy.record_of(heavy.key_of(token)))
+
+    def holder(self, token=MAIN):
+        return M.Process.from_dict((self.record(token) or {}).get("holder"))
+
+    def free(self) -> bool:
+        lock = MachineLock(self.home, LockHolder("t", "t", "t", "t", 1), platform=NATIVE)
+        got = lock.acquire(timeout_s=0)
+        if got:
+            lock.release()
+        return got
+
+    def until(self, what, limit_s=30):
+        deadline = time.monotonic() + limit_s
+        while not what():
+            self.assertLess(time.monotonic(), deadline, "it did not happen")
+            time.sleep(0.05)
+
+
+class TakeTests(HeavyCase):
+    def test_a_hold_outlives_the_command_and_is_released(self):
+        self.entry()
+        got = self.take()
+        self.assertEqual((got["exit"], got["state"], got["cell"]), (0, "held", "H01"))
+        self.assertFalse(self.free())
+        self.assertEqual(read_holder(self.home).cell, "H01")
+        self.assertEqual(self.call("check")["state"], "held")
+        got = self.call("release")
+        self.assertEqual((got["exit"], got["state"], got["cell"]), (0, "free", "H01"))
+        self.assertTrue(self.free())
+        self.assertEqual(self.call("release")["state"], "not held")
+
+    def test_a_second_session_is_busy_and_takes_it_later(self):
+        self.entry()
+        self.entry("child", kind="closing")
+        self.take()
+        got = self.take("H02", token=CHILD)
+        self.assertEqual((got["exit"], got["state"], got["by"]["cell"]), (1, "busy", "H01"))
+        self.assertEqual(self.call("check")["state"], "held")
+        self.assertEqual(self.call("release", token=CHILD)["state"], "not held")
+        self.assertFalse(self.free())
+        self.call("release")
+        self.assertEqual(self.take("H02", token=CHILD)["state"], "held")
+
+    def test_the_same_session_again(self):
+        self.entry()
+        self.take()
+        first = self.holder()
+        self.assertEqual(self.take()["state"], "held")
+        self.assertEqual(self.holder(), first)
+        got = self.take("H02")
+        self.assertEqual((got["state"], got["by"]["cell"]), ("busy", "H01"))
+        self.assertEqual(self.record()["cell"], "H01")
+
+    def test_a_cell_held_with_no_screen_is_not_held_for_the_screen(self):
+        self.entry()
+        self.take()
+        self.assertEqual(self.take("H01", "--screen")["state"], "busy")
+
+    def test_two_takes_at_once_give_one_hold(self):
+        self.entry()
+        self.entry("child", kind="closing")
+        command = [sys.executable, "-B", str(Path(heavy.__file__)), "take", "--home", str(self.home), "--nonce", self.nonce,
+                   "--duration", "60"]
+        if PLATFORM == "wsl":
+            self.skipTest("a command of its own is of the host WSL, which takes no lock")
+        both = [subprocess.Popen([*command, "--token", t, "--cell", c], stdout=subprocess.PIPE, text=True)
+                for t, c in ((MAIN, "H01"), (CHILD, "H02"))]
+        got = [json.loads(p.communicate(timeout=90)[0]) for p in both]
+        self.assertEqual(sorted(g["state"] for g in got), ["busy", "held"], got)
+        winner = MAIN if got[0]["state"] == "held" else CHILD
+        self.assertEqual(self.call("check", token=winner)["state"], "held")
+        self.assertIsNone(self.record(CHILD if winner == MAIN else MAIN))
+
+    def test_the_lock_that_setup_or_a_gate_holds_is_busy(self):
+        self.entry()
+        with MachineLock(self.home, LockHolder("h", "gates", "vadgr-suite", "t", 1), platform=NATIVE):
+            got = self.take()
+        self.assertEqual((got["state"], got["by"]["cell"]), ("busy", "vadgr-suite"))
+        self.assertIsNone(self.record())
+
+    def test_who_may_take_it(self):
+        self.assertEqual(self.take()["state"], "refused")
+        self.entry(process=False)
+        self.assertIn("process", self.take()["why"])
+        self.sessions._write([])
+        self.entry()
+        for kw in ({"token": "f" * 32}, {"nonce": "f" * 32}):
+            self.assertEqual(self.take(**kw)["state"], "refused", kw)
+        self.assertTrue(self.free())
+
+    def test_a_child_that_is_no_closing_pass_or_has_no_process(self):
+        self.entry("child", kind="review")
+        self.assertEqual(self.take(token=CHILD)["state"], "refused")
+        self.sessions._write([])
+        self.entry("child", process=False, kind="closing")
+        self.assertIn("process", self.take(token=CHILD)["why"])
+        self.sessions._write([])
+        self.entry("child", kind="closing")
+        self.assertEqual(self.take(token=CHILD, nonce="f" * 32)["state"], "refused")
+
+    def test_the_duration(self):
+        self.entry()
+        for seconds in ("0", "-1", "43201"):
+            self.assertIn("duration", self.take(duration=seconds)["why"], seconds)
+        self.assertEqual(self.take(duration="43200")["state"], "held")
+
+    def test_halt_refuses_a_take_and_never_a_release(self):
+        self.entry()
+        self.take()
+        self.owner_writes("HALT", "x\n", "stop")
+        self.assertEqual(self.call("release")["state"], "free")
+        got = self.take()
+        self.assertEqual((got["state"], got["why"]), ("refused", "HALT is in force"))
+
+    def test_a_wsl_host_is_blocked(self):
+        self.entry()
+        with mock.patch.object(heavy, "host_platform", lambda: "wsl"):
+            got = self.take()
+        self.assertEqual((got["exit"], got["state"]), (1, "blocked"))
+        self.assertIn("Windows", got["why"])
+
+    def test_a_holder_that_ends_before_it_answers(self):
+        self.entry()
+        with mock.patch.object(heavy, "_command", lambda *a: [sys.executable, "-c", "raise SystemExit(9)"]):
+            got = self.take()
+        self.assertEqual((got["exit"], got["state"]), (1, "error"))
+
+    def test_a_holder_that_never_answers(self):
+        self.entry()
+        started, real = [], heavy.detached.start
+        with mock.patch.object(heavy, "_command", lambda *a: [sys.executable, "-c", "import time; time.sleep(300)"]), \
+                mock.patch.object(heavy, "ANSWER_S", 0.5), \
+                mock.patch.object(heavy.detached, "start", lambda *a: started.append(real(*a)) or started[0]):
+            got = self.take()
+        self.others += started
+        self.assertEqual((got["exit"], got["state"]), (1, "error"))
+
+
+class HoldTests(HeavyCase):
+    """The holder in this process, with the screen and the clock of the test."""
+
+    def hold(self, looks, *, screen=True, session=None, limit_s=1000, each=None):
+        looks, self.now, self.asked = iter(looks), 0.0, 0
+        said = []
+
+        def look():
+            self.asked += 1
+            return next(looks)
+
+        def sleep(s):
+            self.now += s
+            if each is not None:
+                each()
+
+        order = heavy.Order(heavy.key_of(MAIN), "take-1", "H01", limit_s, screen, session or M.Process.me(PLATFORM), NATIVE, "host")
+        holder = heavy.Holding(self.home, order, look=look, sleep=sleep, monotonic=lambda: self.now)
+        real = holder._say
+        holder._say = lambda *a, **k: (said.append((a[0], self.free())), real(*a, **k))
+        self.assertEqual(holder.run(), 0)
+        self.assertTrue(self.free())
+        self.said = said
+        return self.record()
+
+    def release_after(self, n):
+        calls = []
+
+        def each():
+            calls.append(1)
+            if len(calls) == n:
+                State(self.home).write_text(heavy.request_of(heavy.key_of(MAIN)), "take-1")
+        return each
+
+    def test_a_screen_that_stays(self):
+        got = self.hold([HERE] * 9, each=self.release_after(3))
+        self.assertEqual((got["state"], got["over"], self.asked), ("free", True, 4))
+
+    def test_a_lost_screen_voids_it_and_keeps_the_lock(self):
+        got = self.hold([HERE, GONE, *[GONE] * 9], each=self.release_after(4))
+        self.assertEqual((got["state"], got["why"]), ("void", GONE.why))
+        self.assertEqual(self.said, [("held", False), ("void", False), ("void", False)])
+
+    def test_a_screen_that_came_back_stays_void(self):
+        self.assertEqual(self.hold([HERE, GONE, *[HERE] * 9], each=self.release_after(4))["state"], "void")
+
+    def test_a_switch_between_two_looks_voids_it(self):
+        back = Seen(None, "12-11")
+        got = self.hold([HERE, HERE, *[back] * 9], each=self.release_after(4))
+        self.assertEqual(got["state"], "void")
+        self.assertIn("came back", got["why"])
+
+    def test_a_screen_lost_just_before_the_release(self):
+        self.assertEqual(self.hold([HERE, HERE, GONE], each=self.release_after(2))["state"], "void")
+
+    def test_no_screen_at_the_start_holds_nothing(self):
+        got = self.hold([GONE])
+        self.assertEqual((got["state"], got["over"], got["why"]), ("blocked", True, GONE.why))
+
+    def test_a_cell_with_no_screen_never_looks(self):
+        self.assertEqual(self.hold([], screen=False, each=self.release_after(2))["state"], "free")
+        self.assertEqual(self.asked, 0)
+
+    def test_a_request_for_another_hold_is_not_for_this_one(self):
+        State(self.home).write_text(heavy.request_of(heavy.key_of(MAIN)), "take-0")
+        got = self.hold([HERE] * 99, limit_s=20)
+        self.assertEqual((got["state"], self.now), ("void", 20.0))
+
+    def test_the_limit(self):
+        got = self.hold([HERE] * 99, limit_s=30)
+        self.assertEqual((got["state"], got["over"], self.now), ("void", True, 30.0))
+        self.assertIn("limit", got["why"])
+
+    def test_the_end_of_the_session(self):
+        session = self.other()
+
+        def each():
+            if self.now == 12:
+                self.others[0].kill()
+                self.others[0].wait(20)
+        got = self.hold([HERE] * 99, session=session, each=each)
+        self.assertEqual((got["state"], self.now), ("void", 15.0))
+        self.assertIn("session", got["why"])
+
+    def test_a_session_that_cannot_be_read_is_not_proved_ended(self):
+        with mock.patch.object(M.Process, "alive", side_effect=OSError("denied")):
+            got = self.hold([HERE] * 99, each=self.release_after(12))
+        self.assertEqual(got["state"], "free")
+
+
+class EndTests(HeavyCase):
+    def test_the_hold_ends_with_the_process_of_its_session(self):
+        session = self.other()
+        self.entry(process=False)
+        entry = self.sessions._entries()[0]
+        self.sessions._put(replace(entry, process=session))
+        self.assertEqual(self.take()["state"], "held")
+        self.others[0].kill()
+        self.others[0].wait(20)
+        self.until(self.free)
+        self.assertEqual(self.call("check")["state"], "void")
+        self.assertEqual(self.call("release")["state"], "void")
+        self.assertEqual(self.call("release")["state"], "not held")
+
+    def test_a_killed_holder_is_no_hold(self):
+        self.entry()
+        for what in ("check", "release"):
+            self.assertEqual(self.take()["state"], "held")
+            self.assertTrue(M.end(self.holder(), NATIVE))
+            self.until(self.free)
+            got = self.call(what)
+            self.assertEqual((got["exit"], got["state"]), (1, "not held"), what)
+        self.assertEqual(self.take()["state"], "held")
+
+    def test_a_record_of_another_boot_is_no_hold(self):
+        self.entry()
+        key = heavy.key_of(MAIN)
+        State(self.home).write(heavy.record_of(key), {
+            "schema": 1, "take": "t", "cell": "H01", "screen": False, "state": "held", "why": "", "over": False,
+            "holder": {**M.Process.me(PLATFORM).to_dict(), "boot": "another"}})
+        self.assertEqual(self.call("check")["state"], "not held")
+        self.assertEqual(self.call("release")["state"], "not held")
+
+    def test_a_record_that_cannot_be_read_is_no_hold(self):
+        path = State(self.home).path(heavy.record_of(heavy.key_of(MAIN)))
+        path.parent.mkdir(parents=True)
+        for text in ("{", "[]", "{}", '{"state": "free"}'):
+            path.write_text(text, encoding="utf-8")
+            self.assertEqual(self.call("release")["state"], "not held", text)
+
+    def test_a_holder_that_will_not_end_is_an_error(self):
+        self.entry()
+        self.take()
+        with mock.patch.object(heavy, "ANSWER_S", 0.3), mock.patch.object(heavy, "request_of", lambda key: "heavy/nobody"):
+            got = self.call("release")
+        self.assertEqual((got["exit"], got["state"]), (1, "error"))
+
+
+class TokenSecretTests(HeavyCase):
+    def test_the_token_is_nowhere_while_the_hold_stands(self):
+        self.entry()
+        self.take()
+        self.assertEqual(M.holders(MAIN, NATIVE), [])
+        own = {self.home / "session.json", self.home / "supervisor" / "main-token"}
+        for path in self.home.rglob("*"):
+            if path.is_file() and path not in own and "ledger" not in path.parts and path.name not in ("machine.lock", "loop.lock"):
+                self.assertNotIn(MAIN.encode(), path.read_bytes(), path.name)
+
+
+if __name__ == "__main__":
+    unittest.main()
