@@ -86,6 +86,12 @@ class TurnOffTests(unittest.TestCase):
         self.assertTrue(self.file.is_symlink())
         self.assertEqual(json.loads(real.read_text(encoding="utf-8")), {KEY: True})
 
+    @unittest.skipIf(os.name == "nt", "a link needs a right on Windows")
+    def test_a_link_to_itself_is_a_reason(self):
+        self.file.parent.mkdir()
+        self.file.symlink_to(self.file)
+        self.assertIn("~/.claude/settings.json", connectors.turn_off(self.user))
+
     def test_a_write_that_fails_is_a_reason(self):
         with mock.patch.object(connectors, "write_durably", side_effect=PermissionError("no")):
             self.assertIn("~/.claude/settings.json", connectors.turn_off(self.user))
