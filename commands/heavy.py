@@ -38,7 +38,6 @@ ANSWER_S, _POLL_S, _LOOK_S, _SESSION_S = 60.0, 0.1, 1.0, 5.0
 _BUSY = 3
 _CAME_BACK = "the screen went to another account and came back"
 _DEAD = "the process that held the lock ended before the release"
-_STALLED = "the process that held the lock did not answer the release, and was ended"
 
 
 class Refused(Exception):
@@ -240,18 +239,15 @@ def release(home: Path, platform: str, key: str) -> dict:
     if not first.over:
         state.write_text(request_of(key), first.take)
     deadline = time.monotonic() + ANSWER_S
-    stalled = False
     while first.holder.alive(platform):
         if time.monotonic() >= deadline:
             # Left alone, it would answer this request in the middle of a later cell.
             if not end_process(first.holder, platform):
+                state.remove(request_of(key))
                 return {"state": "error", "cell": first.cell, "why": "the process that holds the lock does not end"}
-            stalled = True
             break
         time.sleep(_POLL_S)
     last, answer = _now(home, platform, key)
-    if stalled:
-        answer = {"state": "not held", "cell": first.cell, "why": _STALLED}
     if last is not None and last.take == first.take:
         state.remove(record_of(key))
         state.remove(request_of(key))

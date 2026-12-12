@@ -145,7 +145,7 @@ The duration is the longest that the cell can take: some hours past it the hold 
 - `blocked`: its `why` says what is missing, such as the screen while another account uses the
   machine. Record the cell `blocked` with that reason, go on with the cells that need no screen,
   and take again at a later tick. Never unlock, switch or wake a session of Windows yourself.
-- `refused` or `error` on `take`: nothing is held, and the `why` says what is missing. A session
+- `refused` or `error` on `take`: you did not get it, and the `why` says what is missing. A session
   that has just started is not recorded yet: take again in a minute.
 - `void`, `not held` or `error` on `release`: the cell has no result, whatever you saw. Record it
   `blocked` with the `why`, and run it again from a clean state.

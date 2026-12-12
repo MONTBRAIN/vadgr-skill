@@ -36,8 +36,11 @@ class HeavyCase(TokenCase):
         for patch in (mock.patch.object(heavy, "host_platform", lambda: NATIVE), mock.patch.object(heavy.detached, "start", start)):
             patch.start()
             self.addCleanup(patch.stop)
-        # Before the home goes, or a holder would write into a removed folder.
-        self.addCleanup(self.stop_all)
+
+    def tearDown(self):
+        # Before the home goes: the record in it names the holder of a take that was its own process.
+        self.stop_all()
+        super().tearDown()
 
     def stop_all(self):
         for p in (*self.others, *self.started):
@@ -348,6 +351,14 @@ class EndTests(HeavyCase):
         self.assertEqual(self.call("check")["state"], "not held")
         self.assertEqual(self.call("release")["state"], "not held")
 
+    def test_a_blocked_record_that_no_take_read_is_no_hold(self):
+        State(self.home).write(heavy.record_of(heavy.key_of(MAIN)), {
+            "schema": 1, "take": "t", "cell": "H01", "screen": True, "state": "blocked", "why": "not here", "over": True,
+            "holder": {**M.Process.me(PLATFORM).to_dict(), "boot": "another"}})
+        for what in ("check", "release", "release"):
+            got = self.call(what)
+            self.assertEqual((got["exit"], got["state"]), (1, "not held"), what)
+
     def test_a_record_that_cannot_be_read_is_no_hold(self):
         path = State(self.home).path(heavy.record_of(heavy.key_of(MAIN)))
         path.parent.mkdir(parents=True)
@@ -379,11 +390,13 @@ class EndTests(HeavyCase):
         short, deaf = self.stalled()
         with short, deaf, mock.patch.object(heavy, "end_process", lambda *a: False):
             got = self.call("release")
-        self.assertEqual((got["exit"], got["state"]), (1, "error"))
+            self.assertEqual((got["exit"], got["state"]), (1, "error"))
+            # Or it would answer this request in the middle of a later cell.
+            self.assertIsNone(State(self.home).read_text("heavy/nobody"))
 
     def test_a_hold_past_its_limit_says_so_at_the_release(self):
         self.entry()
-        self.owner_writes("constants.json", json.dumps({**full_constants(), "supervisor_restart_past_declared_s": 1}), "short")
+        self.owner_writes("constants.json", json.dumps({**full_constants(), "supervisor_restart_past_declared_s": 5}), "short")
         self.take(duration="1")
         self.until(self.free)
         got = self.call("release")
