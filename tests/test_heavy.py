@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
+from tests.set_one import full_constants
 from tests.test_effects_run import PLATFORM, TokenCase
 
 from commands import heavy
@@ -197,6 +198,32 @@ class TakeTests(HeavyCase):
                 mock.patch.object(heavy, "ANSWER_S", 0.5):
             got = self.take()
         self.assertEqual((got["exit"], got["state"]), (1, "error"))
+        self.started[0].wait(20)                 # or it could take the lock later, for nobody
+
+    def test_a_session_with_no_screen_is_blocked_and_holds_nothing(self):
+        self.entry()
+        real = heavy._command
+
+        def away(home, order):
+            code = ("import sys; sys.path.insert(0, sys.argv[1]); from commands import desktop, heavy; "
+                    "desktop.seen = lambda platform: desktop.Seen('not here', ''); sys.exit(heavy.main(sys.argv[2:]))")
+            return [sys.executable, "-B", "-c", code, str(Path(heavy.__file__).resolve().parents[1]), *real(home, order)[3:]]
+        with mock.patch.object(heavy, "_command", away):
+            got = self.take("H01", "--screen")
+            self.assertEqual((got["exit"], got["state"], got["why"]), (1, "blocked", "not here"))
+            self.until(self.free)
+            self.assertIsNone(self.record())
+            self.assertEqual(self.call("release")["state"], "not held")
+            self.assertEqual(self.take("H02")["state"], "held")
+
+
+    def test_the_answer_of_an_earlier_take_is_not_the_answer_of_this_one(self):
+        self.entry()
+        State(self.home).write(heavy.record_of(heavy.key_of(MAIN)), {
+            "schema": 1, "take": "earlier", "cell": "H00", "screen": True, "state": "void", "why": "earlier", "over": True,
+            "holder": M.Process.me(PLATFORM).to_dict()})
+        self.assertEqual(self.take()["state"], "held")
+        self.assertEqual(self.record()["cell"], "H01")
 
 
 class HoldTests(HeavyCase):
@@ -279,9 +306,8 @@ class HoldTests(HeavyCase):
             if self.now == 12:
                 self.others[0].kill()
                 self.others[0].wait(20)
-        got = self.hold([HERE] * 99, session=session, each=each)
-        self.assertEqual((got["state"], self.now), ("void", 15.0))
-        self.assertIn("session", got["why"])
+        self.assertIsNone(self.hold([HERE] * 99, session=session, each=each))
+        self.assertEqual(self.now, 15.0)
 
     def test_a_session_that_cannot_be_read_is_not_proved_ended(self):
         with mock.patch.object(M.Process, "alive", side_effect=OSError("denied")):
@@ -299,9 +325,9 @@ class EndTests(HeavyCase):
         self.others[0].kill()
         self.others[0].wait(20)
         self.until(self.free)
-        self.assertEqual(self.call("check")["state"], "void")
-        self.assertEqual(self.call("release")["state"], "void")
+        self.assertEqual(self.call("check")["state"], "not held")
         self.assertEqual(self.call("release")["state"], "not held")
+        self.assertIsNone(self.record())         # nobody has that token again
 
     def test_a_killed_holder_is_no_hold(self):
         self.entry()
@@ -329,12 +355,47 @@ class EndTests(HeavyCase):
             path.write_text(text, encoding="utf-8")
             self.assertEqual(self.call("release")["state"], "not held", text)
 
+    def stalled(self):
+        """A holder that reads no request in time."""
+        return (mock.patch.object(heavy, "ANSWER_S", 0.3), mock.patch.object(heavy, "request_of", lambda key: "heavy/nobody"))
+
+    def test_a_holder_that_stalls_is_ended_and_never_answers_the_next_take(self):
+        self.entry()
+        self.take()
+        first, (short, deaf) = self.holder(), self.stalled()
+        with short, deaf:
+            got = self.call("release")
+        self.assertEqual((got["exit"], got["state"], got["cell"]), (1, "not held", "H01"))
+        self.assertIn("ended", got["why"])
+        self.assertFalse(first.alive(NATIVE))
+        self.assertTrue(self.free())
+        self.assertEqual(self.take()["state"], "held")
+        self.assertNotEqual(self.holder(), first)
+        self.assertEqual(self.call("release")["state"], "free")
+
     def test_a_holder_that_will_not_end_is_an_error(self):
         self.entry()
         self.take()
-        with mock.patch.object(heavy, "ANSWER_S", 0.3), mock.patch.object(heavy, "request_of", lambda key: "heavy/nobody"):
+        short, deaf = self.stalled()
+        with short, deaf, mock.patch.object(heavy, "end_process", lambda *a: False):
             got = self.call("release")
         self.assertEqual((got["exit"], got["state"]), (1, "error"))
+
+    def test_a_hold_past_its_limit_says_so_at_the_release(self):
+        self.entry()
+        self.owner_writes("constants.json", json.dumps({**full_constants(), "supervisor_restart_past_declared_s": 1}), "short")
+        self.take(duration="1")
+        self.until(self.free)
+        got = self.call("release")
+        self.assertEqual((got["exit"], got["state"]), (1, "void"))
+        self.assertIn("limit", got["why"])
+
+    def test_a_release_needs_no_ledger(self):
+        self.entry()
+        self.take()
+        (self.home / "ledger" / ".git").rename(self.home / "ledger" / "gone")
+        self.assertEqual(self.call("check")["state"], "held")
+        self.assertEqual(self.call("release")["state"], "free")
 
 
 class WordsTests(unittest.TestCase):

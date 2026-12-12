@@ -80,13 +80,19 @@ class RealTests(unittest.TestCase):
             n = wintypes.DWORD()
             self.assertTrue(kernel32.GetProcessHandleCount(kernel32.GetCurrentProcess(), ctypes.byref(n)))
             return n.value
-        # The desktop of this session opens whoever has the screen.
-        self.assertEqual(desktop._input_desktop("Default"), "Default")
+        user32 = ctypes.WinDLL("user32")
+        user32.OpenDesktopW.restype = wintypes.HANDLE
+        user32.OpenDesktopW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+
+        def own():
+            """The desktop of this session opens whoever has the screen."""
+            return desktop._name_and_close(user32.OpenDesktopW("Default", 0, False, 1))
+        self.assertEqual(own(), "Default")
         desktop.read()
         before = handles()
         for _ in range(200):
             desktop.read()
-            desktop._input_desktop("Default")
+            own()
         self.assertLess(handles() - before, 20)
 
 
