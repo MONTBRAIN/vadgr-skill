@@ -66,23 +66,26 @@ def read() -> Raw:
                data.Connect, data.Disconnect)
 
 
-def _input_desktop(named: str | None = None) -> str | None:
-    """The name of the desktop that takes the input, or of the one named, when it opens."""
+def _input_desktop() -> str | None:
     import ctypes
     from ctypes import wintypes
 
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     user32.OpenInputDesktop.restype = wintypes.HANDLE
     user32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    return _name_and_close(user32.OpenInputDesktop(0, False, _READ_OBJECTS))
+
+
+def _name_and_close(handle: int | None) -> str | None:
+    import ctypes
+    from ctypes import wintypes
+
+    if not handle:
+        return None
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
     user32.CloseDesktop.argtypes = [wintypes.HANDLE]
     user32.GetUserObjectInformationW.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD,
                                                  ctypes.POINTER(wintypes.DWORD)]
-    user32.OpenDesktopW.restype = wintypes.HANDLE
-    user32.OpenDesktopW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    handle = user32.OpenInputDesktop(0, False, _READ_OBJECTS) if named is None else \
-        user32.OpenDesktopW(named, 0, False, _READ_OBJECTS)
-    if not handle:
-        return None
     try:
         name, needed = ctypes.create_unicode_buffer(256), wintypes.DWORD()
         found = user32.GetUserObjectInformationW(handle, _NAME, name, ctypes.sizeof(name), ctypes.byref(needed))

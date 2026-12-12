@@ -161,7 +161,7 @@ def main(evidence: Path) -> int:
             ended = w.until(free, 30)
             what = heavy("release", child)
             cell("E2E-HV4 a session that dies", "the lock is free within seconds, and the cell has no result",
-                 {"lock_free": ended, "release": what}, ended and what.get("state") == "void")
+                 {"lock_free": ended, "release": what}, ended and what.get("state") == "not held" and what.get("exit") == 1)
 
             fourth = take(main_session, "HV-5")
             holding = named_holder()

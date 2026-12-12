@@ -30,6 +30,7 @@ from ledger.store import LedgerUnreachable  # noqa: E402
 from supervisor import detached, tokens  # noqa: E402
 from supervisor.config import read_config  # noqa: E402
 from supervisor.machine import Process  # noqa: E402
+from supervisor.machine import end as end_process  # noqa: E402
 from supervisor.sessions import Sessions  # noqa: E402
 from supervisor.state import State  # noqa: E402
 
@@ -37,6 +38,7 @@ ANSWER_S, _POLL_S, _LOOK_S, _SESSION_S = 60.0, 0.1, 1.0, 5.0
 _BUSY = 3
 _CAME_BACK = "the screen went to another account and came back"
 _DEAD = "the process that held the lock ended before the release"
+_STALLED = "the process that held the lock did not answer the release, and was ended"
 
 
 class Refused(Exception):
@@ -131,7 +133,8 @@ class Holding:
             if now - asked_of_session >= _SESSION_S:
                 asked_of_session = now
                 if self._ended():
-                    return self._say("void", lost or "the session of the hold ended", over=True)
+                    # No session has this token again, so nobody would read the record.
+                    return self._state.remove(record_of(self.order.key))
 
 
 def _command(home: Path, o: Order) -> list[str]:
@@ -203,6 +206,8 @@ def take(home: Path, host: H.Host, platform: str, args: argparse.Namespace) -> d
         # The end is read before the record, so a holder that wrote and ended is still heard.
         code, got = holder.poll(), read(home, key)
         if got is not None and got.take == order.take:
+            if got.over:
+                State(home).remove(record_of(key))
             return {"state": got.state, "why": got.why}
         if code == _BUSY:
             by = read_holder(home)
@@ -210,6 +215,7 @@ def take(home: Path, host: H.Host, platform: str, args: argparse.Namespace) -> d
         if code is not None:
             return {"state": "error", "why": f"the process that holds the lock ended with {code}"}
         time.sleep(_POLL_S)
+    holder.kill()                    # or it could take the lock later, for a session that was told no
     return {"state": "error", "why": "the process that holds the lock gave no answer"}
 
 
@@ -234,11 +240,18 @@ def release(home: Path, platform: str, key: str) -> dict:
     if not first.over:
         state.write_text(request_of(key), first.take)
     deadline = time.monotonic() + ANSWER_S
+    stalled = False
     while first.holder.alive(platform):
         if time.monotonic() >= deadline:
-            return {"state": "error", "cell": first.cell, "why": "the process that holds the lock does not end"}
+            # Left alone, it would answer this request in the middle of a later cell.
+            if not end_process(first.holder, platform):
+                return {"state": "error", "cell": first.cell, "why": "the process that holds the lock does not end"}
+            stalled = True
+            break
         time.sleep(_POLL_S)
     last, answer = _now(home, platform, key)
+    if stalled:
+        answer = {"state": "not held", "cell": first.cell, "why": _STALLED}
     if last is not None and last.take == first.take:
         state.remove(record_of(key))
         state.remove(request_of(key))
@@ -266,12 +279,14 @@ def main(argv: list[str]) -> int:
     if args.what == "hold":
         return Holding(args.home, Order(args.key, args.take, args.cell, args.limit, args.screen,
                                         Process(args.pid, args.started, args.boot), args.platform, args.host)).run()
-    host, code = H.opened(args.home)
-    if host is None:
-        return code
+    host = None
+    if args.what == "take":          # the others need no ledger, so a broken one keeps no lock
+        host, code = H.opened(args.home)
+        if host is None:
+            return code
     platform, key = host_platform(), key_of(args.token)
     try:
-        if args.what == "take":
+        if host is not None:
             got = {"cell": args.cell, **take(args.home, host, platform, args)}
         else:
             got = (check if args.what == "check" else release)(args.home, platform, key)
