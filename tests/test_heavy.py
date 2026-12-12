@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 import subprocess
 import sys
 import time
@@ -48,7 +49,8 @@ class HeavyCase(TokenCase):
             p.wait(20)
         for token in (MAIN, CHILD):
             named = self.holder(token)
-            if named is not None and named.alive(NATIVE):
+            # In HoldTests the holder is this process.
+            if named is not None and named.pid != os.getpid() and named.alive(NATIVE):
                 M.end(named, NATIVE)
 
     def other(self) -> M.Process:
