@@ -91,7 +91,8 @@ class SetupTurnsThemOffTests(SetupCase):
 
     def test_an_account_that_is_not_the_agents_is_not_changed(self):
         self.protect()
-        for change in (lambda g: setattr(g, "logins", ["the-owner"]), lambda g: setattr(g, "login", "the-owner")):
+        for change in (lambda g: setattr(g, "logins", ["the-owner"]),
+                       lambda g: g.answers.update({"user": {"login": "the-owner"}})):
             self.github = type(self.github)()
             change(self.github)
             self.run_setup()

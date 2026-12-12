@@ -325,7 +325,7 @@ _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # What a machine token cannot read, so the owner records the date he checked.
 RECORDED = ("bypass_actors", "collaborators", "members_cannot_create", "fork_workflows_read_only",
             "store_actions_off", "secretless_trusts", "tailnet_copy_rule", "tailnet_host_policy",
-            "agent_login_dedicated")
+            "agent_login_connectors_off")
 
 
 def _settings_record(text: str | None, path: str, keys: set[str]) -> tuple[dict | None, str]:
