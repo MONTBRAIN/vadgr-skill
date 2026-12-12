@@ -80,10 +80,13 @@ class RealTests(unittest.TestCase):
             n = wintypes.DWORD()
             self.assertTrue(kernel32.GetProcessHandleCount(kernel32.GetCurrentProcess(), ctypes.byref(n)))
             return n.value
+        # The desktop of this session opens whoever has the screen.
+        self.assertEqual(desktop._input_desktop("Default"), "Default")
         desktop.read()
         before = handles()
         for _ in range(200):
             desktop.read()
+            desktop._input_desktop("Default")
         self.assertLess(handles() - before, 20)
 
 

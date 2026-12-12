@@ -66,7 +66,8 @@ def read() -> Raw:
                data.Connect, data.Disconnect)
 
 
-def _input_desktop() -> str | None:
+def _input_desktop(named: str | None = None) -> str | None:
+    """The name of the desktop that takes the input, or of the one named, when it opens."""
     import ctypes
     from ctypes import wintypes
 
@@ -76,7 +77,10 @@ def _input_desktop() -> str | None:
     user32.CloseDesktop.argtypes = [wintypes.HANDLE]
     user32.GetUserObjectInformationW.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD,
                                                  ctypes.POINTER(wintypes.DWORD)]
-    handle = user32.OpenInputDesktop(0, False, _READ_OBJECTS)
+    user32.OpenDesktopW.restype = wintypes.HANDLE
+    user32.OpenDesktopW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    handle = user32.OpenInputDesktop(0, False, _READ_OBJECTS) if named is None else \
+        user32.OpenDesktopW(named, 0, False, _READ_OBJECTS)
     if not handle:
         return None
     try:
