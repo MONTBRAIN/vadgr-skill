@@ -337,6 +337,16 @@ class EndTests(HeavyCase):
         self.assertEqual((got["exit"], got["state"]), (1, "error"))
 
 
+class WordsTests(unittest.TestCase):
+    def test_the_brief_of_a_closing_child_names_the_command_and_the_section_that_exists(self):
+        from gates import review
+        for text in ("commands/heavy.py take --cell <id> --duration <s>", "--screen", '"A heavy cell, and the screen"'):
+            self.assertIn(text, " ".join(review._CLOSING.split()))
+        root = Path(heavy.__file__).resolve().parents[1]
+        self.assertIn("\n## A heavy cell, and the screen\n", (root / "ITEM.md").read_text(encoding="utf-8"))
+        self.assertIn("`nonce`", (root / "SKILL.md").read_text(encoding="utf-8"))
+
+
 class TokenSecretTests(HeavyCase):
     def test_the_token_is_nowhere_while_the_hold_stands(self):
         self.entry()
