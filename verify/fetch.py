@@ -19,7 +19,8 @@ unit that passes it, or meets a reading error, stops; the record names its pull 
 fetched whole, and the run goes on. Of each tree a unit reads only the blobs `chosen` names; the
 rest stay in the manifest by path, mode and blob id.
 
-    python -B -m verify.fetch --store DIR      prints record=<sha256>; exit 1 when a reading fails
+    python -B -m verify.fetch --store DIR      prints record=<sha256>, then skill=<the record's skill>;
+                                               exit 1 when a reading fails
 """
 
 from __future__ import annotations
@@ -45,7 +46,7 @@ from verify.candidates import ARCHITECTURES, WORKFLOW, first_keyed
 from verify.control import settings, validate_constants, validate_hosts
 from verify.facts import wanted
 from verify.guard import default_branch, first_attempt_at_tip, head
-from verify.record import Recorder, Spent
+from verify.record import Recorder, Spent, read
 from verify.records import is_host_id
 from verify.replay import Replay, history, listing
 
@@ -371,12 +372,14 @@ def main(argv: list[str] | None = None) -> int:
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
         digest = fetch(env, args.store, now)
+        skill = read(args.store, digest).skill     # the commit the later jobs check out
     except Ended:
         return 0
     except ValueError as exc:
         print(f"the fetch failed: {exc}", file=sys.stderr)
         return 1
     print(f"record={digest}")
+    print(f"skill={skill}")
     return 0
 
 
