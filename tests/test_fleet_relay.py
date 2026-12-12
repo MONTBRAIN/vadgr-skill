@@ -20,7 +20,7 @@ OWNER = "TheOwner"
 SETTINGS = {"schema": 1, "owner": OWNER, "docs": DOCS, "store": "ORG/store", "skill": "ORG/skill", "products": [REPO],
             "recorded": {k: "2026-12-01" for k in ("bypass_actors", "collaborators", "members_cannot_create",
                                                     "fork_workflows_read_only", "store_actions_off", "secretless_trusts",
-                                                    "tailnet_copy_rule", "tailnet_host_policy", "agent_login_dedicated")}}
+                                                    "tailnet_copy_rule", "tailnet_host_policy", "agent_login_connectors_off")}}
 OPEN = "pulls?state=open&sort=created&direction=desc&per_page=100&page=1"
 ISSUES = "issues?labels=vadgr-escalation&state=open&per_page=100&page=1"
 
