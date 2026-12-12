@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 import shutil
 import tempfile
 import unittest
@@ -388,8 +389,22 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(len(self.check(agent={"loggedIn": False})), 1)
         github = FakeGitHub()
         for call in (Call(None, "", "absent"), Call(1, "", "failed")):
-            run = lambda a, t, c=call: c if a[:2] == ["claude", "mcp"] else github(a, t)  # noqa: E731
+            run = lambda a, t, cwd=None, c=call: c if a[:2] == ["claude", "mcp"] else github(a, t)  # noqa: E731
             self.assertTrue(P.check_agent(run))
+
+    def test_the_connectors_are_read_where_no_project_can_hide_them(self):
+        github, seen = FakeGitHub(), []
+
+        def run(args, timeout_s, cwd=None):
+            if args[:2] == ["claude", "mcp"]:
+                seen.append((cwd, os.listdir(cwd)))
+            return github(args, timeout_s)
+
+        self.assertEqual(P.check_agent(run), [])
+        [(cwd, held)] = seen
+        self.assertEqual(held, [])
+        self.assertNotEqual(Path(cwd).resolve(), Path.cwd().resolve())
+        self.assertFalse(Path(cwd).exists())
 
     def test_no_value_is_printed(self):
         self.assertNotIn("secret.example", repr(self.check(agent={"loggedIn": False, "email": "fleet@secret.example"})))

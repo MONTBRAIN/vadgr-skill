@@ -85,7 +85,7 @@ class FakeGitHub:
         self.cmdkey = "Currently stored credentials:" + chr(10)
         self.asked: list[str] = []
 
-    def __call__(self, args: list[str], timeout_s: float) -> Call:
+    def __call__(self, args: list[str], timeout_s: float, cwd: str | None = None) -> Call:
         if args[:3] == ["gh", "api", "--include"]:
             return self._api(args[3])
         if args[:3] == ["gh", "auth", "status"]:

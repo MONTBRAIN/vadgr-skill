@@ -1,4 +1,6 @@
 import json
+import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -52,19 +54,41 @@ class TurnOffTests(unittest.TestCase):
     def test_a_file_it_cannot_understand_is_a_reason_and_stays(self):
         for text in ("{", "[]", "3", "", "[" * 100_000):
             self.holds(text)
-            self.assertIn("settings", connectors.turn_off(self.user))
+            self.assertIn("~/.claude/settings.json", connectors.turn_off(self.user))
             self.assertEqual(self.file.read_bytes(), text.encode("utf-8"))
         self.file.write_bytes(b"\xff\xfe{")
-        self.assertIn("settings", connectors.turn_off(self.user))
+        self.assertIn("~/.claude/settings.json", connectors.turn_off(self.user))
         self.assertEqual(self.file.read_bytes(), b"\xff\xfe{")
 
     def test_a_folder_in_its_place_is_a_reason(self):
         self.file.mkdir(parents=True)
-        self.assertIn("settings", connectors.turn_off(self.user))
+        self.assertIn("~/.claude/settings.json", connectors.turn_off(self.user))
+
+    @unittest.skipIf(os.name == "nt", "Windows has no file mode")
+    def test_the_file_keeps_its_mode_and_a_new_one_is_private(self):
+        self.assertIsNone(connectors.turn_off(self.user))
+        self.assertEqual(stat.S_IMODE(self.file.stat().st_mode), 0o600)
+        for mode in (0o600, 0o640):
+            self.holds("{}")
+            self.file.chmod(mode)
+            self.assertIsNone(connectors.turn_off(self.user))
+            self.assertEqual(stat.S_IMODE(self.file.stat().st_mode), mode)
+
+    def test_a_link_stays_a_link(self):
+        real = self.user / "kept.json"
+        real.write_text("{}", encoding="utf-8")
+        self.file.parent.mkdir()
+        try:
+            self.file.symlink_to(real)
+        except OSError:
+            self.skipTest("this account may not make a link")
+        self.assertIsNone(connectors.turn_off(self.user))
+        self.assertTrue(self.file.is_symlink())
+        self.assertEqual(json.loads(real.read_text(encoding="utf-8")), {KEY: True})
 
     def test_a_write_that_fails_is_a_reason(self):
         with mock.patch.object(connectors, "write_durably", side_effect=PermissionError("no")):
-            self.assertIn("settings", connectors.turn_off(self.user))
+            self.assertIn("~/.claude/settings.json", connectors.turn_off(self.user))
 
 
 class SetupTurnsThemOffTests(SetupCase):
@@ -112,7 +136,9 @@ class SetupTurnsThemOffTests(SetupCase):
         self.file.write_text("{", encoding="utf-8")
         self.run_setup()
         self.assertEqual(self.protections()["state"], "refused")
-        self.assertEqual(len(self.protections()["reasons"]), 1)
+        [reason] = self.protections()["reasons"]
+        self.assertIn("~/.claude/settings.json", reason)
+        self.assertEqual(self.file.read_text(encoding="utf-8"), "{")
 
 
 if __name__ == "__main__":
