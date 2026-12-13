@@ -28,6 +28,7 @@ from ledger.control import MODE  # noqa: E402
 from ledger import gitcmd  # noqa: E402
 from ledger.store import PushOutcome  # noqa: E402
 from supervisor.config import Config, read_config  # noqa: E402
+from supervisor.plan import values  # noqa: E402
 from supervisor.tokens import main_problem  # noqa: E402
 from supervisor.worktrees import holds, refreshed  # noqa: E402
 from verify.records import ITEM_ID, STATES, TRANSITIONS, Item, current  # noqa: E402
@@ -52,10 +53,6 @@ STEPS = ("analyze", "red", "plan", "implement")
 BY_ANOTHER = {"code-review"}
 # Of a Fable session, which its record names.
 BY_FABLE = {"design-review", "code-review"}
-_REPO = re.compile(r"\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
-_MINOR = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+\Z")
-# The verifying job reads a phase or an iteration of 18 digits at most in a branch name.
-_DIGITS = 10**18
 _HEAD = re.compile(r"\A[0-9a-f]{40}\Z")
 
 
@@ -85,10 +82,9 @@ class Items:
             raise Refused(f"the ledger push is {outcome.value}")
         return {"result": "done", "state": item.state, "head": item.head}
 
-    def plan(self, item: str, epoch: int, phase: int, iteration: int, repo: str, minor: str) -> dict:
-        if not ITEM_ID.match(item) or not _REPO.match(repo) or not _MINOR.match(minor) or not 0 <= phase < _DIGITS \
-                or not 1 <= iteration < _DIGITS:
-            raise Refused("give the item, its iteration, its repository as owner/name and its minor")
+    def plan(self, item: str, epoch: int) -> dict:
+        if not ITEM_ID.match(item):
+            raise Refused("give the item")
         why = item_id_problem(item)
         if why is not None:
             raise Refused(why)
@@ -96,13 +92,12 @@ class Items:
         there = current(self.records, item)
         if there is not None and there.epoch == epoch:
             return {"result": "done", "state": there.state, "head": there.head}
-        repos = [r.body.get("repos") for r in self.records if r.kind == "assignment" and not r.opaque and r.body.get("item") == item
-                 and r.body.get("epoch") == epoch]
-        if not all(isinstance(names, list) and repo in names for names in repos):
-            raise Refused(f"{repo} is not a repository of {item}")
         if there is not None:
             return self._write(replace(there, epoch=epoch))          # what another host did is kept
-        return self._write(Item(item, epoch, "planned", "", "", "", phase, iteration, repo, minor))
+        planned = values(self.records, item)
+        if planned is None:
+            raise Refused(f"no assignment of {item} names its iteration, its repository and its minor")
+        return self._write(Item(item, epoch, "planned", "", "", "", **planned))
 
     def _machine(self, host_id: str) -> str | None:
         rows = (self.view.host_map() or {"hosts": []})["hosts"]
@@ -187,10 +182,7 @@ def main(argv: list[str]) -> int:
         p.add_argument("--home", type=Path, default=H.default_home())
         for name in ("item", "nonce", "token"):
             p.add_argument(f"--{name}", required=True)
-    for name in ("epoch", "phase", "iteration"):
-        made["plan"].add_argument(f"--{name}", required=True, type=int)
-    for name in ("repo", "minor"):
-        made["plan"].add_argument(f"--{name}", required=True)
+    made["plan"].add_argument("--epoch", required=True, type=int)
     made["step"].add_argument("--name", required=True, choices=STEPS)
     made["step"].add_argument("--note", required=True)
     made["move"].add_argument("--to", required=True)
@@ -209,7 +201,7 @@ def main(argv: list[str]) -> int:
             raise Refused(why)
         work = Items(args.home, host, config)
         if args.what == "plan":
-            got = work.plan(args.item, args.epoch, args.phase, args.iteration, args.repo, args.minor)
+            got = work.plan(args.item, args.epoch)
         elif args.what == "move":
             got = work.move(args.item, args.to, args.head, " ".join(args.why.split()))
         elif args.what == "step":

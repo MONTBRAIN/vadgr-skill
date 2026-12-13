@@ -28,6 +28,7 @@ from ledger import lease as L  # noqa: E402
 from obligations.named import named  # noqa: E402
 from supervisor import children, exits, facts, lead, ticks  # noqa: E402
 from supervisor.handover import REQUEST  # noqa: E402
+from supervisor.plan import READ, told  # noqa: E402
 from supervisor.machine import boot_id  # noqa: E402
 from supervisor.preflight import UNREADABLE, check  # noqa: E402
 from supervisor.config import Config, read_config  # noqa: E402
@@ -79,7 +80,10 @@ def _assignments(s: Session, view: LedgerView) -> list[dict]:
             continue
         if b["item"] not in newest or b["epoch"] > newest[b["item"]]["epoch"]:
             newest[b["item"]] = b
-    return [{"item": b["item"], "epoch": b["epoch"], "repos": b.get("repos", [])} for b in newest.values()
+    said = told(view.all_records(), "plan-astray")
+    astray = said.body.get("items") if said is not None else []
+    return [{"item": b["item"], "epoch": b["epoch"], "repos": b.get("repos", []),
+             **({"astray": True} if isinstance(astray, list) and b["item"] in astray else {})} for b in newest.values()
             if b.get("host") == s.host.host_id]
 
 
@@ -98,6 +102,13 @@ def _children(s: Session) -> list[dict]:
             for e in found]
 
 
+def _plan_due(s: Session, conducts: bool) -> bool:
+    """Whether the conductor should read the plan again: the owner may have changed it."""
+    last = s.state.read(READ) or {}
+    return conducts and (last.get("boot") != s.boot or type(last.get("mono")) not in (int, float)
+                         or monotonic() - last["mono"] >= s.constants["reprobe_interval_s"])
+
+
 def begin(s: Session) -> dict:
     ready = Probe("pass", "")
     inputs = facts.inputs(s.home, s.host.host_id, s.config.control_branch, run=run_tool, model=lambda: ready,
@@ -114,6 +125,8 @@ def begin(s: Session) -> dict:
     got: dict = {"state": "go", "tick": s.ticks.completed + 1}
     got["reconciled"] = [asdict(r) for r in runner_of(s.home, s.host, s.config, s.nonce, s.token).reconcile()]
     got["conductor"], claimable = lead.believed(s.state, s.boot, monotonic())
+    if _plan_due(s, got["conductor"]):
+        got["plan_due"] = True
     if claimable is not None:
         got["claimed"] = L.claim(s.host.ledger, claimable).value
     view = LedgerView(s.host.ledger.clone, control_branch=s.config.control_branch)

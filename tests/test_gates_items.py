@@ -41,7 +41,7 @@ class ItemCase(TokenCase):
         return code, json.loads(out.getvalue())
 
     def plan(self, **kw):
-        values = {"item": "item-1", "epoch": "3", "phase": "1", "iteration": "14", "repo": REPO, "minor": "0.4.9", **kw}
+        values = {"item": "item-1", "epoch": "3", **kw}
         return self.call("plan", *(part for k, v in values.items() for part in (f"--{k}", v)))
 
     def move(self, to, head=HEAD, **kw):
@@ -77,22 +77,22 @@ class PlanTests(ItemCase):
         support.unreadable(self.mine, "assignment", {"item": "item-1", "host": HOST, "epoch": 3, "repos": "x"})
         self.assertEqual(self.plan()[1]["result"], "done")
 
+    def test_the_four_values_are_those_of_the_assignment(self):
+        self.assign(epoch=4, planned={"phase": 2, "iteration": 1, "repo": "ORG/docs", "minor": "1.2.3"})
+        self.assertEqual(self.plan(epoch="4")[0], 0)
+        self.assertEqual([self.state()[k] for k in ("phase", "iteration", "repo", "minor")], [2, 1, "ORG/docs", "1.2.3"])
+
+    def test_a_hand_over_that_lost_them_does_no_harm_and_one_that_never_had_them_is_refused(self):
+        self.assign(epoch=4, planned={})
+        self.assertEqual(self.plan(epoch="4")[0], 0)
+        self.assertEqual(self.state()["minor"], "0.4.9")
+        self.assign(item="item-2", planned={})
+        self.assertIn("no assignment of item-2", self.plan(item="item-2")[1]["why"])
+
     def test_what_is_refused(self):
-        for kw in ({"epoch": "2"}, {"item": "item-9"}, {"repo": "vadgr"}, {"repo": "ORG/other"}, {"iteration": "0"}, {"phase": "-1"},
-                   {"minor": ""}):
+        for kw in ({"epoch": "2"}, {"item": "item-9"}, {"item": "a b"}):
             self.assertEqual(self.plan(**kw)[1]["result"], "refused", kw)
         self.assertEqual(self.call("show", "--item", "item-1")[1]["item"], None)
-
-    def test_a_phase_or_an_iteration_of_19_digits_is_refused_and_writes_no_record(self):
-        for kw in ({"phase": str(10**18)}, {"iteration": str(10**18)}, {"phase": str(10**19), "iteration": str(10**19)}):
-            code, got = self.plan(**kw)
-            self.assertEqual((code, got["result"]), (1, "refused"), kw)
-        self.assertEqual([r for r in self.mine.records(HOST) if r.kind == "item"], [])
-
-    def test_a_phase_and_an_iteration_of_18_digits_pass(self):
-        most = 10**18 - 1
-        self.assertEqual(self.plan(phase=str(most), iteration=str(most))[0], 0)
-        self.assertEqual((self.state()["phase"], self.state()["iteration"]), (most, most))
 
     def test_a_reserved_id_is_refused_though_it_is_held(self):
         for item in ("design", "patch-x", "patch-1.2"):

@@ -43,8 +43,10 @@ class HostCase(ControlCase):
             Clone("repos/vadgr", "https://x.invalid/bot/vadgr.git", "https://x.invalid/ORG/vadgr.git"),
             Clone("repos/docs", "https://x.invalid/ORG/docs.git", None)], DOCS))
 
-    def assign(self, item="item-1", host=HOST, epoch=3, repos=(REPO, DOCS), by=None):
-        L.conductor_record(by or self.mine, "assignment", {"item": item, "host": host, "epoch": epoch, "repos": list(repos)})
+    PLANNED = {"phase": 1, "iteration": 14, "repo": REPO, "minor": "0.4.9"}
+
+    def assign(self, item="item-1", host=HOST, epoch=3, repos=(REPO, DOCS), by=None, planned=PLANNED):
+        L.conductor_record(by or self.mine, "assignment", {"item": item, "host": host, "epoch": epoch, "repos": list(repos), **planned})
 
     def view(self):
         from commands.view import LedgerView
