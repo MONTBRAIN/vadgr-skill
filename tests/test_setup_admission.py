@@ -105,6 +105,20 @@ class AdmissionTests(AdmissionCase):
         self.assertEqual([r["body"] for r in self.record() if r["kind"] == "setup"][-1], {"state": "admitted", "reason": "", "answers": named})
         self.assertTrue(self.enabled())
 
+    def test_it_answers_what_was_written_while_the_test_ran(self):
+        led = setup.Ledger(self.tmp / "mac", "vadgr-macos-01", self.url(DOCS))
+
+        def during(work, platform, products):
+            led.create_or_join(None)
+            retirement(led, "vadgr-win-01")
+            led.push()
+            return PASS
+        self.admit = during
+        self.run_setup()
+        named = [r.id for r in led.records("vadgr-macos-01") if r.kind == "retirement"]
+        last = [r["body"] for r in self.record() if r["kind"] == "setup"][-1]
+        self.assertEqual((last["state"], last.get("answers"), len(named)), ("admitted", named, 1))
+
     def test_a_plain_run_on_a_retired_host_tests_it_again(self):
         for now, enabled in ((FAIL, False), (PASS, True)):
             with self.subTest(enabled=enabled):
