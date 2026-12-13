@@ -15,6 +15,7 @@ from fleet.verdicts import Verdict
 from ledger import lease as L
 from ledger.control import DEFAULT_CONSTANTS as C
 from obligations import named
+from supervisor.plan import VALUES
 
 MAC, WSL, LINUX, SPARE, LINUX2 = "vadgr-macos-01", "vadgr-wsl-01", "vadgr-linux-01", "vadgr-win-02", "vadgr-linux-02"
 NOW = datetime(2026, 12, 8, 12, tzinfo=timezone.utc)
@@ -69,6 +70,12 @@ class ItemTests(HandCase):
         self.assertIn(new, (HOST, SPARE, LINUX, LINUX2))
         (_, body) = [r.body for r in self.mine.records(HOST) if r.kind == "assignment"]
         self.assertEqual(body["repos"], [REPO, DOCS])
+
+    def test_the_new_epoch_has_the_values_of_the_item(self):
+        self.assign(host=MAC, epoch=3)
+        self.step(MAC)
+        (old, new) = [r.body for r in self.mine.records(HOST) if r.kind == "assignment"]
+        self.assertEqual({k: new[k] for k in VALUES}, {k: old[k] for k in VALUES})
 
     def test_an_item_of_a_hiding_host_is_given_away_as_a_dead_ones(self):
         self.assign(host=MAC, epoch=3)

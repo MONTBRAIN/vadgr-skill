@@ -19,6 +19,7 @@ from supervisor import exits, lead, tick, ticks
 from supervisor import machine as M
 from supervisor.alive import Phase
 from supervisor.handover import REQUEST
+from supervisor.plan import READ
 from supervisor.renewal import Renewal
 from supervisor.state import State
 
@@ -240,6 +241,17 @@ class LeaseTests(TickCase):
     def test_nothing_is_claimed_without_a_reason(self):
         self.lease()
         self.assertNotIn("claimed", self.call("begin")[1])
+
+
+    def test_the_conductor_is_told_to_read_the_plan_and_the_holder_that_its_item_left_it(self):
+        self.assertNotIn("plan_due", self.call("begin")[1])
+        self.lease(holds=True)
+        L.conductor_record(self.mine, "judgement", {"what": "plan-astray", "hash": "h", "items": ["item-1"]})
+        got = self.call("begin")[1]
+        self.assertTrue(got["plan_due"])
+        self.assertTrue(got["assignments"][0]["astray"])
+        self.state.write(READ, {"schema": 1, "boot": M.boot_id(PLATFORM), "mono": self.mono})
+        self.assertNotIn("plan_due", self.call("begin")[1])
 
 
 class FinishTests(TickCase):

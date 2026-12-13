@@ -78,8 +78,7 @@ class Hand:
     # -- reading -----------------------------------------------------------------------
 
     def _records(self) -> list[Record]:
-        me = self._ledger.host_id
-        return [r for r in self._view.all_records() if r.host != me] + self._ledger.records(me)
+        return self._view.with_own(self._ledger)
 
     def _rows(self) -> dict[str, dict]:
         return {h["host_id"]: h for h in (self._view.host_map() or {"hosts": []})["hosts"]}
