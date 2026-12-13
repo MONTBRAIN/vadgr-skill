@@ -21,6 +21,7 @@ SKILL = HERE.parents[1]
 sys.path.insert(0, str(SKILL))
 
 from commands.clones import remove_tree  # noqa: E402
+from ledger import lease as L  # noqa: E402
 from ledger.records import Lease  # noqa: E402
 from ledger.store import Ledger, PushOutcome  # noqa: E402
 from supervisor.preflight import held_stop  # noqa: E402
@@ -111,6 +112,20 @@ def main(evidence: Path) -> int:
         cell("E2E-ST3 retry", "one event on the remote", {"command": r, "remote": on_remote("retry-requested")},
              r["exit"] == 0 and on_remote("retry-requested") == [{"target": "item-1"}])
 
+        place = {"item": "item-1", "epoch": 1}
+        L.conductor_record(mine, "assignment", {**place, "host": HOST, "repos": []})
+        mine.append("item", {**place, "state": "blocked", "head": "", "from": "planned", "why": "no phone", "phase": 0, "iteration": 1,
+                             "repo": "ORG/product", "minor": "1.0.0"})
+        mine.push()
+        blocked = command("retry", "item-1")
+        mine.append("look", {**place, "cell": "", "found": "still no phone", "owner": "phone"})
+        mine.push()
+        waits = command("retry", "item-1")
+        cell("E2E-ST7 retry of blocked work", "exit 0 while it waits for nobody, and 6 with the reason once a look says that the "
+             "owner's phone is missing; each is one event", {"blocked": blocked, "waits": waits, "remote": on_remote("retry-requested")},
+             blocked["exit"] == 0 and any("is blocked: no phone" in line for line in blocked["out"]) and waits["exit"] == 6
+             and any("waits for you, phone: still no phone" in line for line in waits["out"]) and len(on_remote("retry-requested")) == 3)
+
         h = command("halt", "a bad release")
         cell("E2E-ST4 halt on a host", "the request is recorded, the owner's command is named, and the control branch is "
              "untouched", {"command": h, "control": control()}, h["exit"] == 0 and control() == ["hosts.json"]
@@ -152,7 +167,7 @@ def main(evidence: Path) -> int:
         text = text.replace(json.dumps(os.path.expanduser("~"))[1:-1], "<user>")
         (out / "results.json").write_text(text + "\n", encoding="utf-8", newline=chr(10))
         print(run_id, flush=True)
-    return 0 if len(cells) == 6 and all(c["result"] == "pass" for c in cells) else 1
+    return 0 if len(cells) == 7 and all(c["result"] == "pass" for c in cells) else 1
 
 
 if __name__ == "__main__":
