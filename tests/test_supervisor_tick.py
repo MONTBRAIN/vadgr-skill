@@ -560,7 +560,8 @@ class LeadTests(RunCase):
         clock = lambda: self.mono
         renewal = Renewal(self.mine, HolderClock(480, clock), LeaseObserver(900, clock), interval_s=120, stuck_s=5400,
                           monotonic=clock)
-        self.lead = lead.Lead(self.state, self.mine, renewal, token=lambda: TOKEN, boot=lambda: "b", monotonic=clock)
+        self.out = False
+        self.lead = lead.Lead(self.state, self.mine, renewal, token=lambda: TOKEN, boot=lambda: "b", monotonic=clock, out=lambda: self.out)
 
     def shown(self):
         return {k: v for k, v in self.state.read("lease").items() if k in ("holds", "claimable")}
@@ -574,6 +575,16 @@ class LeadTests(RunCase):
         self.assertIsNone(self.step())
         self.assertEqual(self.shown(), {"holds": True, "claimable": None})
         self.assertEqual(self.mine.lease().sequence > 0, True)
+
+    def test_one_that_is_out_does_not(self):
+        ticks.write(self.state, ticks.Ticks(TOKEN, 1, "b", self.mono))
+        self.step()
+        at = self.mine.lease().sequence
+        self.assertTrue(self.lead.holds())
+        self.out = True
+        self.assertFalse(self.lead.holds())              # at once, and not when the lease runs out
+        self.step()
+        self.assertEqual((self.shown()["holds"], self.mine.lease().sequence), (False, at))
 
     def test_one_that_does_nothing_does_not(self):
         self.step()

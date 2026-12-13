@@ -33,7 +33,7 @@ def main(argv: list[str]) -> int:
     parser = H.parser("/vadgr stop")
     parser.add_argument("--until", type=_duration)
     args = parser.parse_args(argv)
-    host, code = H.opened(args.home)
+    host, code = H.opened(args.home, mapped=True)
     if host is None:
         return code
     until = None if args.until is None else (now() + timedelta(seconds=args.until)).strftime("%Y-%m-%dT%H:%M:%SZ")

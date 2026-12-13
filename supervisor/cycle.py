@@ -176,12 +176,12 @@ class Cycle:
             self._held_until = (p.monotonic() + wait, ending.why, _text(p.now() + timedelta(seconds=wait)), ending.outside, ending.stop)
 
 
-def say_enabled(ledger: Ledger, enabled: bool, now: datetime) -> str | None:
+def say_enabled(ledger: Ledger, enabled: bool, now: datetime, why: str = "this host is not enabled") -> str | None:
     """The conductor cannot see a local file, so its absence is a record."""
     held = held_stop(ledger.records(ledger.host_id), NOT_ENABLED, now) is not None
     if held is not enabled:
         return None
     ledger.append("stop", {"stop": NOT_ENABLED, "state": "cleared" if enabled else "set", "until": None,
-                           "reason": "" if enabled else "this host is not enabled"})
+                           "reason": "" if enabled else why})
     outcome = ledger.push()
     return None if outcome is PushOutcome.PUSHED else f"the ledger push is {outcome.value}"

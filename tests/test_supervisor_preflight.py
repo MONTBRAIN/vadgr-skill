@@ -33,6 +33,7 @@ class World:
     def __init__(self):
         self.hosts = VERSION_ONE
         self.enabled = True
+        self.out = None
         self.reachable = True
         self.halt = None
         self.records = []
@@ -47,7 +48,7 @@ class World:
     def inputs(self) -> Inputs:
         return Inputs(host_id=HOST, refresh=self.refresh, host_map=lambda: self.hosts, enabled=lambda: self.enabled,
                       halted=lambda: self.halt, records=lambda host: self.records, quota=lambda: self.quota,
-                      model=lambda: self.model, agent=lambda: self.agent, now=lambda: NOW)
+                      model=lambda: self.model, agent=lambda: self.agent, now=lambda: NOW, out=lambda: self.out)
 
 
 def verdict(**changes) -> Verdict:
@@ -67,6 +68,14 @@ ORDER = (5, 4, 7, 3, 8, 9, 10)
 class OrderTests(unittest.TestCase):
     def test_a_session_may_start(self):
         self.assertEqual(verdict(), Verdict(0, "", None))
+
+    def test_a_retired_host_with_its_file(self):
+        v = verdict(out="this host is retired")
+        self.assertEqual((v.code, v.reason, v.outside), (4, "this host is retired", True))
+        self.assertEqual(verdict(out="x", hosts={"hosts": []}).code, 5)
+        self.assertEqual(verdict(out="x", reachable=False).code, 7)
+        self.assertEqual(verdict(out="x", halt=Halt("O", "w")).code, 4)
+        self.assertEqual(verdict(out="x", enabled=False).reason, "this host is not enabled")
 
     def test_each_code_alone(self):
         for code, change in BROKEN.items():

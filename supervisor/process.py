@@ -37,6 +37,7 @@ from fleet import keep  # noqa: E402
 from fleet.beats import Beats  # noqa: E402
 from fleet.cannot import Cannot  # noqa: E402
 from fleet.chore import Fleet  # noqa: E402
+from fleet.gone import Out  # noqa: E402
 from fleet.hand import Hand  # noqa: E402
 from fleet.judge import Judge  # noqa: E402
 from fleet.relay import Relay  # noqa: E402
@@ -59,7 +60,7 @@ from supervisor.agent_cli import AgentCli  # noqa: E402
 from supervisor.alive import Phase, Stamp  # noqa: E402
 from supervisor.children import Children  # noqa: E402
 from supervisor.config import CONFIG, Clone, Config, read_config, write_config  # noqa: E402,F401
-from supervisor.cycle import Cycle, Parts, say_enabled  # noqa: E402
+from supervisor.cycle import Cycle, Parts  # noqa: E402
 from supervisor.facts import inputs  # noqa: E402
 from supervisor.handover import ACK, REQUEST, Handover, Pin  # noqa: E402
 from supervisor.hosted import Hosted  # noqa: E402
@@ -318,6 +319,7 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
             snaps.interval_s, renewal.interval_s = values["wip_snapshot_interval_s"], values["lease_renewal_interval_s"]
             renewal.stuck_s, clock.window = values["stuck_threshold_s"], values["holder_safety_window_s"]
             observer.window = values["observer_takeover_window_s"]
+            out.grace_s, out.interval_s = values["stale_limit_s"], values["lease_renewal_interval_s"]
             cannot.stale_s = bridge.arbiter.stale_s = values["stale_limit_s"]
             bridge.interval_s = values["lease_renewal_interval_s"]
             watch.stale_s, fleet.interval_s = values["stale_limit_s"], values["lease_renewal_interval_s"]
@@ -336,10 +338,9 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
                 ticks=lambda token: ticks.read(supervisor.state, token).completed, log=lambda entry: cli.log(entry.id) if entry.id else "",
                 boot=lambda: machine.boot_id(platform), beat=beats.beat_now,
                 escalate=raise_it,
-                chores={"stuck": stuck.step, "snapshots": snapshots, "lease": led.step, "spend": spend.step, "launcher": marker_chore(home, record, raise_it), "pin": pin.step, "children": children.step,
+                chores={"enabled": out.step, "stuck": stuck.step, "snapshots": snapshots, "lease": led.step, "spend": spend.step, "launcher": marker_chore(home, record, raise_it), "pin": pin.step, "children": children.step,
                         "unlock": unlock_chore(home, lambda: machine.git_running(platform)),
                         "fleet": fleet.step, "relay": relay.step, "oracle": oracle.step, "hosted": hosted.step, "bridge": bridge.step, "phone": phone, "phone-said": phone_says, "cannot": lambda: cannot.step(stamp.phase, ticked()),
-                        "enabled": lambda: say_enabled(ledger, facts.enabled(), facts.now()),
                         "ledger": lambda: _pending(ledger)},
                 failed_limit=values["failed_start_limit"], grace_s=values["stale_limit_s"], now=facts.now,
                 monotonic=time.monotonic, gate=pin.gate, limit=pin.limit, completed=pin.completed,
@@ -363,8 +364,10 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
         observer = LeaseObserver(values["observer_takeover_window_s"], time.monotonic)
         renewal = Renewal(ledger, clock, observer, interval_s=values["lease_renewal_interval_s"],
                           stuck_s=values["stuck_threshold_s"])
+        out = Out(home, ledger, view, now=facts.now, monotonic=time.monotonic, grace_s=values["stale_limit_s"],
+                  interval_s=values["lease_renewal_interval_s"])
         led = Lead(supervisor.state, ledger, renewal, token=lambda: supervisor.state.read_text(MAIN_TOKEN),
-                   boot=lambda: machine.boot_id(platform), monotonic=time.monotonic)
+                   boot=lambda: machine.boot_id(platform), monotonic=time.monotonic, out=out.barred)
         spend = Spend(home, ledger, today=lambda: github_day(api), ceiling=lambda: values["daily_spend_usd_per_host"],
                       live=lambda: _reporting(sessions), now=facts.now)
         children = Children(home, sessions, preflight=lambda: check(facts), grace_s=values["stuck_grace_s"],
@@ -392,17 +395,17 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
                                       lambda body: record("phone", body))
         watch = Watch(supervisor.state, stale_s=values["stale_limit_s"], boot=lambda: machine.boot_id(platform), monotonic=time.monotonic)
         judging = LedgerView(home / "ledger", control_branch=config.control_branch)
-        shared = {"constants": lambda: values, "holds": renewal.may_act, "date": lambda: github_time(api)}
+        shared = {"constants": lambda: values, "holds": led.holds, "date": lambda: github_time(api)}
         fleet = Fleet(Judge(ledger, judging, beats=beats_of(home, config), watch=watch, **shared),
                       Hand(ledger, judging, **shared, keep=lambda records, gone: [
                           *(body for body, _, _ in keep.branches(home, config, records)),
                           *keep.intents(records, gone, lambda kind, fields: KINDS[kind].look(tools(home, run), fields))]), interval_s=values["lease_renewal_interval_s"], monotonic=time.monotonic)
-        relay = Relay(ledger, judging, api, holds=renewal.may_act, home_repo=config.home_repo,
+        relay = Relay(ledger, judging, api, holds=led.holds, home_repo=config.home_repo,
                       interval_s=values["lease_renewal_interval_s"], monotonic=time.monotonic)
 
         raise_it = escalate(ledger, runner, config.home_repo, facts.now)     # one for every cycle: it knows what it recorded
-        oracle = oracle_chore(home, api, ledger, judging, view, renewal.may_act, lambda: values, raise_it)
-        hosted = hosted_chore(home, api, ledger, judging, renewal.may_act, lambda: values, record, raise_it)
+        oracle = oracle_chore(home, api, ledger, judging, view, led.holds, lambda: values, raise_it)
+        hosted = hosted_chore(home, api, ledger, judging, led.holds, lambda: values, record, raise_it)
         beats = Heartbeat(beat, lambda: stamp.phase, values["heartbeat_period_s"])
         cycle = build(values)
         beats.start()

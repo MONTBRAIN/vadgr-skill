@@ -18,9 +18,9 @@ STATE_KINDS = frozenset({"assignment", "item", "cell", "obligation", "closure", 
 
 class Lead:
     def __init__(self, state: State, ledger: Ledger, renewal: Renewal, *, token: Callable[[], str | None],
-                 boot: Callable[[], str | None], monotonic: Callable[[], float]):
+                 boot: Callable[[], str | None], monotonic: Callable[[], float], out: Callable[[], bool] = lambda: False):
         self._state, self._ledger, self._renewal = state, ledger, renewal
-        self._token, self._boot, self._monotonic = token, boot, monotonic
+        self._token, self._boot, self._monotonic, self._out = token, boot, monotonic, out
         self._newest: str | None = None
         self._changed: float | None = None
         self._looked = False
@@ -43,12 +43,17 @@ class Lead:
             declared_left_s=mine.doing.until - now if same and mine.doing is not None else None,
             declared_kind=mine.doing.kind if same and mine.doing is not None else "",
             assignable=mine.assignable, unassigned_at_tick=mine.unassigned,
-            tick_age_s=now - mine.mono if same and mine.mono is not None else None)
+            tick_age_s=now - mine.mono if same and mine.mono is not None else None,
+            out=self._out())
+
+    def holds(self) -> bool:
+        """What each chore of the conductor asks."""
+        return self._renewal.may_act() and not self._out()
 
     def step(self) -> str | None:
         got = self._renewal.step(self.facts())
         self._state.write(LEASE, {"schema": 1, "boot": self._boot(), "mono": self._monotonic(),
-                                  "holds": self._renewal.may_act(), "claimable": self._renewal.may_claim()})
+                                  "holds": self.holds(), "claimable": self._renewal.may_claim()})
         return f"the lease: {got.kind} {got.why}".strip() if got.kind in ("unreachable", "conflict", "pending") else None
 
 

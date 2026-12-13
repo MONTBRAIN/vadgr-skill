@@ -6,7 +6,7 @@ import unittest
 from unittest import mock
 
 from tests.fake_github import BOT, DOCS, STORE
-from tests.support import git
+from tests.support import git, retirement
 from tests.test_setup_steps import LOCK_PLATFORM, StepsCase
 from tests.test_toolchain import Machine
 
@@ -276,6 +276,12 @@ class CheckTests(CheckCase):
         ledger = setup.Ledger(self.home / "ledger", "vadgr-win-01", self.url(DOCS), lock_path=self.home / "ledger.lock")
         ledger.append("setup", {"state": "waiting", "reason": "x"})
         self.only(9, "blocked", "waiting")
+
+    def test_a_retirement_that_this_clone_has(self):
+        self.admitted()
+        ledger = setup.Ledger(self.home / "ledger", "vadgr-win-01", self.url(DOCS), lock_path=self.home / "ledger.lock")
+        retirement(ledger, "vadgr-win-01")
+        self.only(9, "blocked", "retired")
 
     def test_no_refusal_hides_a_later_fault(self):
         code, steps = self.check()

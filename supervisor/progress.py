@@ -17,10 +17,11 @@ class Facts:
     assignable: bool                    # work exists that could be assigned now
     unassigned_at_tick: bool            # and the last completed tick left it
     tick_age_s: float | None            # of the last completed tick
+    out: bool = False                   # retired, off the host map or not enabled
 
 
 def shows_progress(facts: Facts, stuck_s: float) -> bool:
-    if facts.unassigned_at_tick:
+    if facts.out or facts.unassigned_at_tick:
         return False
     if facts.state_change_age_s is not None and facts.state_change_age_s <= stuck_s:
         return True

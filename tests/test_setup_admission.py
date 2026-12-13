@@ -2,7 +2,7 @@ import os
 import unittest
 from unittest import mock
 
-from tests import support  # noqa: F401  puts the skill on the path
+from tests.support import retirement      # it puts the skill on the path
 
 from commands.machine_lock import Holder, MachineLock, read_holder
 
@@ -12,6 +12,7 @@ from tests.test_toolchain import Machine
 
 from commands import setup
 from commands.admission import Outcome
+from ledger.store import LedgerUnreachable
 
 PASS = [Outcome("a", "pass", "", "h1", 3, 12), Outcome("b", "pass", "", "h1", 1, 0)]
 FAIL = [PASS[0], Outcome("b", "fail", "exit 1", "h1", 1, 0)]
@@ -91,6 +92,79 @@ class AdmissionTests(AdmissionCase):
         self.assertTrue(self.enabled())
         self.assertEqual(self.setup_states()[-1], "admitted")
 
+    def test_an_admission_answers_what_put_the_host_out(self):
+        self.admitted_by(PASS)
+        led = setup.Ledger(self.tmp / "mac", "vadgr-macos-01", self.url(DOCS))
+        led.create_or_join(None)
+        led.append("retire-request", {"host": "vadgr-win-01", "reason": "x"})
+        retirement(led, "vadgr-win-01")
+        led.push()
+        named = sorted(r.id for r in led.records("vadgr-macos-01") if r.kind.startswith("retire"))
+        self.admitted_by(FAIL, "--readmit")
+        self.assertNotIn("answers", [r["body"] for r in self.record() if r["kind"] == "setup"][-1])
+        self.admitted_by(PASS, "--readmit")
+        self.assertEqual([r["body"] for r in self.record() if r["kind"] == "setup"][-1], {"state": "admitted", "reason": "", "answers": named})
+        self.assertTrue(self.enabled())
+
+    def test_it_answers_what_the_conductor_wrote_while_the_test_ran(self):
+        led = setup.Ledger(self.tmp / "mac", "vadgr-macos-01", self.url(DOCS))
+
+        def during(work, platform, products):
+            led.create_or_join(None)
+            retirement(led, "vadgr-win-01")
+            led.push()
+            return PASS
+        self.admit = during
+        self.run_setup()
+        named = [r.id for r in led.records("vadgr-macos-01") if r.kind == "retirement"]
+        last = [r["body"] for r in self.record() if r["kind"] == "setup"][-1]
+        self.assertEqual((last["state"], last.get("answers"), len(named)), ("admitted", named, 1))
+
+    def test_the_owners_word_while_the_test_ran_holds(self):
+        """It was typed after the owner asked for this admission, so it is the newer one."""
+        self.admitted_by(PASS)
+        led = setup.Ledger(self.tmp / "mac", "vadgr-macos-01", self.url(DOCS))
+        led.create_or_join(None)
+        led.append("retire-request", {"host": "vadgr-win-01", "reason": "before"})
+        led.push()
+        before = [r.id for r in led.records("vadgr-macos-01") if r.kind == "retire-request"]
+        served = []
+
+        def during(work, platform, products):
+            led.append("retire-request", {"host": "vadgr-win-01", "reason": "now"})
+            for request in (before[0], led.records("vadgr-macos-01")[-1].id):
+                retirement(led, "vadgr-win-01", request=request)
+                served.append(led.records("vadgr-macos-01")[-1].id)
+            led.push()
+            return PASS
+        self.admit = during
+        self.run_setup("--readmit")
+        last = [r["body"] for r in self.record() if r["kind"] == "setup"][-1]
+        # The request that was there before, and the retirement that it gave, also when that came late.
+        self.assertEqual((last["state"], last.get("answers")), ("admitted", sorted([*before, served[0]])))
+
+    def test_a_ledger_that_cannot_be_read_before_the_test_runs_no_cell(self):
+        with mock.patch.object(setup, "_ledger_now", side_effect=LedgerUnreachable("no network")):
+            code, _ = self.admitted_by(PASS)
+        self.assertEqual((code == 0, self.calls, self.enabled()), (False, [], False))
+        self.assertIn("no network", self.reasons(10)[0])
+
+    def test_a_plain_run_on_a_retired_host_tests_it_again(self):
+        for now, enabled in ((FAIL, False), (PASS, True)):
+            with self.subTest(enabled=enabled):
+                self.admitted_by(PASS, "--readmit")
+                led = setup.Ledger(self.tmp / f"mac-{enabled}", "vadgr-macos-01", self.url(DOCS))
+                led.create_or_join(None)
+                retirement(led, "vadgr-win-01")
+                led.push()
+                named = [r.id for r in led.records("vadgr-macos-01") if r.kind == "retirement"][-1]
+                self.calls.clear()
+                self.admitted_by(now)
+                self.assertEqual(self.setup_states()[-2:], ["waiting", "admitted" if enabled else "not a host"])
+                self.assertEqual((bool(self.calls), self.enabled()), (True, enabled))
+                last = [r["body"] for r in self.record() if r["kind"] == "setup"][-1]
+                self.assertEqual(named in last.get("answers", []), enabled)
+
     def test_readmit_on_a_machine_that_is_now_refused_leaves_it_not_enabled(self):
         self.admitted_by(PASS)
         self.machine.github.scopes = "repo"
@@ -120,8 +194,8 @@ class AdmissionTests(AdmissionCase):
     def test_an_admission_that_cannot_be_recorded_enables_nothing(self):
         real = setup.register.register
 
-        def register(ledger, state, reason, steps):
-            return "the ledger push is pending" if state == "admitted" else real(ledger, state, reason, steps)
+        def register(ledger, state, *rest):
+            return "the ledger push is pending" if state == "admitted" else real(ledger, state, *rest)
 
         with mock.patch.object(setup.register, "register", register):
             code, _ = self.admitted_by(PASS)

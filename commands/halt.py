@@ -26,7 +26,7 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     if args.clear == bool(args.reason and args.reason.strip()):
         parser.error("give a reason, or --clear")
-    host, code = H.opened(args.home)
+    host, code = H.opened(args.home, mapped=True)
     if host is None:
         return code
     view = LedgerView(host.ledger.clone, ledger_branch=host.ledger.branch)

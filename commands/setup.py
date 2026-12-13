@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -16,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from commands import (admission, check, clones, connectors, expiry, identity, machine_lock, probes,  # noqa: E402
                       protections, register, toolchain)
+from commands.gone import ENABLED_FILE, answers, named_out, retired  # noqa: E402
 from commands.identity import os_hostname  # noqa: E402
 from commands.machine_lock import host_platform  # noqa: E402
 from commands.probes import run_tool  # noqa: E402
@@ -24,18 +26,17 @@ from commands.steps import (BLOCKED, PASS, REFUSED, TOOL_STEPS, Context, Result,
                             forked, found, on_tailnet, protected, tools)
 from commands.view import LedgerView  # noqa: E402
 from ledger.control import write_durably  # noqa: E402
-from ledger.records import Lease  # noqa: E402
+from ledger.records import Lease, Record  # noqa: E402
 from ledger.store import Ledger, LedgerConflict, LedgerUnreachable  # noqa: E402
 from ledger import gitcmd  # noqa: E402
 from effects.hook import settings  # noqa: E402
 from commands.launch import supervise  # noqa: E402
 from revival.units import Unit, copy_app, first_pair, keep_path, link_skill  # noqa: E402
-from supervisor.facts import ENABLED_FILE  # noqa: E402
 from supervisor.pairs import PairStore, SkillClone  # noqa: E402
 from supervisor.config import write_config  # noqa: E402
 
 # Written only when the host is admitted, and read by everything that asks
-# whether this host is enabled: facts.ENABLED_FILE.
+# whether this host is enabled: gone.ENABLED_FILE.
 _WSL_WAITS = "a command line only host waits for an archive of a Linux host"
 
 
@@ -147,7 +148,27 @@ def _written(write: Callable[[], str | None]) -> str | None:
         return f"the ledger cannot be written: {exc}"
 
 
+def _ledger_now(context: Context) -> list[Record]:
+    view = LedgerView(context.ledger.clone, control_branch=context.view.control_branch)
+    view.refresh()
+    return view.with_own(context.ledger)
+
+
+def _is_retired(context: Context) -> bool:
+    """By the ledger as it is now. When the fetch fails, so does the push of this step's record, which says why."""
+    view = LedgerView(context.ledger.clone, control_branch=context.view.control_branch)
+    with contextlib.suppress(LedgerUnreachable, gitcmd.GitError, OSError):
+        view.refresh()
+    try:
+        records = view.with_own(context.ledger)
+    except (gitcmd.GitError, OSError):
+        records = context.ledger.records(context.ledger.host_id)     # nothing was ever fetched
+    return context.ledger.host_id in retired(records)
+
+
 def _register(context: Context) -> Result:
+    if _is_retired(context):
+        (context.home / ENABLED_FILE).unlink(missing_ok=True)     # that admission is over: the test runs again
     steps = [_plain(r) for r in context.results]
     waits = [r for r in context.results if r.state == BLOCKED]
     if (context.home / ENABLED_FILE).exists():
@@ -181,6 +202,10 @@ def _admission(context: Context) -> Result:
         return result(BLOCKED, "an earlier step is blocked")
     if context.platform == "wsl":
         return result(BLOCKED, _WSL_WAITS)
+    before: set[str] = set()
+    unread = _written(lambda: before.update(named_out(_ledger_now(context), context.ledger.host_id)))
+    if unread is not None:
+        return result(BLOCKED, unread)
     outcomes = admission.admit(context.work, context.platform, context.settings["products"])
     failed = [f"{o.id}: {o.why}" for o in outcomes if o.result == "fail"]
     waiting = [f"{o.id}: {o.why}" for o in outcomes if o.result != "pass"]
@@ -196,7 +221,9 @@ def _admission(context: Context) -> Result:
         for o in outcomes:
             context.ledger.append("admission", {"cell": o.id, "result": o.result, "why": o.why, "head": o.head,
                                                 "seconds": o.seconds, "count": o.count})
-        return register.register(context.ledger, state, reasons[0] if reasons else "", steps)
+        # Read as late as can be, for a death that the conductor wrote while the test ran.
+        done = answers(_ledger_now(context), context.ledger.host_id, before) if state == "admitted" else []
+        return register.register(context.ledger, state, reasons[0] if reasons else "", steps, done)
 
     pushed = _written(records)
     if pushed is not None:

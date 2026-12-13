@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from commands import clones, connectors, identity, probes, protections, steps, toolchain
+from commands.gone import ENABLED_FILE, RETIRED, out_here
 from commands.identity import os_hostname
 from commands.steps import BLOCKED, REFUSED, Context, Result, found
 from effects.hook import settings
@@ -15,7 +16,6 @@ from ledger import gitcmd
 from ledger.store import Ledger
 from revival.units import Unit, left_out
 from supervisor.config import read_config
-from supervisor.facts import ENABLED_FILE
 from supervisor.pairs import PairStore, SkillClone
 
 
@@ -64,10 +64,13 @@ def _registered(context: Context) -> Result:
     """By the clone of this host, which wrote those records itself: nothing is fetched."""
     path, host, enabled = context.home / "ledger", context.row["host_id"], (context.home / ENABLED_FILE).exists()
     try:
-        records = Ledger(path, host, "", lock_path=context.home / "ledger.lock").records(host) if (path / ".git").exists() else []
+        ledger = Ledger(path, host, "", lock_path=context.home / "ledger.lock") if (path / ".git").exists() else None
+        records = ledger.records(host) if ledger is not None else []
         states = [r.body.get("state") for r in records if r.kind == "setup" and not r.opaque]
         if not states:
             why = "the ledger of this host has no setup record"
+        elif out_here(ledger) == RETIRED:
+            why = RETIRED
         elif (states[-1] == "admitted") != enabled:
             why = f"the ledger says {states[-1]}, and this host is {'' if enabled else 'not '}enabled"
         else:

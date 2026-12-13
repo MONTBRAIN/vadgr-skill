@@ -8,6 +8,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from commands.gone import OFF_MAP, out_here
 from ledger import gitcmd
 from ledger.store import Ledger, PushOutcome
 
@@ -60,8 +61,9 @@ def parser(prog: str) -> argparse.ArgumentParser:
     return p
 
 
-def opened(home: Path) -> tuple[Host | None, int]:
-    """The host with a usable ledger, or the exit code."""
+def opened(home: Path, mapped: bool = False) -> tuple[Host | None, int]:
+    """The host with a usable ledger, or the exit code; with `mapped`, a host that the map names. A session's
+    script leaves that to the tick, which writes the exit record."""
     host = load(home)
     if host is None:
         print("this machine carries no host")
@@ -69,4 +71,7 @@ def opened(home: Path) -> tuple[Host | None, int]:
     if host.ledger is None:
         print("the ledger of this host cannot be read")
         return None, UNREADABLE
+    if mapped and out_here(host.ledger) == OFF_MAP:
+        print(OFF_MAP)
+        return None, NO_HOST
     return host, OK

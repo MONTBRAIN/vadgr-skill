@@ -10,9 +10,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from commands import host as H  # noqa: E402
+from commands.gone import ENABLED_FILE, OFF_MAP, out_here  # noqa: E402
 from commands.launch import supervise  # noqa: E402
 from commands.resume import finish  # noqa: E402
-from supervisor.facts import ENABLED_FILE  # noqa: E402
 from supervisor.preflight import NOT_ENABLED, held_stop  # noqa: E402
 
 
@@ -22,8 +22,12 @@ def main(argv: list[str]) -> int:
     if host is None:
         print("this machine carries no host")
         return H.NO_HOST
-    if not (args.home / ENABLED_FILE).exists():
-        print("this host is not enabled: run /vadgr setup --readmit")
+    out = out_here(host.ledger) if host.ledger is not None else None
+    if out == OFF_MAP:
+        print(out)
+        return H.NO_HOST
+    if out is not None or not (args.home / ENABLED_FILE).exists():
+        print(out or "this host is not enabled: run /vadgr setup --readmit")
         return NOT_ENABLED
     if host.ledger is not None and held_stop(host.ledger.records(host.host_id), "owner",
                                              datetime.now(timezone.utc)) is not None:

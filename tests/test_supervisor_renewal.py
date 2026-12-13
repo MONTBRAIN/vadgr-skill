@@ -12,13 +12,18 @@ from supervisor.renewal import Renewal
 
 STUCK, INTERVAL, SAFETY, TAKEOVER = 5400, 120, 480, 900
 IDLE = Facts(state_change_age_s=None, declared_left_s=None, declared_kind="", assignable=False,
-             unassigned_at_tick=False, tick_age_s=None)
+             unassigned_at_tick=False, tick_age_s=None, out=False)
 MOVING = replace(IDLE, state_change_age_s=10)
 
 
 class ProgressTests(unittest.TestCase):
     def progress(self, **changes) -> bool:
         return shows_progress(replace(IDLE, **changes), STUCK)
+
+    def test_a_host_that_is_out_shows_none(self):
+        for changes in ({"state_change_age_s": 10}, {"declared_left_s": 60, "declared_kind": "own-build"}, {"tick_age_s": 10}):
+            self.assertTrue(self.progress(**changes))
+            self.assertFalse(self.progress(**changes, out=True))
 
     def test_nothing_at_all_is_no_progress(self):
         self.assertFalse(self.progress())
