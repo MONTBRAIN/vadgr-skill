@@ -395,7 +395,7 @@ class CommandTests(ControlCase):
         self.assertEqual((code, " ".join(out).startswith("there is no clone at")), (1, True))
         self.repository(place)
         self.assertEqual(self.run_main("--owes", "vadgr", "nosuch..HEAD")[0], 1)
-        written = place / "taken"
+        written = place / "taken it"         # with a space, argparse takes it for a value on each platform
         self.assertEqual(self.run_main("--owes", "vadgr", f"--output={written}")[0], 1)
         self.assertFalse(written.exists())
         for repo in ("../vadgr", "a/b/c", "", "..", "o/.."):
