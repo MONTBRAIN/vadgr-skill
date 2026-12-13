@@ -61,6 +61,8 @@ class ChosenTests(unittest.TestCase):
     def test_with_none_well_the_lowest_that_is_not_dead(self):
         bad = of(**{n: "stuck" for n in ("win", "linux", "macos")})
         self.assertEqual(self.of(verdicts=bad), LINUX)
+        self.assertEqual(self.of(me=LINUX, verdicts={**bad, WSL: Verdict("stuck", "")}), MAC)
+        self.assertEqual(self.of(failed=LINUX, verdicts=bad), MAC)
         self.assertEqual(self.of(verdicts={**bad, LINUX: Verdict("dead", "")}), MAC)
         self.assertEqual(self.of(verdicts=of(win="dead", linux="dead", macos="dead")), WSL)
         self.assertIsNone(self.of(verdicts=of(win="dead", linux="dead", macos="dead"), pinned=(WSL,)))

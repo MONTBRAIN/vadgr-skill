@@ -146,7 +146,7 @@ class Result:
 
     def step(self) -> str | None:
         there = self._flag.read()
-        pairs = self._store.read() if there is not None and self._running is not None else None
+        pairs = self._store.read() if there is not None else None
         if pairs is None:
             return None
         commit = there["commit"]

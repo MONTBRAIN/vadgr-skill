@@ -97,6 +97,8 @@ class FollowTests(unittest.TestCase):
         self.assertEqual(self.at(None, None, *good, judged(Y, MAC)), X)
         self.assertEqual(self.at(None, None), Z)
         self.assertEqual(self.at(None, None, judged(Z, MAC), said(Z, "bad", MAC)), Y)
+        both = [judged(Z, MAC), said(Z, "passed", MAC), judged(Z, LINUX, (0, 1)), said(Z, "bad", MAC)]
+        self.assertEqual(self.at(None, None, *both, *good), X)
         self.assertEqual(C.follow(Pairs(None, [], None), [X], [judged(X, MAC), said(X, "bad", MAC)], HOST), None)
 
 
@@ -119,6 +121,7 @@ class WantedTests(SkillCase):
             got, why = self.of(pin, pairs)
             self.assertEqual((got, why is not None), (want, told), pin)
         self.assertEqual(self.of(self.one, at, *self.good), (self.one, None))      # no canary moves a pinned host
+        self.assertEqual(self.of(self.two, Pairs(self.one, [], self.two), *self.good), (self.one, None))      # nor when its pin failed
 
     def test_with_no_pin_the_records_say_it(self):
         self.assertEqual(self.of(None, Pairs(self.one, [], None), *self.good), (self.merge, None))
@@ -238,6 +241,15 @@ class ResultTests(ChoreCase):
         self.assertTrue([r for r in self.mine.records(HOST) if r.kind == "canary"][0].body["why"])
         self.assertEqual(self.proofs, [])
 
+    def test_a_bad_one_that_is_not_pushed_is_told_to_nobody_yet(self):
+        self.store.write(Pairs(self.two, [self.two], self.merge))
+        self.flag.write(self.merge, 1, DATE)
+        with mock.patch.object(type(self.mine), "push", lambda _: PushOutcome.PENDING):
+            self.assertIn("not pushed", self.chore.step())
+        self.assertEqual((self.told, self.flag.read() is None), ([], False))
+        self.chore.step()
+        self.assertEqual((len(self.told), self.flag.read(), len(self.own())), (1, None, 1))
+
     def test_the_flag_of_a_commit_that_is_not_there_yet_says_nothing(self):
         self.flag.write(self.merge, 1, DATE)
         self.assertIsNone(self.chore.step())
@@ -325,11 +337,14 @@ class AloneTests(ChoreCase):
     def test_only_the_time_in_which_its_preflight_passed_counts(self):
         self.after(3)
         self.passes = False
-        self.windows = 9
+        self.windows, self.mono = 99, self.mono + 9 * self.WINDOW
         self.chore.step()
-        self.passes = True
-        self.after(3)
         self.assertEqual(self.own(), [])
+        self.passes = True
+        for _ in range(2):
+            self.chore.step()
+            self.assertEqual(self.own(), [])
+            self.mono += 3 * self.WINDOW
         self.windows, self.mono = 9, self.mono + self.WINDOW
         self.chore.step()
         self.assertEqual(len(self.own()), 1)
@@ -358,6 +373,12 @@ class AloneTests(ChoreCase):
         self.view.refresh()
         self.after(9)
         self.assertEqual(self.own(), [])
+
+    def test_one_that_is_not_pushed_yet_is_taken_once(self):
+        with mock.patch.object(type(self.mine), "push", lambda _: PushOutcome.PENDING):
+            self.after(9)
+            self.chore.step()
+        self.assertEqual((len(self.own()), self.seen()), (1, []))
 
     def test_with_no_time_of_github_it_takes_nothing_and_says_so(self):
         self.now = None
