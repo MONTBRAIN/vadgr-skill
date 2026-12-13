@@ -24,10 +24,12 @@ def named_out(records: list[Record], host: str) -> list[str]:
     return sorted(r.id for r in records if r.kind in ("retirement", "retire-request") and not r.opaque and r.body.get("host") == host)
 
 
-def owner_asked(records: list[Record], host: str) -> set[str]:
-    """The ids of those that are the owner's word: a request, and the retirement that one gave."""
-    mine = set(named_out(records, host))
-    return {r.id for r in records if r.id in mine and (r.kind == "retire-request" or r.body.get("by") == "owner")}
+def answers(records: list[Record], host: str, before: set[str]) -> list[str]:
+    """What an admission answers: `before` is what its ledger named when its test began. A request that came since is
+    newer than the owner's word for this admission, so it holds, and so does the retirement that it gave."""
+    named = named_out(records, host)
+    since = {r.id for r in records if r.kind == "retire-request" and r.id in named and r.id not in before}
+    return [r.id for r in sorted(records, key=lambda r: r.id) if r.id in named and r.id not in since and str(r.body.get("request")) not in since]
 
 
 def retired(records: list[Record]) -> set[str]:

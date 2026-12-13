@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from commands import (admission, check, clones, connectors, expiry, identity, machine_lock, probes,  # noqa: E402
                       protections, register, toolchain)
-from commands.gone import ENABLED_FILE, named_out, owner_asked, retired  # noqa: E402
+from commands.gone import ENABLED_FILE, answers, named_out, retired  # noqa: E402
 from commands.identity import os_hostname  # noqa: E402
 from commands.machine_lock import host_platform  # noqa: E402
 from commands.probes import run_tool  # noqa: E402
@@ -154,10 +154,6 @@ def _ledger_now(context: Context) -> list[Record]:
     return view.with_own(context.ledger)
 
 
-def _asked(context: Context) -> set[str]:
-    return owner_asked(_ledger_now(context), context.ledger.host_id)
-
-
 def _is_retired(context: Context) -> bool:
     """By the ledger as it is now. When the fetch fails, so does the push of this step's record, which says why."""
     view = LedgerView(context.ledger.clone, control_branch=context.view.control_branch)
@@ -207,7 +203,7 @@ def _admission(context: Context) -> Result:
     if context.platform == "wsl":
         return result(BLOCKED, _WSL_WAITS)
     before: set[str] = set()
-    unread = _written(lambda: before.update(_asked(context)))
+    unread = _written(lambda: before.update(named_out(_ledger_now(context), context.ledger.host_id)))
     if unread is not None:
         return result(BLOCKED, unread)
     outcomes = admission.admit(context.work, context.platform, context.settings["products"])
@@ -225,13 +221,9 @@ def _admission(context: Context) -> Result:
         for o in outcomes:
             context.ledger.append("admission", {"cell": o.id, "result": o.result, "why": o.why, "head": o.head,
                                                 "seconds": o.seconds, "count": o.count})
-        answers = []
-        if state == "admitted":
-            # Read as late as can be, for a death that the conductor wrote while the test ran. What the
-            # owner asked in that time is newer than this admission, so it holds.
-            now, host = _ledger_now(context), context.ledger.host_id
-            answers = [one for one in named_out(now, host) if one in before or one not in owner_asked(now, host)]
-        return register.register(context.ledger, state, reasons[0] if reasons else "", steps, answers)
+        # Read as late as can be, for a death that the conductor wrote while the test ran.
+        done = answers(_ledger_now(context), context.ledger.host_id, before) if state == "admitted" else []
+        return register.register(context.ledger, state, reasons[0] if reasons else "", steps, done)
 
     pushed = _written(records)
     if pushed is not None:

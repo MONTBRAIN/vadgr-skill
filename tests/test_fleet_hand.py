@@ -306,7 +306,7 @@ class RetireTests(HandCase):
         self.step()
         self.step()
         (asked,) = [r.id for r in self.of(LINUX).records(LINUX) if r.kind == "retire-request"]
-        self.assertEqual(self.kept("retirement"), [{"host": MAC, "reason": "sold", "by": "owner", "request": asked}])
+        self.assertEqual(self.kept("retirement"), [{"host": MAC, "reason": "sold", "by": "owner", "request": asked, "lease": [1, 1]}])
 
     def test_a_request_for_the_conductor_itself_or_for_no_host_does_nothing(self):
         for name in (HOST, "vadgr-none-01", 5):
