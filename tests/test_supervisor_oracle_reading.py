@@ -3,6 +3,7 @@ the fetch of the upstream's refs, and the regression signal from the records."""
 
 import tempfile
 import unittest
+from dataclasses import replace
 from concurrent.futures import Future
 from pathlib import Path
 from unittest import mock
@@ -331,6 +332,13 @@ class ChoreTests(unittest.TestCase):
         self.step()
         self.assertEqual(self.kinds(), ["defect", "brake", "defect"])
         self.assertEqual(self.raised, ["defect revert:0"])
+
+    def test_a_defect_with_one_more_source_is_recorded_again(self):
+        self.step()
+        (one,) = self.reading.defects
+        self.reading = Reading((replace(one, sources=(*one.sources, "revert:more")),), (), self.now)
+        self.step()
+        self.assertEqual((self.kinds(), self.raised), (["defect", "brake", "defect"], ["defect revert:0"]))
 
     def test_a_trip_writes_the_brake_and_escalates_once(self):
         self.reading = Reading((defect(0, "0.7.8"), defect(DAY / 2, "0.7.8")), (), self.now)

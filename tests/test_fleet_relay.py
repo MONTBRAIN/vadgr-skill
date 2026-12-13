@@ -267,9 +267,18 @@ class MergedTests(RelayCase):
         self.step()
         self.assertEqual(len(self.asked()), 1)
 
-    def test_with_no_time_of_github_it_is_told(self):
+    def test_one_that_changed_at_the_edge_of_the_soak_is_read(self):
+        self.merged(number=4, updated="2027-01-25T00:00:00Z")
+        self.step()
+        self.assertEqual(len(self.asked()), 1)
+
+    def test_with_no_time_of_github_it_is_told_and_the_open_ones_are_read(self):
         self.now = None
+        self.merged()
+        self.pull(REPO, 7, "vadgr/1.14/item-1")
+        self.said(REPO, 7, "issues/{n}/comments", {"id": 7, "user": {"login": OWNER}, "body": "x"})
         self.assertIn("time", self.step())
+        self.assertEqual((len(self.relayed()), self.asked()), (1, []))
 
 
 class SessionTests(RelayCase):

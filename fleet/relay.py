@@ -105,6 +105,8 @@ class Relay:
             found, read = self.found()
             for kind, body in found:
                 L.conductor_record(self._ledger, kind, body)
+            if read is None:
+                return "the merged pull requests are not read: GitHub gives no time"
             self._read = read                 # only now: what was not written is read again
             return None
         except (Unjudged, LedgerUnreachable, ValueError, gitcmd.GitError, OSError) as exc:
@@ -148,11 +150,10 @@ class Relay:
                 found += [(f"owner-{repo.rpartition('/')[2]}-{name}", text, f"{repo}#{number}") for name, text in self._said(repo, number, owner)]
         return found
 
-    def found(self) -> tuple[list[tuple[str, dict]], dict[tuple[str, int], str]]:
-        """What to record, and each merged pull request that this reads to its end."""
+    def found(self) -> tuple[list[tuple[str, dict]], dict[tuple[str, int], str] | None]:
+        """What to record, and each merged pull request that this reads to its end. Without the time of
+        GitHub no merged one is read."""
         now = self._date()
-        if now is None:
-            raise ValueError("GitHub gives no time")
         settings = settings_of(self._view)
         owner, docs = settings["owner"], settings["docs"]
         records = self._records()
@@ -184,7 +185,7 @@ class Relay:
                 for said_id, text in self._said(repo, pull["number"], owner):
                     for item in sorted(targets, key=lambda i: i.item):
                         relay(item, f"owner-{repo.rpartition('/')[2]}-{said_id}", text, f"{repo}#{pull['number']}", str(head.get("sha", "")))
-            for name, text, where in self._merged(repo, owner, now, read):
+            for name, text, where in self._merged(repo, owner, now, read) if now is not None else ():
                 if name not in {n for _, n in known}:
                     request(name, text, where)
         # With no home repository there is no report issue.
@@ -199,7 +200,7 @@ class Relay:
                     relay(item, name, text, where, "")
                 if text and not named and ("", name) not in known:
                     request(name, text, where)
-        return out, read
+        return out, read if now is not None else None
 
 
 # -- the conductor's own session --------------------------------------------------------

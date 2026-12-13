@@ -108,21 +108,25 @@ def assign(args, host: H.Host, config) -> dict:
         return _refused(f"{to} takes no minor: {why}")
     settings, found = settings_of(view), current(args.home, view, api, now.strftime("%Y-%m-%dT%H:%M:%SZ"))
     it, teller = found.open, _Teller(args, host, config, view, now)
-    products = {repo: shipped(api, repo) for repo in settings["products"]}
+    products, unread = _read(api, settings["products"])
+    state = State(args.home)
+    again = sorted(set(unread) & set((state.read(P.READ) or {}).get("unread", [])))
+    teller.say("product-unread", "; ".join(f"{repo}: {unread[repo]}" for repo in again), again)
     astray = P.astray(found.order, found.facts, records, {repo: s.tags for repo, s in products.items()})
     names = [a["item"] for a in astray]
-    teller.say("plan-astray", f"the plan no longer has {', '.join(names)}, or a release took the number" if names else "", astray, items=names)
     late = _late(products, (now - timedelta(seconds=view.constants()["evidence_soak_attended_s"])).strftime("%Y-%m-%dT%H:%M:%SZ"))
-    teller.say("release-waits", f"merged and not released for longer than a soak: {', '.join(late)}" if late else "", late)
+    if not unread:            # what was told of a product holds until that product is read again
+        teller.say("plan-astray", f"the plan no longer has {', '.join(names)}, or a release took the number" if names else "", astray, items=names)
+        teller.say("release-waits", f"merged and not released for longer than a soak: {', '.join(late)}" if late else "", late)
     missing = P.unknown(it, settings["products"]) if it is not None else []
     why = "every iteration of the plan is released" if it is None else \
         f"iteration {it.name} names {', '.join(missing)}, and the settings have no such product" if missing else ""
     teller.say("plan-stopped", why, [[(i.name, i.versions) for i in found.order], settings["products"]])
-    State(args.home).write(P.READ, {"schema": 1, "boot": boot_id(platform), "mono": monotonic()})
-    said = {"astray": names, **({"issue": teller.untold} if teller.untold else {})}
+    state.write(P.READ, {"schema": 1, "boot": boot_id(platform), "mono": monotonic(), "unread": sorted(unread)})
+    said = {"astray": names, **({"unread": unread} if unread else {}), **({"issue": teller.untold} if teller.untold else {})}
     with host.ledger.lock:            # two calls at once never choose the same one
         records = view.with_own(host.ledger)
-        work = _Fixes(host, to, settings["docs"], found.order, products, records, set(names), said)
+        work = _Fixes(host, to, settings["docs"], found.order, products, unread, records, set(names), said)
         if args.request:
             return work.request(args.request, args.repo)
         todo = work.defects()
@@ -136,6 +140,17 @@ def assign(args, host: H.Host, config) -> dict:
         return _given(args, host, to, it, found.facts, settings, records, said)
 
 
+def _read(api: Api, repos: list[str]) -> tuple[dict[str, Shipped], dict[str, str]]:
+    """What each product shipped, and why for each that cannot be read: that one gets no patch, and it holds nothing else."""
+    products, unread = {}, {}
+    for repo in repos:
+        try:
+            products[repo] = shipped(api, repo)
+        except ValueError as exc:
+            unread[repo] = str(exc)
+    return products, unread
+
+
 def _late(products: dict[str, Shipped], since: str) -> list[str]:
     return [f"{repo}#{row['number']}" for repo, s in products.items() for row in s.waiting if row["merged_at"] < since]
 
@@ -143,22 +158,26 @@ def _late(products: dict[str, Shipped], since: str) -> list[str]:
 class _Fixes:
     """What asks for a patch, and the item that takes it."""
 
-    def __init__(self, host: H.Host, to: str, docs: str, order: list, products: dict[str, Shipped], records: list[Record], gone: set[str],
-                 said: dict):
+    def __init__(self, host: H.Host, to: str, docs: str, order: list, products: dict[str, Shipped], unread: dict[str, str],
+                 records: list[Record], gone: set[str], said: dict):
         self._ledger, self._to, self._docs, self._order, self._said = host.ledger, to, docs, order, said
-        self._products, self._records, self._gone = products, records, gone
-        self._by_name = {repo.rpartition("/")[2]: repo for repo in products}
+        self._products, self._unread, self._records, self._gone = products, unread, records, gone
+        self._by_name = {repo.rpartition("/")[2]: repo for repo in (*products, *unread)}
         self._held = P.in_hand(records, gone)
 
     def _fix(self, repo: str) -> P.Fix | str:
+        if repo in self._unread:
+            return self._unread[repo]
         return P.fix(self._order, self._records, repo, self._products[repo].tags, self._products[repo].waiting)
 
     def defects(self) -> list[tuple[P.Defect, P.Fix]]:
         """Each one that asks, that nobody has and that an item can take now, the oldest first."""
-        found = []
-        for d in P.defects(self._records):
+        found, (defects, bad) = [], P.defects(self._records)
+        if bad:
+            self._said["unread-defects"] = bad
+        for d in defects:
             repo = self._by_name.get(d.repo)
-            if repo is not None and d.key not in self._held and P.asks(d, self._products[repo].tags, self._products[repo].after):
+            if repo in self._products and d.key not in self._held and P.asks(d, self._products[repo].tags, self._products[repo].after):
                 into = self._fix(repo)
                 if isinstance(into, P.Fix):
                     found.append((d, into))

@@ -571,6 +571,9 @@ def _candidate(run: Run, full: str, tip: str, tree: str) -> tuple[int, str, list
         raise _NoCandidate(f"{version} is on another commit")
     if any(name != version and _numbers(name) >= _numbers(version) for name, _ in tags):
         raise _NoCandidate(f"{version} is not higher than every other release tag")
+    if k[0] == "patch" and version not in [name for name, _ in tags] \
+            and any(k[4] in it.versions.get(repo.name, ()) for it in iterations(run.plan)):
+        raise _NoCandidate(f"the plan names {version}, so it is no patch any more")
     return number, version, tags, k[0] == "patch"
 
 

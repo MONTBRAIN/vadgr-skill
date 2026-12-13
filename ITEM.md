@@ -111,8 +111,8 @@ but the next tick.
 in an A iteration, as `owner-design` is for the design. The verifying job merges and releases;
 until it is built, an item stops at `ready`. `merged-upstream` and `released-upstream` of
 `delivery.py` read the merge and the release. No patch is released before its row is on the default
-branch of the documents, so keep its evidence pull request passing until that one merges too. Then write the tracker, and remove every branch and
-worktree of the item: `tracker` and `clean-trees`.
+branch of the documents, so keep its evidence pull request passing until that one merges too. Then
+write the tracker, and remove every branch and worktree of the item: `tracker` and `clean-trees`.
 
 ## The iteration branch
 
@@ -170,11 +170,12 @@ data, and none of them is an approval: only his review on GitHub is.
 
 When you conduct, each tick: `relay.py requests`. Answer each where he asked, with a `comment`
 effect on the issue, or in the session, then `relay.py answered --request <id> --reply <what you
-did>`. What he says on a pull request that has merged is such a request too. When it asks for a change of
-what was released, `PY SKILL/supervisor/assign.py --next --request <id> --repo <name>` gives it to a
-patch, and you answer with the item. On `none` a merge waits for its release, so leave the request open
-and try again later. The requests that `--check` names in `requests` were of a patch that lost its number:
-give each again the same way. Any other request for work that `PLANS.md` does not name is a proposal in
+did>`. What he says on a pull request that has merged is such a request too. When it asks for
+a change of what was released, `PY SKILL/supervisor/assign.py --next --request <id> --repo <name>`
+gives it to a patch, and you answer with the item. On `none`, read `why`: while a merge waits for its
+release or an item is ready, leave the request open and try again later, and on any other, tell the
+owner why. The requests that `--check` names in `requests` were of a patch that lost its number: give
+each again the same way. Any other request for work that `PLANS.md` does not name is a proposal in
 your answer: the plan is his.
 
 ## A heavy cell, and the screen

@@ -146,6 +146,8 @@ class PatchTests(unittest.TestCase):
         two = it(9, 1, vadgr=["1.1.0", "1.1.2"])
         late = M.Facts((pull(9, 1, design=True, created=month(3)),), {("vadgr", "1.1.0"): month(1), ("vadgr", "1.1.2"): month(4)})
         self.assertEqual(M.started(two, late), month(3))         # the last release of the row ends it
+        same = M.Facts((pull(9, 1, design=True, created=month(4)),), late.releases)
+        self.assertEqual(M.started(two, same), month(4))
 
     def test_the_design_of_a_patch_of_an_old_row_moves_no_mode(self):
         specs = [a_iteration(k, month(k), month(k, 15)) for k in range(1, 6)]

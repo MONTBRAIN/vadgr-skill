@@ -44,6 +44,12 @@ class ShippedTests(unittest.TestCase):
         self.after(A, page=2, total=101)
         self.assertEqual(shipped(self.api, REPO).after, frozenset({*many, A}))
 
+    def test_the_list_of_merges_ends_at_the_start_of_the_system(self):
+        old = [{**merged(n, B, ref="feat/x"), "created_at": "2026-01-01T00:00:00Z"} for n in range(100)]
+        self.pulls(*old)
+        shipped(self.api, REPO)
+        self.assertFalse(any("pulls" in path and "page=2" in path for path in self.api.asked))
+
     def test_with_no_release_every_merge_waits(self):
         self.tags("nightly")
         self.pulls(merged(3, C))

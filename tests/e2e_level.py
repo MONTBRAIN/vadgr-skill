@@ -189,7 +189,8 @@ def main(evidence: Path) -> int:
 
         # LV3: the relay reads real GitHub and writes to the local ledger alone.
         view = LedgerView(home / "ledger")
-        relay = Relay(ledger, view, Api(run_tool), holds=lambda: True, home_repo=DOCS, interval_s=0, monotonic=time.monotonic)
+        relay = Relay(ledger, view, Api(run_tool), holds=lambda: True, home_repo=DOCS, interval_s=0, monotonic=time.monotonic,
+                      date=lambda: datetime.now(timezone.utc))
         said = relay.step()
         relayed = [r for r in ledger.records(HOST) if r.kind in ("owner-finding", "owner-request")]
         issues = gh(f"repos/{DOCS}/issues?labels=vadgr-escalation&state=open&per_page=100", ".[] | select(.pull_request == null) | .number")

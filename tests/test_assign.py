@@ -274,6 +274,11 @@ class PatchTests(PatchCase):
         self.assertNotIn("host", got)
         self.assertEqual((self.items(), self.named()), ([PATCH], [(PATCH, "revert-a"), (PATCH, "revert-b")]))
 
+    def test_it_is_added_under_the_epoch_that_the_patch_has(self):
+        L.conductor_record(self.mine, "assignment", {"item": PATCH, "host": OTHER, "epoch": 3, "repos": ["ORG/vadgr", DOCS], **VALUES})
+        self.assertEqual(self.call()["epoch"], 3)
+        self.assertEqual([b["epoch"] for b in self.bodies("finding")], [3])
+
     def test_the_oldest_one_first(self):
         self.defect("revert-b", f"revert:{B}", at="2027-01-01T00:00:00Z")
         self.assertEqual([self.call()["finding"] for _ in range(2)], ["revert-b", "revert-a"])
@@ -345,10 +350,51 @@ class PatchTests(PatchCase):
             self.call()
         self.assertEqual(set(held), {1})
 
-    def test_a_product_that_cannot_be_read_is_refused(self):
-        with mock.patch.object(assign, "shipped", side_effect=ValueError("ORG/vadgr: 502")):
-            self.assertIn("502", self.call()["why"])
-        self.assertEqual(self.items(), [])
+    def test_a_product_that_cannot_be_read_gets_no_patch_and_holds_nothing_else(self):
+        self.defect("revert-m", f"revert:{A}", repo="vadgr-mobile", at="2027-01-05T00:00:00Z")
+        self.ship(repo="ORG/vadgr-mobile", tags=("v1.0.0",))
+        self.order = [it(9, 1, **{"vadgr": ["1.0.0"], "vadgr-mobile": ["1.0.0"]}), *self.order[1:]]
+        self.released.add(("vadgr-mobile", "1.0.0"))
+        with self.without("ORG/vadgr"):
+            got = self.call()
+            self.assertEqual((got["item"], got["unread"]), ("patch-vadgr-mobile-1.0.1", {"ORG/vadgr": "502"}))
+            self.assertEqual(self.call()["state"], "assigned")                  # a minor
+        self.assertEqual([f for _, f in self.named()], ["revert-m"])
+        got = self.call()
+        self.assertEqual((got["finding"], "unread" in got), ("revert-a", False))
+
+    def without(self, *repos):
+        def read(api, repo):
+            if repo in repos:
+                raise ValueError("502")
+            return self.shipped[repo]
+        return mock.patch.object(assign, "shipped", read)
+
+    def test_one_that_cannot_be_read_twice_in_a_row_is_told_once(self):
+        with self.without("ORG/vadgr"):
+            self.call(how="--check")
+            self.assertEqual(self.issues, [])
+            for _ in range(2):
+                self.call(how="--check")
+        self.assertEqual(self.issues, [("issue", f"{HOST}: product-unread")])
+        self.assertIn("ORG/vadgr: 502", self.bodies("escalation")[-1]["why"])
+        self.call(how="--check")
+        self.assertEqual([b["hash"] == "" for b in self.bodies("judgement", "product-unread") if b["told"]], [False, True])
+
+    def test_what_was_told_of_a_product_holds_while_it_cannot_be_read(self):
+        self.defect("revert-a", f"revert:{B}")
+        self.ship({"number": 5, "merged_at": "2027-01-01T00:00:00Z"})
+        self.call(how="--check")
+        before = self.bodies("judgement", "release-waits")
+        with self.without("ORG/vadgr"):
+            self.call(how="--check")
+        self.call(how="--check")
+        self.assertEqual((self.bodies("judgement", "release-waits"), self.issues), (before, [("issue", f"{HOST}: release-waits")]))
+
+    def test_a_defect_that_cannot_be_read_is_named_and_hides_no_other(self):
+        L.conductor_record(self.mine, "defect", {"key": "torn", "repo": "vadgr", "sources": "x"})
+        got = self.call()
+        self.assertEqual((got["finding"], len(got["unread-defects"])), ("revert-a", 1))
 
 
 class RequestTests(PatchCase):
@@ -395,6 +441,12 @@ class RequestTests(PatchCase):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as got:
                 assign.main([*argv, "--nonce", self.nonce, "--token", TOKEN, "--home", str(self.home)])
             self.assertEqual(got.exception.code, 2, argv)
+
+
+    def test_one_of_a_product_that_cannot_be_read_waits(self):
+        with mock.patch.object(assign, "shipped", side_effect=ValueError("502")):
+            got = self.ask()
+        self.assertEqual((got["state"], got["why"], self.items()), ("none", "502", []))
 
 
 class WaitingReleaseTests(AssignCase):

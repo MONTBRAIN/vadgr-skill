@@ -321,6 +321,11 @@ class ItemTests(unittest.TestCase):
                     self.assertEqual(self.patch(None if text is None else text.encode(), role), want)
         self.assertEqual(self.patch(b"\xff"), want)
 
+    def test_a_patch_with_no_evidence_and_no_row_is_told_the_first_reason(self):
+        self.spies["evidence"].return_value = "no evidence of A1"
+        for role in ("product", "docs"):
+            self.assertEqual([f.text for f in self.patch(None, role)], ["no evidence of A1"], role)
+
     def test_a_patch_whose_record_has_another_version_is_refused(self):
         for role in ("product", "docs"):
             self.assertEqual(self.patch(self.LOG.encode(), role, minor="0.7.0"),

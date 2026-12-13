@@ -311,9 +311,9 @@ class OwnerCase(DeliveryCase):
 
     def setUp(self):
         super().setUp()
-        self.modes, self.schedule, self.open = {"1.14": "A"}, {"1.14": "A"}, None
+        self.modes, self.schedule, self.open, self.order, self.releases = {"1.14": "A"}, {"1.14": "A"}, None, [], {}
         for name, value in (("settings_of", lambda view: {"owner": "TheOwner", "docs": DOCS_REPO}),
-                            ("current", lambda home, view, api, now: mode.Now([], mode.Facts((), {}), self.modes, 0, self.open,
+                            ("current", lambda home, view, api, now: mode.Now(self.order, mode.Facts((), self.releases), self.modes, 0, self.open,
                                                                           self.schedule))):
             patch = mock.patch.object(delivery, name, value)
             patch.start()
@@ -452,6 +452,28 @@ class OwnerPatchTests(OwnerCase):
         self.reviews(REPO, 7)
         for own, opened, want in (("B", "A", "refused"), ("A", "B", "pass"), ("A", "A", "refused")):
             self.modes = {"1.14": own, "1.15": opened}
+            self.assertEqual(self.gate("owner-merge")[1]["result"], want, (own, opened))
+
+    def test_one_that_merged_has_the_mode_of_the_iteration_that_was_open_then(self):
+        self.order = [Iteration(1, 14, {"vadgr": ("0.9.8",)}), Iteration(1, 15, {"vadgr": ("1.0.0",)}), Iteration(1, 16, {"vadgr": ("1.1.0",)})]
+        self.releases = {("vadgr", "0.9.8"): "2026-12-20T00:00:00Z", ("vadgr", "1.0.0"): "2027-01-05T00:00:00Z"}
+        self.open = self.order[2]
+        self.reviews(REPO, 7)
+        self.pull.update({"state": "closed", "merged": True})
+        for then, now, at, want in (("B", "A", "2027-01-04T00:00:00Z", "pass"), ("A", "B", "2027-01-04T00:00:00Z", "refused"),
+                                    ("A", "B", "2027-01-06T00:00:00Z", "pass")):
+            self.modes = {"1.14": "A", "1.15": then, "1.16": now}
+            self.pull["merged_at"] = at
+            self.assertEqual(self.gate("owner-merge")[1]["result"], want, (then, now, at))
+
+    def test_one_that_merged_before_his_mode_A_is_judged_by_the_schedule_of_that_iteration(self):
+        self.order, self.releases = [self.open], {}
+        self.modes = {"1.14": "A", "1.15": "A"}
+        self.owner_writes(MODE, json.dumps({"schema": 1, "mode": "A", "since": "2027-01-05T00:00:00Z"}), "mode A")
+        self.reviews(REPO, 7)
+        self.pull.update({"state": "closed", "merged": True, "merged_at": "2027-01-04T00:00:00Z"})
+        for own, opened, want in (("A", "B", "pass"), ("B", "A", "refused")):
+            self.schedule = {"1.14": own, "1.15": opened}
             self.assertEqual(self.gate("owner-merge")[1]["result"], want, (own, opened))
 
     def test_with_no_open_iteration_it_needs_him(self):

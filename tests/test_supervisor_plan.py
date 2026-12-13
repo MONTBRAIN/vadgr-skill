@@ -122,7 +122,7 @@ A, B = "a" * 40, "b" * 40
 
 class DefectTests(unittest.TestCase):
     def asks(self, *sources, tags=("v1.0.0",), after=()):
-        (one,) = P.defects([defect("k", sources=sources)])
+        (one,), _ = P.defects([defect("k", sources=sources)])
         return P.asks(one, tags, frozenset(after))
 
     def test_a_revert_asks_until_a_release_holds_it(self):
@@ -143,17 +143,17 @@ class DefectTests(unittest.TestCase):
             self.assertFalse(self.asks(source, after=[A]), source)
 
     def test_the_newest_record_of_each_and_the_oldest_defect_first(self):
-        got = P.defects([defect("new", at="2027-01-03T00:00:00Z"), defect("old", sources=["x"], lease=(2, 1)), defect("old", sources=["y"], lease=(1, 9)),
+        got, _ = P.defects([defect("new", at="2027-01-03T00:00:00Z"), defect("old", sources=["x"], lease=(2, 1)), defect("old", sources=["y"], lease=(1, 9)),
                          defect("old", repo="vadgr-mobile", at="2027-01-02T00:00:00Z"),
                          Record("o", HERE, "defect", "2027-01-01T00:00:00Z", {"key": "z"}, opaque=True)])
         self.assertEqual([(d.key, d.repo, d.sources) for d in got], [("old", "vadgr", ("x",)), ("old", "vadgr-mobile", ()), ("new", "vadgr", ())])
 
-    def test_one_that_cannot_be_read_is_an_error(self):
+    def test_one_that_cannot_be_read_is_named_and_hides_no_other(self):
         for key, bad in (("sources", "x"), ("sources", [5]), ("kinds", None), ("at", 5), ("repo", None)):
             one = defect("k")
             one.body[key] = bad
-            with self.assertRaises(ValueError, msg=f"{key} {bad}"):
-                P.defects([one])
+            found, unread = P.defects([one, defect("other")])
+            self.assertEqual(([d.key for d in found], unread), (["other"], [one.id]), f"{key} {bad}")
 
 
 class FixTests(unittest.TestCase):
@@ -167,6 +167,17 @@ class FixTests(unittest.TestCase):
         self.assertEqual(self.of(gave("patch-vadgr-1.1.1", minor="1.1.1", epoch=3)), P.Fix("patch-vadgr-1.1.1", 3, None))
         self.assertIn("cannot be read", self.of(gave("patch-vadgr-1.1.1", minor="1.1.1", opaque=True)))
 
+    def test_one_that_is_ready_takes_no_more(self):
+        there, order = gave("patch-vadgr-1.1.1", minor="1.1.1"), (ROW, it(9, 2, vadgr=["1.1.1"]))
+        ready = at("patch-vadgr-1.1.1", "ready", minor="1.1.1")
+        self.assertIn("ready", self.of(there, ready))
+        blocked = at("patch-vadgr-1.1.1", "blocked", minor="1.1.1")
+        for before, held in (("ready", True), ("proving", False)):
+            blocked.body["from"] = before
+            self.assertEqual(isinstance(self.of(there, blocked), str), held, before)
+        self.assertIn("ready", self.of(gave("vadgr-1.1.1", minor="1.1.1"), at("vadgr-1.1.1", "ready", minor="1.1.1"), order=order))
+        self.assertEqual(self.of(there, at("patch-vadgr-1.1.1", "proving", minor="1.1.1")), P.Fix("patch-vadgr-1.1.1", 1, None))
+
     def test_a_version_of_the_plan(self):
         order = (ROW, it(9, 2, vadgr=["1.1.1"]))
         self.assertEqual(self.of(order=order), P.Fix("vadgr-1.1.1", 1, None))
@@ -174,6 +185,7 @@ class FixTests(unittest.TestCase):
 
     def test_what_gets_nothing(self):
         self.assertIn("#7", self.of(waiting=({"number": 7},)))
+        self.assertIn("#7", self.of(waiting=({"number": 7},), order=(ROW, it(9, 2, vadgr=["1.1.1"]))))
         self.assertIn("released", self.of(tags=("nightly",)))
         self.assertIn("2.0.1", self.of(tags=("v2.0.0",)))
 

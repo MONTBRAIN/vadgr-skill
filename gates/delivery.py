@@ -32,6 +32,7 @@ from oracle.plans import patch_named  # noqa: E402
 from supervisor.worktrees import Registry  # noqa: E402
 from verify import checks  # noqa: E402
 from verify.facts import Facts  # noqa: E402
+from verify.mode import as_of, open_iteration  # noqa: E402
 from verify.review_fetch import used_today  # noqa: E402
 
 _HEAD = re.compile(r"\A[0-9a-f]{40}\Z")
@@ -239,17 +240,20 @@ class Delivery:
     def _iteration(self) -> str:
         return f"{self.item.phase}.{self.item.iteration}"
 
-    def _b_iteration(self, merge: bool = False) -> str | None:
-        """Why his approval is not needed in a B iteration; None in an A iteration. The merge of a
-        patch is in the open iteration, whatever the one is that it patches, and in A when none is open."""
+    def _b_iteration(self, patch: dict | None = None) -> str | None:
+        """Why his approval is not needed in a B iteration; None in an A iteration. `patch` is the pull
+        request of a patch: whatever iteration it patches, it is judged by the one that is open, or that
+        was open when it merged, and as A when there is none."""
         record = self.desk.view.control_text(MODE)
         self.found = current(self.desk.home, self.desk.view, self.api, now_text())
         modes = self.found.modes
         if self._iteration() not in modes:
             raise Refused(f"PLANS.md at the tip of the documents has no iteration {self._iteration()}")
         self.judged = self._iteration()
-        if merge and patch_named(self.item.item) is not None:
-            self.judged = self.found.open.name if self.found.open is not None else None
+        if patch is not None:
+            merged = patch.get("merged_at") if patch.get("merged") is True else None
+            then = open_iteration(self.found.order, as_of(self.found.facts, merged)) if isinstance(merged, str) else self.found.open
+            self.judged = then.name if then is not None else None
         if modes.get(self.judged) != "B":
             return None
         # A pass of a B iteration holds only while the record of his mode that it read stands.
@@ -283,10 +287,11 @@ class Delivery:
         return self._approved(docs, self.pull(docs), design_branch(self.item.phase, self.item.iteration))
 
     def owner_merge(self) -> str:
-        why = self._b_iteration(merge=True)
+        pull = self.pull()
+        why = self._b_iteration(pull if patch_named(self.item.item) is not None else None)
         if why is not None:
             return why
-        return self._approved(self.item.repo, self.pull(), item_branch(self.item.phase, self.item.iteration, self.item.item))
+        return self._approved(self.item.repo, pull, item_branch(self.item.phase, self.item.iteration, self.item.item))
 
     def clean(self) -> str:
         left = [w.key for w in Registry(self.desk.home).read() if w.item == self.item.item]

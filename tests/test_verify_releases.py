@@ -334,6 +334,14 @@ class PatchReleaseTests(ReleaseCase):
                 self.assertEqual(self.release(d)["step"], "none")
                 self.assertIn(["merge", "held", f"the release of v0.6.1 on {self.tip[:12]} is not finished"], self.findings(d, VADGR, 5))
 
+    def test_a_version_that_the_plan_took_since_is_not_released_as_a_patch(self):
+        self.patch()
+        self.keep(self.w.docs, "main")
+        self.w.on(self.w.docs, "main", {"PLANS.md": PLAN.replace("| 2 | `0.7.0` |", "| 2 | `0.6.1`, `0.7.0` |")}, parents=[self.w.docs.tip()])
+        d = self.decided()
+        self.assertEqual((self.release(d)["step"], "the plan names v0.6.1" in self.release(d)["state"]), ("none", True), self.release(d))
+        self.assertNotIn("the release of", " ".join(f[2] for f in self.findings(d, VADGR, 5)))
+
     def test_one_under_a_later_merge_holds_nothing(self):
         self.patch()
         self.merged_tip(by={"login": OWNER, "type": "User"}, ref="vadgr-win-01/x")

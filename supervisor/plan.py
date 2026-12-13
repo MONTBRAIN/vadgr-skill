@@ -42,6 +42,12 @@ def _unread(records: list[Record]) -> set:
     return {r.body.get("item") for r in records if r.kind == "assignment" and (r.opaque or type(r.body.get("epoch")) is not int)}
 
 
+def _state(records: list[Record], item: str) -> str:
+    """The state of the item, or the one that it was blocked in."""
+    there = current(records, item)
+    return "" if there is None else there.from_ if there.state == "blocked" else there.state
+
+
 def values(records: list[Record], item: str) -> dict | None:
     """Phase, iteration, repository and minor, from the newest assignment of the item that has them."""
     for body in reversed(_assignments(records).get(item, [])):
@@ -81,8 +87,7 @@ def astray(order: list[Iteration], facts: Facts, records: list[Record], tags: di
     row or a release took its number. `tags` is by the whole name of the repository."""
     rows, found = {(it.phase, it.number): it.versions for it in order}, []
     for item in sorted(_assignments(records)):
-        has, there = values(records, item), current(records, item)
-        state = "" if there is None else there.from_ if there.state == "blocked" else there.state
+        has, state = values(records, item), _state(records, item)
         if has is None or state == "closed":
             continue
         name, minor = _name(has["repo"]), has["minor"]
@@ -120,18 +125,19 @@ def _planned(order: list[Iteration], name: str, version: str) -> bool:
     return any(version in it.versions.get(name, ()) for it in order)
 
 
-def defects(records: list[Record]) -> list[Defect]:
-    """Each defect as its newest record has it, the oldest defect first. ValueError for one that cannot be read."""
+def defects(records: list[Record]) -> tuple[list[Defect], list[str]]:
+    """Each defect as its newest record has it, the oldest defect first, and the ids of the records that cannot be read."""
     newest: dict[tuple, Record] = {}
     for r in sorted((r for r in records if r.kind == "defect" and not r.opaque), key=place):
         newest[(r.body.get("key"), r.body.get("repo"))] = r
-    found = []
+    found, bad = [], []
     for r in newest.values():
         texts, lists = [r.body.get(k) for k in ("key", "repo", "at")], [r.body.get(k) for k in ("kinds", "sources")]
         if not all(type(t) is str for t in texts) or not all(isinstance(x, list) and all(type(t) is str for t in x) for x in lists):
-            raise ValueError("a defect cannot be read")
+            bad.append(r.id)
+            continue
         found.append(Defect(*texts, *(tuple(x) for x in lists)))
-    return sorted(found, key=lambda d: (d.at, d.repo, d.key))
+    return sorted(found, key=lambda d: (d.at, d.repo, d.key)), sorted(bad)
 
 
 def asks(defect: Defect, tags: tuple[str, ...], after: frozenset[str]) -> bool:
@@ -170,6 +176,8 @@ def fix(order: list[Iteration], records: list[Record], repo: str, tags: tuple[st
     def there(item: str, new: dict | None) -> Fix | str:
         if item in _unread(records):
             return f"the assignment of {item} cannot be read"
+        if _state(records, item) == "ready":          # it can merge at any time, and no gate would read the finding
+            return f"{item} is ready, so the one after it takes the fix"
         return Fix(item, given[item][-1]["epoch"], None) if item in given else Fix(item, 1, new)
 
     if _planned(order, name, version):

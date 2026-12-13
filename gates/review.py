@@ -335,8 +335,10 @@ class Session(Desk):
         of = {r.body["finding"]: r.body for r in findings(self.view.all_records(), item)}
         if self.args.finding not in of:
             raise Unjudged(f"{item} has no such finding")
-        if reply and of[self.args.finding].get("gate") == "review":
-            raise Unjudged("the review check fails until what it read changes, so give the fix")
+        why = {"review": "the review check fails until what it read changes", "oracle": "a patch ships the fix of its defect"}.get(
+            of[self.args.finding].get("gate"))
+        if reply and why is not None:
+            raise Unjudged(f"{why}, so give the fix")
         self.append(("closure", {"item": item, "epoch": c.worktree.epoch, "finding": self.args.finding, "fix": fix, "reply": reply}))
         return {"result": "done"}
 
