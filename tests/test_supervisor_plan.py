@@ -56,8 +56,22 @@ class MinorsTests(unittest.TestCase):
 
 
 class AstrayTests(unittest.TestCase):
-    def of(self, *records, order=(ROW,), released=()):
-        return [a["item"] for a in P.astray(list(order), facts(*released), list(records))]
+    def of(self, *records, order=(ROW,), released=(), tags=()):
+        return [a["item"] for a in P.astray(list(order), facts(*released), list(records), {"o/vadgr": tags})]
+
+    def test_a_patch_until_the_plan_or_a_tag_takes_its_number(self):
+        one = gave("patch-vadgr-1.0.1", minor="1.0.1")
+        self.assertEqual(self.of(one), [])
+        self.assertEqual(self.of(one, tags=("v1.0.0", "x")), [])
+        for tag in ("v1.0.1", "v1.1.0"):
+            self.assertEqual(self.of(one, tags=("v1.0.0", tag)), ["patch-vadgr-1.0.1"], tag)
+        self.assertEqual(self.of(one, order=(ROW, it(9, 2, vadgr=["1.0.1"]))), ["patch-vadgr-1.0.1"])
+        self.assertEqual(self.of(one, order=(ROW, it(9, 2, vadgr_mobile=["1.0.1"]))), [])
+
+    def test_a_patch_that_has_merged_is_not(self):
+        for state, astray in (("ready", True), ("merged", False), ("released", False), ("closed", False)):
+            self.assertEqual(self.of(gave("patch-vadgr-1.0.1", minor="1.0.1"), at("patch-vadgr-1.0.1", state, minor="1.0.1"), tags=("v1.0.1",)),
+                             ["patch-vadgr-1.0.1"] if astray else [], state)
 
     def test_what_the_plan_names_is_not_astray(self):
         self.assertEqual(self.of(gave("vadgr-1.0.0"), gave("vadgr-mobile-0.5.0", repo="o/vadgr-mobile", minor="0.5.0")), [])
@@ -87,7 +101,7 @@ class AstrayTests(unittest.TestCase):
 
     def test_one_whose_newest_assignment_lost_the_values_is_read_by_the_one_that_has_them(self):
         lost = gave("vadgr-1.0.0", THERE, 2, phase=None, iteration=None, repo="o/vadgr", minor=None)
-        (got,) = P.astray([it(9, 1, vadgr=["2.0.0"])], facts(), [gave("vadgr-1.0.0"), lost])
+        (got,) = P.astray([it(9, 1, vadgr=["2.0.0"])], facts(), [gave("vadgr-1.0.0"), lost], {})
         self.assertEqual(got, {"item": "vadgr-1.0.0", "phase": 9, "iteration": 1, "repo": "o/vadgr", "minor": "1.0.0"})
 
     def test_the_values_are_those_of_the_newest_epoch(self):
@@ -96,6 +110,80 @@ class AstrayTests(unittest.TestCase):
 
     def test_one_that_never_had_them_is_not_judged(self):
         self.assertEqual(self.of(gave("item-1", phase=None, iteration=None, minor=None)), [])
+
+
+def defect(key, kinds=("revert",), sources=(), repo="vadgr", at="2027-01-01T00:00:00Z", lease=(1, 1)) -> Record:
+    return Record(f"d-{key}-{lease}", HERE, "defect", "2027-01-01T00:00:00Z", {
+        "key": key, "repo": repo, "minors": ["1.0.0"], "at": at, "weight": 1, "kinds": list(kinds), "sources": list(sources), "lease": list(lease)})
+
+
+A, B = "a" * 40, "b" * 40
+
+
+class DefectTests(unittest.TestCase):
+    def asks(self, *sources, tags=("v1.0.0",), after=()):
+        (one,) = P.defects([defect("k", sources=sources)])
+        return P.asks(one, tags, frozenset(after))
+
+    def test_a_revert_asks_until_a_release_holds_it(self):
+        self.assertTrue(self.asks(f"revert:{A}", after=[A]))
+        self.assertTrue(self.asks(f"revert:{B}", f"revert:{A}", after=[A]))
+        self.assertFalse(self.asks(f"revert:{A}", after=[B]))
+        self.assertTrue(self.asks(f"revert:{A}", tags=("v9.0.0",), after=[A]))      # a later tag of another line does not hold it
+
+    def test_a_regression_asks_until_a_release_above_its_item(self):
+        for item, version in (("vadgr-1.1.0", "1.1.0"), ("patch-vadgr-1.0.10", "1.0.10")):
+            source = f"regression:{item}:linux:A1"
+            self.assertTrue(self.asks(source, tags=("v1.0.0", f"v{version}")), item)
+            self.assertFalse(self.asks(source, tags=(f"v{version}", "v1.2.0")), item)
+        self.assertTrue(self.asks("regression:vadgr-1.1.0:linux:A1", tags=()))
+
+    def test_the_other_kinds_ask_for_nothing(self):
+        for source in (f"quiet-fix:{A}", "patch:v1.0.1", f"failed-gate:{A}:ci", "regression:item-x:linux:A1", "revert"):
+            self.assertFalse(self.asks(source, after=[A]), source)
+
+    def test_the_newest_record_of_each_and_the_oldest_defect_first(self):
+        got = P.defects([defect("new", at="2027-01-03T00:00:00Z"), defect("old", sources=["x"], lease=(2, 1)), defect("old", sources=["y"], lease=(1, 9)),
+                         defect("old", repo="vadgr-mobile", at="2027-01-02T00:00:00Z"),
+                         Record("o", HERE, "defect", "2027-01-01T00:00:00Z", {"key": "z"}, opaque=True)])
+        self.assertEqual([(d.key, d.repo, d.sources) for d in got], [("old", "vadgr", ("x",)), ("old", "vadgr-mobile", ()), ("new", "vadgr", ())])
+
+    def test_one_that_cannot_be_read_is_an_error(self):
+        for key, bad in (("sources", "x"), ("sources", [5]), ("kinds", None), ("at", 5), ("repo", None)):
+            one = defect("k")
+            one.body[key] = bad
+            with self.assertRaises(ValueError, msg=f"{key} {bad}"):
+                P.defects([one])
+
+
+class FixTests(unittest.TestCase):
+    def of(self, *records, order=(ROW,), repo="o/vadgr", tags=("v1.1.0",), waiting=()):
+        return P.fix(list(order), list(records), repo, tags, waiting)
+
+    def test_a_new_patch_of_the_row_below(self):
+        self.assertEqual(self.of(), P.Fix("patch-vadgr-1.1.1", 1, {"phase": 9, "iteration": 1, "repo": "o/vadgr", "minor": "1.1.1"}))
+
+    def test_one_that_is_there(self):
+        self.assertEqual(self.of(gave("patch-vadgr-1.1.1", minor="1.1.1", epoch=3)), P.Fix("patch-vadgr-1.1.1", 3, None))
+        self.assertIn("cannot be read", self.of(gave("patch-vadgr-1.1.1", minor="1.1.1", opaque=True)))
+
+    def test_a_version_of_the_plan(self):
+        order = (ROW, it(9, 2, vadgr=["1.1.1"]))
+        self.assertEqual(self.of(order=order), P.Fix("vadgr-1.1.1", 1, None))
+        self.assertEqual(self.of(gave("vadgr-1.1.1", minor="1.1.1", epoch=2), order=order), P.Fix("vadgr-1.1.1", 2, None))
+
+    def test_what_gets_nothing(self):
+        self.assertIn("#7", self.of(waiting=({"number": 7},)))
+        self.assertIn("released", self.of(tags=("nightly",)))
+        self.assertIn("2.0.1", self.of(tags=("v2.0.0",)))
+
+    def test_in_hand_is_what_a_finding_names_on_an_item_that_is_not_astray(self):
+        def named(kind, name, item):
+            return Record(f"{kind}-{name}-{item}", HERE, kind, "2027-01-01T00:00:00Z", {"item": item, "finding": name})
+        rows = [named("finding", "a", "patch-1"), named("owner-finding", "b", "patch-1"), named("finding", "b", "patch-2"), named("gate", "c", "patch-2"),
+                Record("o", HERE, "finding", "2027-01-01T00:00:00Z", {"item": "patch-2", "finding": "d"}, opaque=True)]
+        self.assertEqual(P.in_hand(rows, {"patch-1"}), {"b": "patch-2"})
+        self.assertEqual(P.in_hand(rows, set()), {"a": "patch-1", "b": "patch-1"})
 
 
 if __name__ == "__main__":

@@ -13,10 +13,12 @@ from tests.test_verify_mode import it
 from commands.machine_lock import host_platform
 from effects.runner import Result
 from gates.desk import Unjudged
+from gates.findings import still_open
 from gates.mode import Now
 from ledger import lease as L
 from ledger.store import PushOutcome
 from supervisor import assign, machine as M, plan as P
+from supervisor.shipped import Shipped
 from supervisor.state import State
 from verify.control import RECORDED
 from verify.mode import Facts, open_iteration
@@ -33,6 +35,7 @@ class AssignCase(TokenCase):
         super().setUp()
         self.entry()
         self.order, self.released, self.unread, self.issues, self.texts, self.made = [FIRST, SECOND], set(), "", [], [], "done"
+        self.shipped = {repo: Shipped(("v0.9.9",), frozenset(), ()) for repo in (*SETTINGS["products"], "ORG/vadgr-cloud")}
         self.lease(holds=True)
         self.admit(self.mine)
         self.set_products()
@@ -49,7 +52,8 @@ class AssignCase(TokenCase):
             facts = Facts((), {key: "2027-01-01T00:00:00Z" for key in self.released})
             return Now(self.order, facts, {}, 0, open_iteration(self.order, facts))
         for name, value in (("monotonic", lambda: 1000.0), ("current", current), ("runner_of", lambda *a: Runner()),
-                            ("github_time", lambda api: datetime(2027, 1, 2, tzinfo=timezone.utc))):
+                            ("shipped", lambda api, repo: self.shipped[repo]),
+                            ("github_time", lambda api: datetime(2027, 1, 10, tzinfo=timezone.utc))):
             patch = mock.patch.object(assign, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -208,6 +212,212 @@ class CheckTests(AssignCase):
         self.assertFalse(self.due())
         State(self.home).write(P.READ, {"schema": 1, "boot": "another", "mono": 1000.0})
         self.assertTrue(self.due())
+
+
+A, B = "a" * 40, "b" * 40
+PATCH = "patch-vadgr-1.0.1"
+VALUES = {"phase": 9, "iteration": 1, "repo": "ORG/vadgr", "minor": "1.0.1"}
+
+
+class PatchCase(AssignCase):
+    """1.0.0 is released, 1.1.0 is open, and a revert waits on the default branch."""
+
+    def setUp(self):
+        super().setUp()
+        self.released = {("vadgr", "1.0.0")}
+        self.ship()
+        self.defect("revert-a", f"revert:{A}")
+
+    def ship(self, *waiting, tags=("v1.0.0",), after=(A, B), repo="ORG/vadgr"):
+        self.shipped[repo] = Shipped(tuple(tags), frozenset(after), tuple(waiting))
+
+    def defect(self, key, *sources, repo="vadgr", at="2027-01-02T00:00:00Z"):
+        L.conductor_record(self.mine, "defect", {"key": key, "repo": repo, "minors": ["1.0.0"], "at": at, "weight": 1,
+                                                 "kinds": [s.partition(":")[0] for s in sources], "sources": list(sources)})
+
+    def named(self, kind="finding"):
+        return [(b["item"], b["finding"]) for b in self.bodies(kind)]
+
+    def items(self):
+        return [b["item"] for b in self.bodies("assignment")]
+
+
+class PatchTests(PatchCase):
+    def test_a_defect_comes_before_a_minor(self):
+        got = self.call()
+        self.assertEqual(got, {"state": "assigned", "item": PATCH, "epoch": 1, "host": HOST, **VALUES, "finding": "revert-a", "astray": []})
+        self.assertEqual(self.bodies("assignment"), [{"item": PATCH, "host": HOST, "epoch": 1, "repos": ["ORG/vadgr", DOCS], **VALUES}])
+        (one,) = self.bodies("finding")
+        self.assertEqual({k: one[k] for k in ("item", "epoch", "finding", "gate", "where")},
+                         {"item": PATCH, "epoch": 1, "finding": "revert-a", "gate": "oracle", "where": "vadgr"})
+        for said in ("revert", A, "2027-01-02T00:00:00Z"):
+            self.assertIn(said, one["detail"])
+        self.assertEqual(self.call()["item"], "vadgr-1.1.0")          # it is in hand
+
+    def test_its_finding_is_one_that_the_item_must_close(self):
+        self.call()
+        view = self.view()
+        view.refresh()
+        self.assertEqual(still_open(view.all_records(), PATCH), ["revert-a"])
+
+    def test_a_defect_is_given_when_the_plan_has_nothing_left(self):
+        self.order, self.released = [FIRST], {("vadgr", "1.0.0"), ("vadgr", "1.1.0")}
+        self.ship(tags=("v1.0.0", "v1.1.0"))
+        self.assertEqual(self.call()["item"], "patch-vadgr-1.1.1")
+        self.assertEqual(self.call()["state"], "stopped")
+
+    def test_a_second_defect_is_added_to_the_open_patch(self):
+        self.call()
+        self.defect("revert-b", f"revert:{B}")
+        got = self.call("--host", HOST)
+        self.assertEqual((got["state"], got["item"], got["finding"]), ("added", PATCH, "revert-b"))
+        self.assertNotIn("host", got)
+        self.assertEqual((self.items(), self.named()), ([PATCH], [(PATCH, "revert-a"), (PATCH, "revert-b")]))
+
+    def test_the_oldest_one_first(self):
+        self.defect("revert-b", f"revert:{B}", at="2027-01-01T00:00:00Z")
+        self.assertEqual([self.call()["finding"] for _ in range(2)], ["revert-b", "revert-a"])
+
+    def test_a_cut_after_the_assignment_leaves_the_defect_to_add(self):
+        with mock.patch.object(type(self.mine), "append", side_effect=OSError("disk")):
+            self.assertIn("disk", self.call()["why"])
+        self.assertEqual((self.items(), self.named()), ([PATCH], []))
+        self.assertEqual(self.call()["state"], "added")
+        self.assertEqual((self.items(), self.named()), ([PATCH], [(PATCH, "revert-a")]))
+
+    def test_a_version_of_the_plan_has_the_fix(self):
+        self.order = [FIRST, it(9, 2, vadgr=["1.0.1"])]
+        got = self.call()
+        self.assertEqual((got["state"], got["item"]), ("added", "vadgr-1.0.1"))
+        self.assertEqual((self.items(), self.named()), ([], [("vadgr-1.0.1", "revert-a")]))      # nobody has that minor yet
+
+    def test_one_that_gets_nothing_holds_nothing(self):
+        self.ship({"number": 5, "merged_at": "2027-01-09T00:00:00Z"})
+        self.ship(repo="ORG/vadgr-mobile", tags=("v0.4.0",))
+        self.order = [FIRST, it(9, 2, vadgr_mobile=["0.4.0", "0.5.0"])]
+        self.defect("revert-m", f"revert:{A}", repo="vadgr-mobile", at="2027-01-05T00:00:00Z")
+        self.defect("revert-x", f"revert:{A}", repo="elsewhere", at="2027-01-01T00:00:00Z")
+        self.assertNotIn("revert-a", self.call(how="--check")["defects"])
+        self.assertEqual(self.call()["item"], "patch-vadgr-mobile-0.4.1")
+        self.assertEqual(self.call()["item"], "vadgr-1.1.0")
+        self.assertEqual(self.issues, [])
+
+    def test_what_a_release_holds_asks_for_nothing(self):
+        self.ship(tags=("v1.0.0", "v1.0.1"), after=())
+        self.assertEqual(self.call()["item"], "vadgr-1.1.0")
+        self.ship(tags=("v1.0.0", "v1.0.1"))                          # a release that does not hold it
+        self.assertEqual(self.call()["item"], "patch-vadgr-1.0.2")
+
+    def test_one_of_an_astray_patch_is_given_again(self):
+        self.call()
+        self.ship(tags=("v1.0.0", "v1.0.1"))
+        got = self.call()
+        self.assertEqual((got["item"], got["astray"], got["finding"]), ("patch-vadgr-1.0.2", [PATCH], "revert-a"))
+        self.assertEqual(self.named(), [(PATCH, "revert-a"), ("patch-vadgr-1.0.2", "revert-a")])
+
+    def test_check_names_them_and_writes_nothing(self):
+        got = self.call(how="--check")
+        self.assertEqual((got["state"], got["defects"]), ("free", ["revert-a"]))
+        self.assertNotIn("requests", got)
+        self.assertEqual((self.items(), self.named()), ([], []))
+        self.call()
+        self.assertNotIn("defects", self.call(how="--check"))
+
+    def test_a_host_that_takes_no_minor_takes_no_patch(self):
+        self.joined(OTHER)
+        self.assertIn("not admitted", self.call("--host", OTHER)["why"])
+        self.admit(self.joined(WSL))
+        self.assertIn("builds no package", self.call("--host", WSL)["why"])
+        self.assertEqual((self.items(), self.named()), ([], []))
+
+    def test_it_is_chosen_and_written_under_the_lock(self):
+        held, real, opened, hosts = [], P.fix, assign.H.opened, []
+
+        def opening(home):
+            host, code = opened(home)
+            hosts.append(host)
+            return host, code
+
+        def looked(*a):
+            held.append(hosts[-1].ledger.lock._depth)
+            return real(*a)
+        with mock.patch.object(assign.H, "opened", opening), mock.patch.object(assign.P, "fix", looked):
+            self.call()
+        self.assertEqual(set(held), {1})
+
+    def test_a_product_that_cannot_be_read_is_refused(self):
+        with mock.patch.object(assign, "shipped", side_effect=ValueError("ORG/vadgr: 502")):
+            self.assertIn("502", self.call()["why"])
+        self.assertEqual(self.items(), [])
+
+
+class RequestTests(PatchCase):
+    def setUp(self):
+        super().setUp()
+        self.ship(after=())
+        L.conductor_record(self.mine, "owner-request", {"request": "owner-1", "where": "ORG/vadgr#4", "detail": "Make it faster on Linux.", "from": "github"})
+
+    def ask(self, *more, request="owner-1", repo="vadgr"):
+        return self.call("--request", request, "--repo", repo, *more)
+
+    def test_it_is_a_patch_with_his_words(self):
+        got = self.ask()
+        self.assertEqual((got["state"], got["item"], got["finding"]), ("assigned", PATCH, "owner-1"))
+        (one,) = self.bodies("owner-finding")
+        self.assertEqual({k: one[k] for k in ("item", "finding", "kind", "detail", "where", "platforms", "from")},
+                         {"item": PATCH, "finding": "owner-1", "kind": "owner", "detail": "Make it faster on Linux.", "where": "ORG/vadgr#4",
+                          "platforms": ["linux"], "from": "github"})
+
+    def test_what_is_refused(self):
+        self.assertIn("owner-2", self.ask(request="owner-2")["why"])
+        self.assertIn("vadgr-cloud", self.ask(repo="vadgr-cloud")["why"])
+        self.ask()
+        self.assertIn(PATCH, self.ask()["why"])
+        self.assertEqual(len(self.bodies("owner-finding")), 1)
+
+    def test_while_a_release_waits_it_gets_nothing(self):
+        self.ship({"number": 5, "merged_at": "2027-01-09T00:00:00Z"})
+        got = self.ask()
+        self.assertEqual((got["state"], "#5" in got["why"]), ("none", True))
+        self.assertEqual((self.items(), self.named("owner-finding")), ([], []))
+
+    def test_check_names_the_request_of_an_astray_patch_alone(self):
+        self.assertNotIn("requests", self.call(how="--check"))
+        self.ask()
+        self.assertNotIn("requests", self.call(how="--check"))
+        self.ship(tags=("v1.0.1",), after=())
+        self.assertEqual(self.call(how="--check")["requests"], ["owner-1"])
+        self.assertEqual(self.ask()["item"], "patch-vadgr-1.0.2")
+        self.assertNotIn("requests", self.call(how="--check"))
+
+    def test_the_two_go_together_and_with_next(self):
+        for argv in (["--next", "--request", "owner-1"], ["--next", "--repo", "vadgr"], ["--check", "--request", "owner-1", "--repo", "vadgr"]):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as got:
+                assign.main([*argv, "--nonce", self.nonce, "--token", TOKEN, "--home", str(self.home)])
+            self.assertEqual(got.exception.code, 2, argv)
+
+
+class WaitingReleaseTests(AssignCase):
+    def wait(self, *rows):
+        self.shipped["ORG/vadgr"] = Shipped(("v0.9.9",), frozenset(), tuple({"number": n, "merged_at": at} for n, at in rows))
+
+    def test_a_merge_that_waits_longer_than_a_soak_is_told_once(self):
+        self.wait((5, "2027-01-03T00:00:00Z"))                         # a soak to the second
+        self.call()
+        self.assertEqual(self.issues, [])
+        self.wait((5, "2027-01-02T23:59:59Z"), (6, "2027-01-09T00:00:00Z"))
+        for _ in range(2):
+            self.assertNotEqual(self.call(how="--check")["state"], "refused")
+        self.assertEqual(self.issues, [("issue", f"{HOST}: release-waits")])
+        self.assertIn("ORG/vadgr#5", self.texts[0])
+        self.assertNotIn("#6", self.texts[0])
+
+    def test_the_release_ends_it(self):
+        self.wait((5, "2027-01-01T00:00:00Z"))
+        self.call()
+        self.wait()
+        self.call()
+        self.assertEqual([b["hash"] == "" for b in self.bodies("judgement", "release-waits") if b["told"]], [False, True])
 
 
 class HostTests(AssignCase):

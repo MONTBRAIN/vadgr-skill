@@ -11,6 +11,7 @@ from tests.test_gates_plan import TOKEN, PlanCase
 
 from gates import delivery, mode
 from ledger.control import MODE
+from oracle.plans import Iteration
 from supervisor.worktrees import Registry
 from gates.items import REQUIRED
 from verify.checks import Finding
@@ -310,9 +311,9 @@ class OwnerCase(DeliveryCase):
 
     def setUp(self):
         super().setUp()
-        self.modes, self.schedule = {"1.14": "A"}, {"1.14": "A"}
+        self.modes, self.schedule, self.open = {"1.14": "A"}, {"1.14": "A"}, None
         for name, value in (("settings_of", lambda view: {"owner": "TheOwner", "docs": DOCS_REPO}),
-                            ("current", lambda home, view, api, now: mode.Now([], mode.Facts((), {}), self.modes, 0, None,
+                            ("current", lambda home, view, api, now: mode.Now([], mode.Facts((), {}), self.modes, 0, self.open,
                                                                           self.schedule))):
             patch = mock.patch.object(delivery, name, value)
             patch.start()
@@ -435,6 +436,36 @@ class OwnerMergeTests(OwnerCase):
     def test_a_B_iteration_needs_nothing_of_him(self):
         self.modes["1.14"] = "B"
         self.assertEqual(self.gate("owner-merge")[1]["result"], "pass")
+
+
+class OwnerPatchTests(OwnerCase):
+    """A patch of iteration 1.14 while 1.15 is open."""
+
+    def setUp(self):
+        super().setUp()
+        self.open = Iteration(1, 15, {"vadgr": ("1.0.0",)})
+        patch = mock.patch.object(delivery, "patch_named", lambda item: ("vadgr", "0.9.9"))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_its_merge_has_the_mode_of_the_open_iteration(self):
+        self.reviews(REPO, 7)
+        for own, opened, want in (("B", "A", "refused"), ("A", "B", "pass"), ("A", "A", "refused")):
+            self.modes = {"1.14": own, "1.15": opened}
+            self.assertEqual(self.gate("owner-merge")[1]["result"], want, (own, opened))
+
+    def test_with_no_open_iteration_it_needs_him(self):
+        self.modes, self.open = {"1.14": "B"}, None
+        self.reviews(REPO, 7)
+        self.assertEqual(self.gate("owner-merge")[1]["result"], "refused")
+        self.approve(REPO, 7)
+        self.assertEqual(self.gate("owner-merge")[1]["result"], "pass")
+
+    def test_its_design_has_the_mode_of_its_own(self):
+        self.reviews(DOCS_REPO, 3)
+        for own, opened, want in (("B", "A", "pass"), ("A", "B", "refused")):
+            self.modes = {"1.14": own, "1.15": opened}
+            self.assertEqual(self.gate("owner-design", pr="3")[1]["result"], want, (own, opened))
 
 
 class ForkTests(unittest.TestCase):
