@@ -112,7 +112,7 @@ def blocked(view, status) -> Answer:
 
 def owes_in(view, repo: str, span: str, clone: Path | None) -> Answer:
     """What is recorded for the heads of that range. It computes nothing and fetches nothing."""
-    if not _REPO.match(repo) or ".." in repo:
+    if not _REPO.match(repo):
         return _failed(f"{repo} is not the name of a repository")
     clone = clone or view.clone.resolve().parent / "repos" / name_of(repo)
     if not clone.is_dir():

@@ -195,7 +195,8 @@ def _machine_lines(hosts: list[HostStatus]) -> list[str]:
         admitted = sum(h.state == "admitted" for h in members)
         mark = " [C]" if any(h.conductor for h in members) else ""
         age = screen.age_text([h.age for h in members])
-        lines.append(f"{machine} {len(members)} hosts, {admitted} admitted, {age}{mark}")
+        down = sum(h.word in work.DOWN for h in members)
+        lines.append(f"{machine} {len(members)} hosts, {admitted} admitted, {f'{down} down, ' if down else ''}{age}{mark}")
     return lines
 
 
@@ -249,7 +250,7 @@ def _body(status: Status, room: int) -> list[str]:
         owed = _owed_lines(status, True)
     if len(items) + len(hosts) + len(owed) > room:
         hosts = _machine_lines(status.hosts)
-    if items and len(items) + len(hosts) + len(owed) > room:
+    if len(items) + len(hosts) + len(owed) > room:
         items = _item_lines(status, max(1, room - len(hosts) - len(owed)))
     return items + screen.cut(hosts, max(1, room - len(items) - len(owed)), "machines") + owed
 

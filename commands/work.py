@@ -20,6 +20,7 @@ _ASKS = ("obligation", "request")
 _FINDINGS = ("finding", "owner-finding")
 # The order of the judge: a machine that is off shows its last tick outside too.
 _DATES = (("first-dead", "dead"), ("first-stale", "away"), ("first-outside", "outside"))
+DOWN = ("dead", "away", "outside", "silent")
 
 
 @dataclass(frozen=True)
@@ -119,7 +120,7 @@ def _readable(records: list[Record]) -> tuple[list[Record], list[str], set[str]]
     bad, uncounted, kept = [], set(), []
     for r in records:
         name, said = _named(r), {"cell": "cells", **dict.fromkeys(_FINDINGS, "findings")}.get(r.kind)
-        if r.kind in _ASKS and (r.opaque or _raises(lambda: whole(r))):
+        if r.kind in _ASKS and _raises(lambda: whole(r)):
             bad.append(f"owes: {short(str(r.host))} unreadable")
         elif said is not None and name is None:
             bad.append(f"{short(str(r.host))} {said} unreadable")

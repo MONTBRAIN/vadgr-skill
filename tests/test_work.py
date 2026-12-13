@@ -53,8 +53,8 @@ class WorksTests(unittest.TestCase):
                          ("o/vadgr", "0.4.9", 14, "proving", WIN, 1))
 
     def test_the_newest_iteration_first_and_a_blocked_item_first_in_it(self):
-        found, _ = self.of(item("a", iteration=13), item("c", "blocked"), item("b"), item("d", iteration=15))
-        self.assertEqual([w.item for w in found], ["d", "c", "b", "a"])
+        found, _ = self.of(item("a", iteration=13), item("c", "blocked"), item("e"), item("b"), item("d", iteration=15))
+        self.assertEqual([w.item for w in found], ["d", "c", "b", "e", "a"])
 
     def test_a_new_epoch_is_another_hosts(self):
         found, _ = self.of(assigned(), item(), assigned(epoch=2, host=LINUX), item("i1", "gated", epoch=2, host=LINUX))
@@ -196,7 +196,8 @@ class BlockedTests(unittest.TestCase):
     def test_not_of_a_closed_item_and_never_of_one_it_cannot_read(self):
         rows = {"A1": {"result": "blocked", "observed": "x", "evidence": []}}
         self.assertEqual(self.of(item("i1", "closed"), cell("A", "blocked", rows=rows)), [])
-        self.assertEqual(self.of(item(), cell(opaque=True), rec("cell", {"item": "i1", "cells": 3}), cell("B", rows={"B1": 4})), [])
+        odd = rec("cell", {"item": "i1", "platform": "macos", "part": "C", "cells": 3})
+        self.assertEqual(self.of(item(), cell("A", "blocked", rows=rows, opaque=True), odd, cell("B", rows={"B1": 4})), [])
 
 
 if __name__ == "__main__":

@@ -80,6 +80,8 @@ class Host:
         self.ledger_url = remote
         self.ledger = Ledger(self.home / "ledger", host_id, remote, lock_path=self.home / "ledger.lock")
         self.ledger.create_or_join(Lease(WIN, 1, 0, 900))
+        self.ledger.append("setup", {"state": "admitted", "reason": ""})
+        self.ledger.push()
         self.supervisor = Supervisor(self.home, self.platform)
         if not self.supervisor.start():
             raise RuntimeError("the loop lock is held")
@@ -107,6 +109,14 @@ class Host:
             cell: {"result": "pass" if r.returncode == 0 else "fail", "observed": r.stdout.decode().strip() or "nothing", "evidence": [f"{cell}.txt"]},
             other: {"result": "elsewhere", "observed": "the cell of the other platform", "evidence": []}}))
         return str(results), r.stdout.decode().strip()
+
+
+    def status(self, *a: str) -> dict:
+        """The public command, as the owner runs it: lines, or the object of --json."""
+        r = subprocess.run([sys.executable, "-B", str(SKILL / "commands" / "status.py"), "--clone", str(self.home / "ledger"), *a],
+                           cwd=self.work, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, env=ENV,
+                           stdin=subprocess.DEVNULL)
+        return {"exit": r.returncode, "lines": r.stdout.splitlines()}
 
 
 def qualified_of(tree: Path) -> str:
@@ -143,6 +153,7 @@ def other(shared: str) -> int:
         (host.home / "archives" / sha / name).write_bytes(data)
         said["record"] = host.call("obligations/cells.py", "record", "--id", row["id"], "--part", "A", "--results", results, "--artifact", sha)
         said["after"] = host.call("obligations/handoff.py", "list")
+        said["status"] = host.status()
         said["again"] = host.call("obligations/handoff.py", "open", "--id", row["id"])
     finally:
         if host is not None:
@@ -225,12 +236,26 @@ def main(evidence: Path) -> int:
         first = change("feat: the probe", {"gate.txt": "one\n", f"E2E/{MINOR}/e2e.md": BOOK})
         owed = host.call("obligations/owed.py", "--key", key)
         early = gate("every-platform")
+        shown = {"screen": host.status(), "item": host.status("item-1"), "host": host.status("wsl-01"), "blocked": host.status("--blocked"),
+                 "owes": host.status("--owes", "vadgr", f"{first}~1..{first}"), "json": host.status("--json"), "neither": host.status("item-9")}
         answer = in_wsl()
         cell("E2E-HO1 another host takes what it owes", "WSL sees only its own obligation, gets exactly that head, runs the cell there, "
              "records it, and it is no longer open", {"owed": owed.get("owed"), "wsl": answer},
              owed["result"] == "done" and answer.get("platform") == "wsl" and answer["head"] == first and "one Linux" in answer["printed"]
              and answer["record"]["result"] == "pass" and [r["what"] for r in answer["list"]["open"]] == ["cells"]
              and answer["after"]["open"] == [] and answer["again"]["result"] == "error")
+
+        screen, after = shown["screen"]["lines"], answer["status"]["lines"]
+        facts = json.loads(shown["json"]["lines"][0])
+        cell("E2E-HO5 the work on the screen", "status on Windows shows the iteration, the item, each host and what WSL owes of it in 15 lines of "
+             "40 columns, each view shows one thing, and after the answer WSL itself shows that it owes nothing", {**shown, "after": after},
+             len(screen) <= 15 and all(len(l) <= 40 for v in (screen, after) for l in v) and f"iter {ITERATION}" in screen
+             and any(l.startswith("win-01   [C] healthy") for l in screen) and any(l.startswith("wsl-01   healthy") and "cells 0/" in l for l in screen)
+             and any(l.startswith("owes: wsl-01 ") for l in screen) and not any(l.startswith("owes: wsl-01") for l in after)
+             and shown["item"]["lines"][0] == "item-1" and any("owes: wsl-01" in l for l in shown["host"]["lines"])
+             and shown["blocked"]["lines"] == ["nothing is blocked"] and any(l.startswith(f"{first[:8]} wsl-01 wsl cells A") for l in shown["owes"]["lines"])
+             and len(shown["json"]["lines"]) == 1 and facts["works"][0]["item"] == "item-1" and facts["ledger"] == "read"
+             and shown["neither"]["exit"] == 1 and all(shown[k]["exit"] == 0 for k in shown if k != "neither"))
 
         collected = host.call("obligations/handoff.py", "collect", "--key", key)
         files = [Path(f).read_text() for f in collected.get("files", [])]
@@ -280,7 +305,7 @@ def main(evidence: Path) -> int:
         text = text.replace(json.dumps(os.path.expanduser("~"))[1:-1], "<user>")
         (out / "results.json").write_text(text + "\n", encoding="utf-8", newline=chr(10))
         print(run_id, "removed" if removed else "FOLDER LEFT", flush=True)
-    return 0 if len(cells) == 4 and all(c["result"] == "pass" for c in cells) and removed else 1
+    return 0 if len(cells) == 5 and all(c["result"] == "pass" for c in cells) and removed else 1
 
 
 if __name__ == "__main__":

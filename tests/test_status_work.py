@@ -62,6 +62,15 @@ class ScreenTests(unittest.TestCase):
         out = screen(*admitted(), assigned(), item(), ask(LINUX, ("A",), platform="linux", definitions={"A": {"A1": "d"}}), ask(LINUX, (), "wsl-archive", "linux"))
         self.assertIn("owes: linux-01 1 cell, wsl-archive compu", out)
 
+    def test_two_items_that_one_host_owes_are_two_lines_and_one_host(self):
+        rows = [*admitted(), assigned(), item(), assigned("i2"), item("i2"), ask(), ask(name="i2", parts=("A", "B"))]
+        self.assertEqual([l for l in screen(*rows) if l.startswith("owes")], ["owes: macos-01 3 cells computer-use", "owes: macos-01 6 cells computer-use"])
+        self.assertIn("owes: 1 host", screen(*rows, height=10))
+
+    def test_a_machine_says_how_many_of_its_hosts_are_down(self):
+        out = screen(*SharingTests().many(), stale(WSL), stale(MAC), height=10)
+        self.assertEqual(out[4:6], ["m1 3 hosts, 3 admitted, 1 down, 1m [C]", "m2 1 hosts, 1 admitted, 1 down, 1m"])
+
     def test_the_holder_has_no_owed_line(self):
         out = screen(*admitted(), assigned(), item(), ask(WIN, platform="windows"))
         self.assertFalse(any(l.startswith("owes") for l in out), out)
@@ -124,6 +133,9 @@ class SharingTests(unittest.TestCase):
         hosts = host_map([host(f"vadgr-win-{n:02d}", f"m{n:02d}", "windows", (20000, 20099), "primary" if n == 1 else "backup") for n in range(1, 31)])
         out = screen(assigned(), item(), item("i2"), hosts=hosts)
         self.assertEqual((len(out), out[0], out[12]), (15, "2 items", "+19 machines"))
+
+    def test_each_block_keeps_one_line(self):
+        self.assertEqual(screen(*self.many(), height=5)[:3], ["3 items", "+2 machines", "owes: 3 hosts"])
 
     def test_a_full_head_and_tail_cut_the_end(self):
         stops = [rec("owner", {"state": "held", "reason": "x"}, h, 5) for h in (WIN, WSL, LINUX, MAC)]
@@ -264,7 +276,8 @@ class CommandTests(ControlCase):
 
     def test_owes_refuses_what_it_cannot_expand(self):
         place = Path(self.clone).resolve().parent / "repos" / "vadgr"
-        self.assertEqual(self.run_main("--owes", "vadgr", "a..b")[0], 1)
+        code, out = self.run_main("--owes", "vadgr", "a..b")
+        self.assertEqual((code, " ".join(out).startswith("there is no clone at")), (1, True))
         self.repository(place)
         self.assertEqual(self.run_main("--owes", "vadgr", "nosuch..HEAD")[0], 1)
         written = place / "taken"
