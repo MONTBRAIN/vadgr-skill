@@ -48,7 +48,8 @@ def _child(home: Path, token: str) -> int:
     if entry is None:
         print("this is no child session of the supervisor")
         return 1
-    print(json.dumps({"kind": entry.kind, "item": entry.item, "duration_s": entry.duration_s, "brief": entry.brief}))
+    print(json.dumps({"kind": entry.kind, "item": entry.item, "duration_s": entry.duration_s, "brief": entry.brief,
+                      "nonce": entry.nonce}))
     return 0
 
 

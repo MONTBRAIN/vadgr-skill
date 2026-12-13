@@ -443,7 +443,7 @@ class ResumeTokenTests(TokenCase):
     def test_a_child(self):
         self.entry("child", kind="review", item="item-1", duration_s=60, brief="why")
         code, out = self.run_it("--child", "b" * 32)
-        self.assertEqual((code, json.loads(out[0])), (0, {"kind": "review", "item": "item-1", "duration_s": 60, "brief": "why"}))
+        self.assertEqual((code, json.loads(out[0])), (0, {"kind": "review", "item": "item-1", "duration_s": 60, "brief": "why", "nonce": self.nonce}))
         self.assertEqual((self.run_it("--child", "c" * 32)[0], self.started), (1, []))
 
     def test_not_both(self):

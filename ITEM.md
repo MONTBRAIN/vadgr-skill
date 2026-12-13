@@ -133,6 +133,26 @@ effect on the issue, or in the session, then `relay.py answered --request <id> -
 did>`. A request for work that `PLANS.md` does not name is a proposal in your answer: the plan
 is his.
 
+## A heavy cell, and the screen
+
+An install, an uninstall, a snapshot or a visual cell runs only under the machine lock:
+`PY SKILL/commands/heavy.py take --cell <id> --duration <s>`, then the cell, then `heavy.py release`. A
+visual cell, which captures the screen or drives the mouse or the keyboard, adds `--screen` to the
+take, on every platform. Only `held` lets the cell run, and only `free` lets it have a result.
+The duration is the longest that the cell can take: some hours past it the hold is void.
+
+- `busy`: another cell runs on this machine. Do other work, and take again later.
+- `blocked`: its `why` says what is missing, such as the screen while another account uses the
+  machine. Record the cell `blocked` with that reason, go on with the cells that need no screen,
+  and take again at a later tick. Never unlock, switch or wake a session of Windows yourself.
+- `refused` or `error` on `take`: you did not get it, and the `why` says what is missing. A session
+  that has just started is not recorded yet: take again in a minute.
+- `void`, `not held` or `error` on `release`: the cell has no result, whatever you saw. Record it
+  `blocked` with the `why`, and run it again from a clean state.
+
+The duration of a take is not that of `tick.py declare`: a cell over ten minutes needs both.
+Release a hold before you run a gate of `repo.py`, which takes the same lock itself.
+
 ## The phone
 
 One session drives it at a time. After the machine lock, for the whole of one phone cell:
