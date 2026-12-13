@@ -37,6 +37,7 @@ from supervisor.state import State  # noqa: E402
 ANSWER_S, _POLL_S, _LOOK_S, _SESSION_S = 60.0, 0.1, 1.0, 5.0
 _BUSY = 3
 _CAME_BACK = "the screen went to another account and came back"
+_LOST = "the process of Windows that kept the lock ended"
 _DEAD = "the process that held the lock ended before the release"
 
 
@@ -99,7 +100,7 @@ class Holding:
         if not lock.acquire(timeout_s=0):
             return _BUSY
         try:
-            self._hold()
+            self._hold(lock)
         finally:
             lock.release()
         return 0
@@ -110,7 +111,7 @@ class Holding:
         except OSError:
             return False             # not knowing is no proof
 
-    def _hold(self) -> None:
+    def _hold(self, lock: MachineLock) -> None:
         first = self._look()
         if first.why is not None:
             return self._say("blocked", first.why, over=True)
@@ -122,8 +123,9 @@ class Holding:
             # The request is read before the screen, so the last look is of after it.
             asked = self._state.read_text(request_of(self.order.key)) == self.order.take
             now, seen = self._monotonic(), self._look()
-            if not lost and (seen.why is not None or seen.mark != first.mark):
-                lost = seen.why or _CAME_BACK
+            why = _LOST if not lock.held() else seen.why or (_CAME_BACK if seen.mark != first.mark else "")
+            if why and not lost:
+                lost = why
                 self._say("void", lost)
             if asked:
                 return self._say("void" if lost else "free", lost, over=True)
@@ -189,8 +191,8 @@ def take(home: Path, host: H.Host, platform: str, args: argparse.Namespace) -> d
     constants = view.constants()
     if not 0 < args.duration <= constants["longest_declared_duration_s"]:
         raise Refused("the duration is not one that may be declared")
-    if platform == "wsl":
-        return {"state": "blocked", "why": "the way of a WSL host to the lock of Windows is not built yet"}
+    if platform == "wsl" and args.screen:
+        raise Refused("a WSL host has no visual cell")
     key = key_of(args.token)
     mine = read(home, key)
     if mine is not None and not mine.over and mine.holder.alive(platform):
@@ -209,7 +211,7 @@ def take(home: Path, host: H.Host, platform: str, args: argparse.Namespace) -> d
                 State(home).remove(record_of(key))
             return {"state": got.state, "why": got.why}
         if code == _BUSY:
-            by = read_holder(home)
+            by = read_holder(home, platform)
             return {"state": "busy", "by": {"cell": by.cell if by is not None else ""}}
         if code is not None:
             return {"state": "error", "why": f"the process that holds the lock ended with {code}"}

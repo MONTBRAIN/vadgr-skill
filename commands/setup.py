@@ -339,8 +339,8 @@ def main(argv: list[str]) -> int:
     lock = None
     if platform != "wsl":
         # Setup installs and builds, a heavy cell's work, and two setups on one
-        # home would race. A WSL host takes the Windows lock only through the
-        # supervisor. A held lock is a reason to run again later,
+        # home would race. The setup of a WSL host runs inside that of its Windows
+        # machine, which holds the lock. A held lock is a reason to run again later,
         # never a wait without end.
         row, _ = identity.identify(host_map, platform, os_hostname(platform), args.host_id)
         lock = machine_lock.MachineLock(args.home, machine_lock.Holder(

@@ -10,15 +10,12 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from commands import windows_lock
+
 LOCK_FILE = "machine.lock"
 HOLDER_FILE = "machine.holder"
 _PLATFORMS = {"windows", "wsl", "linux", "macos"}
 _FILE_RETRY_S = 2.0
-
-
-class WSLNotYet(Exception):
-    """A WSL host takes the Windows machine's lock through the supervisor's
-    Windows half, which is not built yet."""
 
 
 def _platform_of(system: str, kernel: str) -> str:
@@ -45,9 +42,13 @@ class Holder:
     pid: int
 
 
-def read_holder(home: Path) -> Holder | None:
+def read_holder(home: Path, platform: str | None = None) -> Holder | None:
     try:
-        obj = json.loads((Path(home) / HOLDER_FILE).read_text(encoding="utf-8"))
+        if (platform or host_platform()) == "wsl":
+            text = windows_lock.holder() or ""
+        else:
+            text = (Path(home) / HOLDER_FILE).read_text(encoding="utf-8")
+        obj = json.loads(text)
     except (OSError, ValueError):
         return None
     if not isinstance(obj, dict) or type(obj.get("pid")) is not int:
@@ -124,9 +125,13 @@ def _retried(action: Callable[[], None]) -> None:
             time.sleep(0.02)
 
 
+def _text(holder: Holder) -> str:
+    return json.dumps(asdict(holder))
+
+
 def _write_holder(home: Path, holder: Holder) -> None:
     tmp = home / (HOLDER_FILE + ".tmp")
-    tmp.write_text(json.dumps(asdict(holder)) + "\n", encoding="utf-8", newline="\n")
+    tmp.write_text(_text(holder) + "\n", encoding="utf-8", newline="\n")
     _retried(lambda: os.replace(tmp, home / HOLDER_FILE))
 
 
@@ -135,6 +140,8 @@ def _remove_holder(home: Path) -> None:
 
 
 class MachineLock:
+    """On a WSL host it is the lock of its Windows machine, and `home` is not used."""
+
     def __init__(
         self,
         home: Path,
@@ -148,8 +155,6 @@ class MachineLock:
         self.platform = platform or host_platform()
         if self.platform not in _PLATFORMS:
             raise ValueError(f"{self.platform} is not a known platform")
-        if self.platform == "wsl":
-            raise WSLNotYet("a WSL host has no machine lock of its own yet")
         self.home = Path(home)
         self.holder = holder
         self.poll_s = poll_s
@@ -157,15 +162,27 @@ class MachineLock:
         self._monotonic = monotonic
         self._handle: Any = None
 
+    def _take(self) -> Any:
+        if self.platform == "wsl":
+            return windows_lock.take(_text(self.holder))
+        self.home.mkdir(parents=True, exist_ok=True)
+        handle = open_exclusive(self.home / LOCK_FILE, self.platform)
+        if handle is not None:
+            try:
+                _write_holder(self.home, self.holder)
+            except BaseException:
+                close_handle(handle, self.platform)
+                raise
+        return handle
+
     def acquire(self, timeout_s: float | None = None) -> bool:
         if self._handle is not None:
             raise RuntimeError("this lock is already held")
-        self.home.mkdir(parents=True, exist_ok=True)
         start = self._monotonic()
         while True:
-            handle = open_exclusive(self.home / LOCK_FILE, self.platform)
-            if handle is not None:
-                break
+            self._handle = self._take()
+            if self._handle is not None:
+                return True
             wait = self.poll_s
             if timeout_s is not None:
                 left = timeout_s - (self._monotonic() - start)
@@ -173,18 +190,17 @@ class MachineLock:
                     return False
                 wait = min(wait, left)
             self._sleep(wait)
-        try:
-            _write_holder(self.home, self.holder)
-        except BaseException:
-            close_handle(handle, self.platform)
-            raise
-        self._handle = handle
-        return True
+
+    def held(self) -> bool:
+        """A native lock stays until its release. The process that keeps that of Windows can end."""
+        return self._handle is not None and (self.platform != "wsl" or windows_lock.held(self._handle))
 
     def release(self) -> None:
         if self._handle is None:
             raise RuntimeError("this lock is not held")
         handle, self._handle = self._handle, None
+        if self.platform == "wsl":
+            return windows_lock.release(handle)
         try:
             _remove_holder(self.home)
         except OSError:

@@ -201,14 +201,6 @@ class AdmissionTests(AdmissionCase):
         self.assertFalse((self.home / "logs" / "setup.json").exists())
         self.assertFalse(self.enabled())
 
-    def test_a_wsl_host_takes_it_too(self):
-        other = Holder(host_id="vadgr-win-01", session="s", cell="uninstall", started_at="2026-12-12T00:00:00Z", pid=os.getpid())
-        with MachineLock(self.home, other, platform=LOCK_PLATFORM):
-            code, out = self.admitted_by(PASS, "--host-id", "vadgr-wsl-01", platform="wsl")
-        self.assertEqual(code, 1)
-        self.assertIn("uninstall", " ".join(out))
-        self.assertFalse((self.home / "logs" / "setup.json").exists())
-
     def test_a_machine_lock_that_cannot_be_taken_is_a_reason_not_a_crash(self):
         def refused(lock, timeout_s=None):
             raise PermissionError(13, "Access is denied")

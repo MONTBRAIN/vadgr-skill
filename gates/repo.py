@@ -241,21 +241,17 @@ def _run(c: Context, names: tuple[str, ...], head: str) -> list[tuple[str, str]]
     one judged tree under each other. A held lock is an unread answer, never a wait."""
     platform = cell_platform()
     selected = _selected(names, platform)
-    try:
-        lock = machine_lock.MachineLock(c.home, machine_lock.Holder(
-            host_id="", session="gates", cell=",".join(names),
-            started_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), pid=os.getpid()))
-    except machine_lock.WSLNotYet:
-        lock = None                          # a WSL host takes no lock before its supervisor's Windows half
-    if lock is not None and not lock.acquire(timeout_s=0):
+    lock = machine_lock.MachineLock(c.home, machine_lock.Holder(
+        host_id="", session="gates", cell=",".join(names),
+        started_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), pid=os.getpid()))
+    if not lock.acquire(timeout_s=0):
         holder = machine_lock.read_holder(c.home)
         # No answer about the head, so nothing is recorded for it.
         raise Unjudged("another heavy cell holds the machine lock" + (f": {holder.cell}" if holder else ""))
     try:
         return _run_held(c, names, head, selected, platform)
     finally:
-        if lock is not None:
-            lock.release()
+        lock.release()
 
 
 def _run_held(c: Context, names: tuple[str, ...], head: str, selected: list[Cell], platform: str) -> list[tuple[str, str]]:

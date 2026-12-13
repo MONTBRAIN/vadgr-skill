@@ -308,6 +308,7 @@ class HoldTests(HeavyCase):
 
     def test_a_lock_that_ends_under_a_hold_voids_it_for_good(self):
         for answers in ([True, False, False, False], [True, True, True, False]):
+            State(self.home).remove(heavy.request_of(heavy.key_of(MAIN)))
             asked = iter(answers)
             with mock.patch.object(MachineLock, "held", lambda lock: next(asked)):
                 got = self.hold([], screen=False, each=self.release_after(4))

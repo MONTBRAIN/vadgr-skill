@@ -35,7 +35,8 @@ time.sleep(300)
 class WindowsLockTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="vadgr-winlock-"))
-        self.home = self.tmp / "new" / "vadgr"
+        self.home = self.tmp / "vadgr"
+        self.home.mkdir()
         patch = mock.patch.object(windows_lock, "HOME", str(self.home))
         patch.start()
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
@@ -82,8 +83,8 @@ class WindowsLockTests(unittest.TestCase):
             with_child.release()
         finally:
             p.kill()
+            subprocess.run(["taskkill", "/F", "/PID", child], capture_output=True)     # it has the pipe open too
             p.communicate()
-            subprocess.run(["taskkill", "/F", "/PID", child], capture_output=True)
 
     def test_an_end_of_the_process_of_windows_is_seen(self):
         mine = self.lock()
@@ -92,28 +93,33 @@ class WindowsLockTests(unittest.TestCase):
         mine._handle.wait(20)
         self.assertFalse(mine.held())
         mine.release()
-        self.assertTrue(self.native().acquire(timeout_s=20))
+        after = self.native()
+        self.assertTrue(after.acquire(timeout_s=20))
+        after.release()
 
     def test_a_reader_never_stops_the_release(self):
         mine = self.lock()
         mine.acquire()
         with open(self.home / machine_lock.HOLDER_FILE, encoding="utf-8"):
             mine.release()
-            native = self.native()
-            self.assertIsNotNone(machine_lock.open_exclusive(self.home / machine_lock.LOCK_FILE, "windows"))
-        self.assertFalse(native.held())
+            handle = machine_lock.open_exclusive(self.home / machine_lock.LOCK_FILE, "windows")
+        self.assertIsNotNone(handle)
+        machine_lock.close_handle(handle, "windows")
 
-    def test_a_folder_that_cannot_be_made_is_an_error_and_not_a_busy_lock(self):
-        (self.tmp / "file").write_text("x")
-        with mock.patch.object(windows_lock, "HOME", str(self.tmp / "file" / "vadgr")), self.assertRaises(OSError):
+    def test_a_machine_with_no_windows_host_is_an_error_and_gets_no_folder(self):
+        self.home.rmdir()
+        with self.assertRaises(OSError):
             self.lock().acquire(timeout_s=0)
+        self.assertIsNone(read_holder(self.tmp, "wsl"))
+        self.assertFalse(self.home.exists())
 
     def test_a_holder_file_that_cannot_be_written_frees_the_lock(self):
-        (self.home / machine_lock.HOLDER_FILE).mkdir(parents=True)
+        (self.home / machine_lock.HOLDER_FILE).mkdir()
         with self.assertRaises(OSError):
             self.lock().acquire(timeout_s=0)
         (self.home / machine_lock.HOLDER_FILE).rmdir()
-        self.assertTrue(self.lock().acquire(timeout_s=0))
+        with self.lock():
+            self.assertEqual(read_holder(self.tmp, "wsl"), MINE)
 
 
 class AnswerTests(unittest.TestCase):
