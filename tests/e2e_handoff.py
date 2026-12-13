@@ -282,9 +282,9 @@ def main(evidence: Path) -> int:
         asked_again = host.status()["lines"]
         again = in_wsl()
         cell("E2E-HO3 a new head", "a result written into the runbook keeps what is proved; a change of the code voids it, and WSL is asked "
-             "for the new head, as the screen shows, and runs that", {"kept": kept, "voided": voided, "screen": asked_again, "wsl_head": again.get("head") == second, "printed": again.get("printed")},
+             "for the new head, idle on the screen until its archive is built, and runs that", {"kept": kept, "voided": voided, "screen": asked_again, "wsl_head": again.get("head") == second, "printed": again.get("printed")},
              kept["result"] == "pass" and voided["result"] == "refused"
-             and any(l.startswith("wsl-01   healthy") and "cells 0/2" in l for l in asked_again) and again.get("head") == second and "two Linux" in again.get("printed", ""))
+             and any(l.startswith("wsl-01   idle") and "cells 0/2" in l for l in asked_again) and again.get("head") == second and "two Linux" in again.get("printed", ""))
 
         (work / "store.git" / "refs" / "vadgr").rename(work / "store.git" / "refs" / "gone")
         lost = host.call("obligations/handoff.py", "collect", "--key", key)

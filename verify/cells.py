@@ -48,7 +48,7 @@ def _newest(records: list[Record], item: str) -> tuple[int | None, str | None]:
     found = [r.body for r in records if r.kind == "assignment" and not r.opaque and r.body.get("item") == item
              and type(r.body.get("epoch")) is int]
     newest = max((b["epoch"] for b in found), default=None)
-    hosts = {b.get("host") for b in found if b["epoch"] == newest}
+    hosts = {b["host"] if isinstance(b.get("host"), str) else None for b in found if b["epoch"] == newest}
     return newest, hosts.pop() if len(hosts) == 1 else None
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from ledger.lease import place as lease_place
@@ -29,12 +30,26 @@ def name_of(record: Record) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
+def by_item(records: list[Record]) -> Callable[[str], list[Record]]:
+    """The records of one item, read once for all of them. A result or a finding that may be of any
+    item is with each, so that its reader still refuses it."""
+    of: dict[str, list[Record]] = {}
+    loose = []
+    for r in records:
+        name = r.body.get("item")
+        if r.kind == "cell" and r.opaque or r.kind in ("cell", "finding", "owner-finding") and not isinstance(name, str):
+            loose.append(r)
+        elif isinstance(name, str):
+            of.setdefault(name, []).append(r)
+    return lambda item: of.get(item, []) + loose
+
+
 def whole(r: Record) -> None:
     """Raises for one that nobody can act on."""
     b = r.body
     if r.opaque or not all(isinstance(b.get(k), str) for k in _TEXTS) or type(b.get("epoch")) is not int or not _HEAD.match(b["head"]) \
             or not _PLACE.match(b["repo"]) or not _PLACE.match(b["branch"]) or ".." in b["branch"] + b["repo"] \
-            or not isinstance(b.get("refused", []), list):
+            or not isinstance(b.get("refused", []), list) or not isinstance(b.get("platform"), (str, type(None))):
         raise ValueError("a request to a host cannot be read")
     if r.kind == "obligation" and (b.get("platform") not in PLATFORMS or not isinstance(b.get("parts"), list)
                                    or not all(isinstance(p, str) for p in b["parts"])
@@ -46,21 +61,22 @@ def named(records: list[Record], me: str) -> list[Asked]:
     """Everything that this host was asked for, and what is left of it."""
     newest: dict[tuple, Record] = {}
     moved = {r.body.get("id"): r.body.get("host") for r in sorted(records, key=lease_place)
-             if r.kind == "judgement" and not r.opaque and r.body.get("what") == "reassign"}
+             if r.kind == "judgement" and not r.opaque and r.body.get("what") == "reassign" and isinstance(r.body.get("id"), str)}
+    of = by_item(records)
     rebuild: dict[tuple, Record] = {}
     for r in records:
         if r.kind in ("obligation", "request") and (r.opaque or moved.get(name_of(r), r.body.get("host")) == me):
             whole(r)
             place = (r.kind, r.body["item"], r.body["what"], r.body.get("platform"))
-            if _rebuild(records, r):
+            if _rebuild(of(r.body["item"]), r):
                 rebuild[place] = r
-            elif r.host == cells.holder(records, r.body["item"], r.body["epoch"]):
+            elif r.host == cells.holder(of(r.body["item"]), r.body["item"], r.body["epoch"]):
                 newest[place] = r
     # What the WSL host refused is owed again, as long as the same head is asked for.
     for place, r in rebuild.items():
         if place in newest and newest[place].body["qualified"] == r.body["qualified"]:
             newest[place] = r
-    return [Asked(name_of(r), r.body, _left(records, me, r)) for r in newest.values()]
+    return [Asked(name_of(r), r.body, _left(of(r.body["item"]), me, r)) for r in newest.values()]
 
 
 def _rebuild(records: list[Record], r: Record) -> bool:

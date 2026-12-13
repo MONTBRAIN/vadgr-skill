@@ -12,12 +12,13 @@ from fleet.judge import newest, since
 from fleet.verdicts import owes
 from gates.findings import findings
 from ledger.records import Record
-from obligations.named import named, whole
+from obligations.named import by_item, named, whole
 from verify import cells
 from verify.records import Item, current, in_order
 
 _ASKS = ("obligation", "request")
 _FINDINGS = ("finding", "owner-finding")
+_SAID = {"cell": "cells", **dict.fromkeys(_FINDINGS, "findings")}
 # The order of the judge: a machine that is off shows its last tick outside too.
 _DATES = (("first-dead", "dead"), ("first-stale", "away"), ("first-outside", "outside"))
 DOWN = ("dead", "away", "outside", "silent")
@@ -56,7 +57,7 @@ class BlockedCell:
     why: str
 
 
-def _named(record: Record) -> str | None:
+def _item_of(record: Record) -> str | None:
     name = record.body.get("item")
     return name if isinstance(name, str) else None
 
@@ -75,12 +76,12 @@ def _raises(read: Callable[[], object]) -> bool:
 
 def items(records: list[Record]) -> list[str]:
     """Every item that the records name, closed ones too."""
-    return _once([name for r in records if r.kind in ("item", "assignment") for name in [_named(r)] if name is not None])
+    return _once([name for r in records if r.kind in ("item", "assignment") for name in [_item_of(r)] if name is not None])
 
 
 def work_of(records: list[Record], item: str, now: datetime) -> Work | None:
     """None with no record of it. One that cannot be read is an error, and never its older state."""
-    rows = in_order([r for r in records if r.kind == "item" and _named(r) == item])
+    rows = in_order([r for r in records if r.kind == "item" and _item_of(r) == item])
     if not rows:
         return None
     if rows[-1].opaque:
@@ -91,7 +92,7 @@ def work_of(records: list[Record], item: str, now: datetime) -> Work | None:
         if r.body.get("state") != at.state:
             break
         began = r
-    epochs = [r.body["epoch"] for r in records if r.kind == "assignment" and not r.opaque and _named(r) == item
+    epochs = [r.body["epoch"] for r in records if r.kind == "assignment" and not r.opaque and _item_of(r) == item
               and type(r.body.get("epoch")) is int]
     return Work(item, at.repo, at.minor, at.iteration, at.state, at.head, at.why, max(epochs, default=at.epoch),
                 cells.holder(records, item), age_of([began], now)[0])
@@ -101,11 +102,12 @@ def works(records: list[Record], now: datetime) -> tuple[list[Work], list[str]]:
     """The items that are not closed, as the screen orders them."""
     found, bad = [], []
     for r in records:
-        if r.kind == "item" and _named(r) is None:
+        if r.kind == "item" and _item_of(r) is None:
             bad.append(f"{short(str(r.host))} items unreadable")
-    for name in _once([_named(r) for r in records if r.kind == "item" and _named(r) is not None]):
+    of = by_item(records)
+    for name in _once([_item_of(r) for r in records if r.kind == "item" and _item_of(r) is not None]):
         try:
-            one = work_of(records, name, now)
+            one = work_of(of(name), name, now)
         except ValueError:
             bad.append(f"{name} unreadable")
             continue
@@ -119,22 +121,27 @@ def _readable(records: list[Record]) -> tuple[list[Record], list[str], set[str]]
     whose results cannot be counted."""
     bad, uncounted, kept = [], set(), []
     for r in records:
-        name, said = _named(r), {"cell": "cells", **dict.fromkeys(_FINDINGS, "findings")}.get(r.kind)
+        name, said = _item_of(r), _SAID.get(r.kind)
         if r.kind in _ASKS and _raises(lambda: whole(r)):
             bad.append(f"owes: {short(str(r.host))} unreadable")
+        elif r.kind == "assignment" and (r.opaque or name is None or type(r.body.get("epoch")) is not int
+                                         or not isinstance(r.body.get("host"), str)):
+            bad.append(f"{short(str(r.host)) if name is None else name} assignment unreadable")
+            kept.append(r)               # the readers know that it takes the item from its older holder
         elif said is not None and name is None:
             bad.append(f"{short(str(r.host))} {said} unreadable")
         else:
             kept.append(r)
-    for item in _once([_named(r) for r in kept if r.kind == "cell"]):
+    of = by_item([r for r in kept if r.kind in _SAID])
+    for item in _once([_item_of(r) for r in records if r.kind == "cell" and _item_of(r) is not None]):
         # Any platform asks the reader to read every result of that item.
-        if _raises(lambda: cells.last_proved([r for r in kept if r.kind == "cell" and _named(r) == item], item, "")):
+        if _raises(lambda: cells.last_proved(of(item), item, "")):
             uncounted.add(item)
             bad.append(f"{item} cells unreadable")
-    for item in _once([_named(r) for r in kept if r.kind in _FINDINGS]):
-        if _raises(lambda: findings(kept, item)):
+    for item in _once([_item_of(r) for r in kept if r.kind in _FINDINGS]):
+        if _raises(lambda: findings(of(item), item)):
             bad.append(f"{item} findings unreadable")
-    return [r for r in kept if r.kind != "cell" or _named(r) not in uncounted], _once(bad), uncounted
+    return [r for r in kept if r.kind != "cell" or _item_of(r) not in uncounted], _once(bad), uncounted
 
 
 def _cells(body: dict, parts: list[str]) -> int:
@@ -172,7 +179,7 @@ def word(records: list[Record], host: str, holder: str | None, now: datetime, co
 
 def blocked_cells(records: list[Record]) -> list[BlockedCell]:
     """Each cell that the newest result of its part says is blocked, of the items still open."""
-    closed = {r.body.get("item") for r in records if r.kind == "item" and not r.opaque and r.body.get("state") == "closed"}
+    closed = {_item_of(r) for r in records if r.kind == "item" and not r.opaque and r.body.get("state") == "closed"}
     newest_of: dict[tuple, dict] = {}
     for r in in_order([r for r in records if r.kind == "cell" and not r.opaque]):
         key = tuple(r.body.get(k) for k in ("item", "platform", "part"))

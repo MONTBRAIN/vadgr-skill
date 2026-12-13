@@ -32,6 +32,16 @@ def fit(lines: list[str], width: int) -> list[str]:
     return [ascii_only(line)[:width] for line in lines]
 
 
+def fitted(name: str, rest: str, width: int = WIDTH) -> str:
+    """The name is cut and never what is said of it."""
+    return f"{ascii_only(name)[:max(1, width - len(rest) - 1)]} {rest}"
+
+
+def finite(facts: dict) -> str:
+    """One line of JSON. A record can hold a number that JSON does not know."""
+    return json.dumps(json.loads(json.dumps(facts), parse_constant=lambda _: None))
+
+
 def wrap(text: str, width: int = WIDTH) -> list[str]:
     """All of it, for a view of one thing."""
     return textwrap.wrap(ascii_only(" ".join(text.split())), width) or [""]
@@ -114,7 +124,7 @@ def run_command(prog: str, argv: list[str], show: Callable[[LedgerView, int, arg
     if args.json:
         # One object, so the label is a fact in it. json writes ASCII alone.
         at = view.fetched_at()
-        print(json.dumps({"ledger": "unreadable" if label else "read", "fetched_at": at and at.isoformat(), **answer.facts}))
+        print(finite({"ledger": "unreadable" if label else "read", "fetched_at": at and at.isoformat(), **answer.facts}))
     else:
         print("\n".join(label + answer.lines))
     return 7 if label else answer.code

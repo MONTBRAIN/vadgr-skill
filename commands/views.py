@@ -27,10 +27,20 @@ def _failed(why: str) -> Answer:
     return Answer(_wrapped([why]), {"error": why}, 1)
 
 
-def item_line(w: work.Work) -> str:
-    """As the screen has it, with no iteration and no reason."""
+def item_words(w: work.Work) -> tuple[str, str]:
+    """What it is, and how it is."""
     age = f" {screen.ago(w.age_s)}" if w.state == "blocked" and w.age_s is not None else ""
-    return f"{name_of(w.repo).removeprefix('vadgr-')} {w.minor} {w.state}{age}"
+    return f"{name_of(w.repo).removeprefix('vadgr-')} {w.minor}", f"{w.state}{age}"
+
+
+def item_line(w: work.Work) -> str:
+    return " ".join(item_words(w))
+
+
+def _answer(status, lines: list[str], facts: dict) -> Answer:
+    """With no valid host map nobody can say what the hosts owe, so it is no success."""
+    no_map = status.hosts is None
+    return Answer(_wrapped(lines + ["no valid host map"] * no_map), facts, int(no_map))
 
 
 def owed_line(rows: list[work.Owed]) -> str:
@@ -47,22 +57,22 @@ def owed_rows(owed: list[work.Owed]) -> list[list[work.Owed]]:
     return list(rows.values())
 
 
-def _host(view, status, h) -> Answer:
+def _host(status, h) -> Answer:
     holds, owed = [w for w in status.works if w.host == h.host_id], [o for o in status.owed if o.host == h.host_id]
     stops, spent = status.stops_of.get(h.host_id, []), status.spent_of.get(h.host_id)
-    lines = [h.line(), *([h.reason] if h.reason else []), *stops]
+    lines = [h.line(), *stops]
     lines += [f"spend ${spent[1]:.0f}/${spent[2]:.0f} on {spent[0]}"] if spent else []
     lines += [f"holds {w.item}: {item_line(w)}" for w in holds]
     lines += [f"{owed_line(rows)} ({rows[0].item})" for rows in owed_rows(owed)]
-    return Answer(_wrapped(lines), {"host": asdict(h), "stops": stops, "spend": spent, "holds": [asdict(w) for w in holds],
-                                    "owed": [asdict(o) for o in owed]})
+    return _answer(status, lines, {"host": asdict(h), "stops": stops, "spend": spent, "holds": [asdict(w) for w in holds],
+                                   "owed": [asdict(o) for o in owed]})
 
 
 def _gates(records, w: work.Work) -> list[dict]:
     """The newest answer of each gate and host on the head of that item, when it is no pass."""
     newest = {(r.body.get("gate"), r.host): r.body for r in in_order([r for r in records if r.kind == "gate" and not r.opaque])
-              if (r.body.get("item"), r.body.get("epoch"), r.body.get("head")) == (w.item, w.epoch, w.head)}
-    return [{"gate": str(gate), "host": host, "result": str(b.get("result")), "why": str(b.get("why") or "")}
+              if isinstance(r.body.get("gate"), str) and (r.body.get("item"), r.body.get("epoch"), r.body.get("head")) == (w.item, w.epoch, w.head)}
+    return [{"gate": gate, "host": host, "result": str(b.get("result")), "why": str(b.get("why") or "")}
             for (gate, host), b in newest.items() if b.get("result") != "pass"]
 
 
@@ -71,22 +81,22 @@ def _item(view, status, name: str) -> Answer:
     try:
         w = work.work_of(records, name, view.now())
     except ValueError:
-        return Answer([f"{name} unreadable"], {"item": {"item": name, "unreadable": True}})
+        return _answer(status, [f"{name} unreadable"], {"item": {"item": name, "unreadable": True}})
     if w is None:
-        return Answer(_wrapped([name, "assigned and not planned yet"]), {"item": {"item": name, "state": None}})
+        return _answer(status, [name, "assigned and not planned yet"], {"item": {"item": name, "state": None}})
     gates, owed = _gates(records, w), [o for o in status.owed if o.item == name]
     try:
         left = set(still_open(records, name))
-        found, unread = [r.body for r in findings(records, name) if r.body["finding"] in left], []
+        found = [r.body for r in findings(records, name) if r.body["finding"] in left]
     except ValueError:
-        found, unread = [], [f"{name} findings unreadable"]
-    unread += [line for line in status.unreadable_asks if line == f"{name} cells unreadable"]
+        found = []
+    unread = [line for line in status.unreadable_owed if line.startswith(f"{name} ")]
     held = f"held by {screen.short(w.host)}, epoch {w.epoch}" if w.host else f"held by nobody, epoch {w.epoch}"
     lines = [name, item_line(w), *([w.why] if w.why else []), f"iter {w.iteration}", held, *([f"head {w.head[:12]}"] if w.head else []),
              *(f"gate {g['gate']} {g['result']}: {g['why']}" for g in gates),
              *(f"finding {b['finding']}: {b['title']}" for b in found), *(owed_line(rows) for rows in owed_rows(owed)), *unread]
-    return Answer(_wrapped(lines), {"item": asdict(w), "gates": gates, "findings": found, "owed": [asdict(o) for o in owed],
-                                    "unreadable": unread})
+    return _answer(status, lines, {"item": asdict(w), "gates": gates, "findings": found, "owed": [asdict(o) for o in owed],
+                                   "unreadable": unread})
 
 
 def named_thing(view, status, name: str) -> Answer:
@@ -95,7 +105,7 @@ def named_thing(view, status, name: str) -> Answer:
     if host is not None and there:
         return _failed(f"{name} is the host {host.host_id} and an item")
     if host is not None:
-        return _host(view, status, host)
+        return _host(status, host)
     if there:
         return _item(view, status, name)
     return _failed(f"{name} is no host and no item. Open items: {', '.join(w.item for w in status.works) or 'none'}")
@@ -103,11 +113,11 @@ def named_thing(view, status, name: str) -> Answer:
 
 def blocked(view, status) -> Answer:
     rows, cells = [w for w in status.works if w.state == "blocked"], work.blocked_cells(view.all_records())
-    unread = [*status.unreadable_items, *(line for line in status.unreadable_asks if line.endswith(" cells unreadable"))]
+    unread = [*status.unreadable_items, *(line for line in status.unreadable_owed if line.endswith(" cells unreadable"))]
     lines = [line for w in rows for line in (f"{w.item}: {item_line(w)}", w.why or "no reason was written")]
     lines += [f"{c.item} {c.platform} {c.cell} blocked: {c.why}" for c in cells]
-    return Answer(_wrapped(lines + unread or ["nothing is blocked"]),
-                  {"items": [asdict(w) for w in rows], "cells": [asdict(c) for c in cells], "unreadable": unread})
+    return _answer(status, lines + unread or ["nothing is blocked"],
+                   {"items": [asdict(w) for w in rows], "cells": [asdict(c) for c in cells], "unreadable": unread})
 
 
 def owes_in(view, repo: str, span: str, clone: Path | None) -> Answer:

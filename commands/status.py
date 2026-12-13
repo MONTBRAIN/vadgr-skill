@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from commands import expiry, screen, work  # noqa: E402
 from commands.level import ceiling_words  # noqa: E402
 from commands.view import Halt  # noqa: E402
-from commands.views import blocked, item_line, named_thing, owed_line, owed_rows, owes_in  # noqa: E402
+from commands.views import blocked, item_words, named_thing, owed_line, owed_rows, owes_in  # noqa: E402
 from gates.lessons import still_open  # noqa: E402
 from gates.reviewed import lines as review_lines  # noqa: E402
 from supervisor import hosted  # noqa: E402
@@ -23,6 +23,7 @@ from ledger.lease import newest, place  # noqa: E402
 from oracle.brake import shown  # noqa: E402
 from phone.said import holder_words, newest as said_newest  # noqa: E402
 from phone.use import bridge_host  # noqa: E402
+from supervisor.meter import is_usd  # noqa: E402
 from supervisor.preflight import held_stop  # noqa: E402
 
 _SETUP_STATES = ("admitted", "waiting", "not a host")
@@ -62,7 +63,7 @@ class Status:
     works: list[work.Work] = field(default_factory=list)
     owed: list[work.Owed] = field(default_factory=list)
     unreadable_items: list[str] = field(default_factory=list)
-    unreadable_asks: list[str] = field(default_factory=list)
+    unreadable_owed: list[str] = field(default_factory=list)
     stops_of: dict[str, list[str]] = field(default_factory=dict)
     spent_of: dict[str, tuple[str, float, float] | None] = field(default_factory=dict)
 
@@ -99,8 +100,7 @@ def _spent(records: list[Record]) -> tuple[str, float, float] | None:
     for record in reversed(records):
         if record.kind == "spend" and not record.opaque:
             day, usd, ceiling = (record.body.get(k) for k in ("day", "usd", "ceiling"))
-            numbers = all(type(n) in (int, float) for n in (usd, ceiling))
-            return (day, usd, ceiling) if isinstance(day, str) and numbers else None
+            return (day, usd, ceiling) if isinstance(day, str) and is_usd(usd) and is_usd(ceiling) else None
     return None
 
 
@@ -138,9 +138,9 @@ def gather(view) -> Status:
     host_map, lease, now = view.host_map(), view.lease(), view.now()
     everything = view.all_records()
     works, unreadable_items = work.works(everything, now)
+    owed, unreadable_owed = work.owed(everything, [h["host_id"] for h in (host_map or {"hosts": []})["hosts"]])
     if host_map is None:
-        return Status(view.halted(), None, works=works, unreadable_items=unreadable_items)
-    owed, unreadable_asks = work.owed(everything, [h["host_id"] for h in host_map["hosts"]])
+        return Status(view.halted(), None, works=works, unreadable_items=unreadable_items, unreadable_owed=unreadable_owed)
     holder, constants = lease.holder if lease is not None else None, view.constants()
     hosts, ends, stops_of, spent_of = [], [], {}, {}
     for h in host_map["hosts"]:
@@ -161,7 +161,7 @@ def gather(view) -> Status:
                   [line for lines in stops_of.values() for line in lines],
                   _spend_line(list(spent_of.values()), hosted.reviews_usd(everything, today)), phone, ceiling,
                   f"lessons open: {len(still_open(everything))}", hosted.lines(everything) + review_lines(everything, today),
-                  works, owed, unreadable_items, unreadable_asks, stops_of, spent_of)
+                  works, owed, unreadable_items, unreadable_owed, stops_of, spent_of)
 
 
 def _phone_says(view, host_map: dict, now) -> tuple[list[str], str | None]:
@@ -207,14 +207,18 @@ def _count(items: list[work.Work], unreadable: int) -> str:
         + (f", {unreadable} unreadable" if unreadable else "")
 
 
+def _unreadable(line: str) -> str:
+    return screen.fitted(line.removesuffix(" unreadable"), "unreadable")
+
+
 def _item_rows(status: Status) -> list[tuple[str, work.Work | None, bool]]:
     """Each line, its item, and whether it is a heading alone."""
-    rows, iteration = [(line, None, False) for line in status.unreadable_items], None
+    rows, iteration = [(_unreadable(line), None, False) for line in status.unreadable_items], None
     for w in status.works:
         if w.iteration != iteration:
             iteration = w.iteration
             rows.append((f"iter {iteration}", None, True))
-        rows.append((item_line(w) + (f" {w.why}" if w.state == "blocked" and w.why else ""), w, False))
+        rows.append((screen.fitted(*item_words(w)) + (f" {w.why}" if w.state == "blocked" and w.why else ""), w, False))
     return rows
 
 
@@ -235,10 +239,10 @@ def _owed_lines(status: Status, one: bool) -> list[str]:
     holder = {w.item: w.host for w in status.works}
     # The line of its item says what the holder still does.
     rows = owed_rows([o for o in status.owed if holder.get(o.item) != o.host])
-    lines = status.unreadable_asks + [owed_line(r) for r in rows]
+    lines = [_unreadable(line) for line in status.unreadable_owed] + [owed_line(r) for r in rows]
     if not one or len(lines) < 2:
         return lines
-    hosts, unreadable = len({r[0].host for r in rows}), len(status.unreadable_asks)
+    hosts, unreadable = len({r[0].host for r in rows}), len(status.unreadable_owed)
     said = [f"{hosts} host{'' if hosts == 1 else 's'}"] if hosts else []
     return ["owes: " + ", ".join(said + ([f"{unreadable} unreadable"] if unreadable else []))]
 
