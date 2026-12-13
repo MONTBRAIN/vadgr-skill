@@ -226,6 +226,7 @@ class TickTests(HandoffCase):
         view = LedgerView(self.mac.home / "ledger")
         view.refresh()
         self.assertEqual(tick.asked(view.all_records(), MAC), [])
+        self.assertEqual(self.mac.open(), [])
         # What it blocked itself keeps its row: the request is named there once the item goes on.
         stuck = {(r.body["item"], "macos", part) for r in view.all_records() if r.kind == "obligation" for part in r.body["parts"]}
         with mock.patch.object(tick, "parts", lambda _: {part: mock.Mock(host=MAC) for part in stuck}):
