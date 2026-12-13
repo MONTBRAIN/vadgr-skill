@@ -299,7 +299,7 @@ class CheckTests(CheckCase):
 class NothingChangesTests(CheckCase):
     def same(self):
         def seen():
-            owner = {name: held for name, held in self.files(self.owner).items() if not name.startswith(".git")}
+            owner = {name: held for name, held in self.files(self.owner).items() if name.replace("\\", "/").split("/")[0] != ".git"}
             return self.files(self.home) if self.home.exists() else None, self.files(self.user), self.files(self.hub), owner
         before = seen()
         forks, records = list(self.fork_calls), list(self.units)
