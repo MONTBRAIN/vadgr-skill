@@ -69,6 +69,15 @@ The gates: `cells.py` for `every-platform`, `closing-passes` and `evidence` (wit
 `code-review` of another machine, and `ci`: `PY SKILL/gates/delivery.py ci --item <id> --head <commit>
 --pr <n>`.
 
+While the item is `proving` or `ready`, read the review check once a tick: `delivery.py review` with
+the same arguments, for the product's pull request, and `delivery.py review-docs` for the design's and
+the evidence's while each is open. A fail puts its reasons on the ledger as findings. Each closes only
+with a fix: `review.py close --key <worktree> --finding <id> --fix <commit>`. For one on the diff, move
+the item back to `implementing`. For one on the evidence, commit new evidence, and give the key of the
+documents' worktree. When the gate is still refused after its findings are closed, the fix did not
+change what the review read, so go back again. `error`, `cap` and "no review yet" need nothing of you
+but the next tick.
+
 ## `ready`, `merged`, `released`
 
 `owner-merge` of `delivery.py`, on the pull request and its head, is the owner's approving review

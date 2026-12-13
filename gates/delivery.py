@@ -24,11 +24,14 @@ from effects.github import Unreadable, branch_repo  # noqa: E402
 from effects.run import tools  # noqa: E402
 from gates.desk import Desk, Refused, Unjudged  # noqa: E402
 from gates.items import Item, current as current_item  # noqa: E402
+from gates import reviewed  # noqa: E402
 from gates.mode import approval, current, digest, listed, settings_of  # noqa: E402
 from ledger.control import MODE, mode_of  # noqa: E402
 from ledger import gitcmd  # noqa: E402
 from supervisor.worktrees import Registry  # noqa: E402
-from verify.checks import GREEN  # noqa: E402
+from verify import checks  # noqa: E402
+from verify.facts import Facts  # noqa: E402
+from verify.review_fetch import used_today  # noqa: E402
 
 _HEAD = re.compile(r"\A[0-9a-f]{40}\Z")
 _NUMBER = re.compile(r"\A[1-9][0-9]*\Z")
@@ -95,30 +98,97 @@ class Delivery:
 
     # -- the gates -----------------------------------------------------------------------
 
-    def ci(self) -> str:
-        if self.pull().get("state") != "open":
-            raise Refused(f"#{self.number} is not open")
+    def runs(self, repo: str, commit: str) -> tuple[list[dict], object]:
+        """The check runs of a commit, and how many GitHub counts."""
         rows: list[dict] = []
         for page in range(1, _PAGES + 1):
-            got = self.read(f"repos/{self.item.repo}/commits/{self.head}/check-runs?per_page={_PAGE}&page={page}")
+            got = self.read(f"repos/{repo}/commits/{commit}/check-runs?per_page={_PAGE}&page={page}")
             some = got.get("check_runs")
             if not isinstance(some, list) or not all(isinstance(r, dict) for r in some):
                 raise Unjudged("the checks cannot be read")
             rows += some
             if len(some) < _PAGE:
                 break
-        if len(rows) != got.get("total_count"):
-            raise Unjudged("not every check was listed")
+        return rows, got.get("total_count")
+
+    def review_app(self, repo: str, pull: dict) -> int | None:
+        return checks.review_app(Facts(self.api, {repo: repo}).required(repo, pull["base"]["ref"]))
+
+    def ci(self) -> str:
+        pull = self.pull()
+        if pull.get("state") != "open":
+            raise Refused(f"#{self.number} is not open")
+        # The review check has a gate of its own, so a review that stopped is no red CI.
+        found = checks.ci_row(*self.runs(self.item.repo, self.head), self.review_app(self.item.repo, pull))
         older = self.read(f"repos/{self.item.repo}/commits/{self.head}/status")
         states = [older.get("state")] if older.get("total_count") else []
-        bad = sorted(str(r.get("name")) for r in rows if r.get("status") == "completed" and r.get("conclusion") not in GREEN)
-        if bad or any(s not in ("success", "pending") for s in states):
-            raise Refused("not green: " + ", ".join(bad or ["the commit status"]))
-        if any(r.get("status") != "completed" for r in rows) or "pending" in states:
-            raise Unjudged("a check still runs")
-        if not any(r.get("conclusion") == "success" for r in rows):
-            raise Refused("no check succeeded on that head")
+        if found is not None and found.kind == "refused":
+            raise Refused(found.text)
+        if any(s not in ("success", "pending") for s in states):
+            raise Refused("not green: the commit status")
+        if found is not None or "pending" in states:
+            raise Unjudged(found.text if found is not None else "a check still runs")
         return ""
+
+    # -- the review check ------------------------------------------------------------------
+
+    def review(self) -> str:
+        return self._reviewed(self.item.repo)
+
+    def review_docs(self) -> str:
+        return self._reviewed(settings_of(self.desk.view)["docs"])
+
+    def _reviewed(self, repo: str) -> str:
+        self.more = {"pr": self.number}       # the documents have two of an item
+        pull = self.pull(repo)
+        if pull.get("state") != "open":
+            raise Unjudged(f"#{self.number} is not open")
+        app = self.review_app(repo, pull)
+        if app is None:
+            raise Unjudged("the rules name no review app")
+        rows = self._whole(repo, self.head)
+        try:
+            now, unread = reviewed.newest(rows, app, self.head), None
+        except ValueError as exc:
+            now, unread = None, str(exc)
+        if now is not None and now.verdict.verdict == "pass":
+            return ""
+        fails = self._fails(repo, app, rows, now)
+        if unread is not None:
+            raise Unjudged(unread)
+        if now is not None:
+            raise Refused(now.title if now.verdict.verdict == "error" else f"fail on {' and '.join(now.verdict.on)}")
+        if fails:
+            last = fails[-1]
+            raise Refused(f"fail on {' and '.join(last.verdict.on)} of {last.commit[:12]}, unless its input changed")
+        docs = settings_of(self.desk.view)["docs"]
+        branch = self.read(f"repos/{docs}").get("default_branch")
+        if used_today(self.api.get, docs, str(branch), now_text()[:10]) >= self.desk.view.constants()["review_daily_cap"]:
+            raise Refused(reviewed.CAP)
+        raise Unjudged("no review yet")
+
+    def _whole(self, repo: str, commit: str) -> list[dict]:
+        rows, total = self.runs(repo, commit)
+        if len(rows) != total:
+            raise Unjudged("not every check was listed")
+        return rows
+
+    def _fails(self, repo: str, app: int, rows: list[dict], now: reviewed.Said | None) -> list[reviewed.Said]:
+        """The fails that still stand on the pull request, each copied to the ledger."""
+        commits = [c.get("sha") for c in listed(self.api, f"repos/{repo}/pulls/{self.number}/commits?")]
+        if len(commits) >= checks.COMMITS or self.head not in commits:
+            raise Unjudged("the commits of the pull request cannot be read whole")
+        fails = reviewed.standing({c: rows if c == self.head else self._whole(repo, c) for c in commits}, app, now)
+        records, docs = self.desk.view.all_records(), settings_of(self.desk.view)["docs"]
+        for said in fails:
+            if not reviewed.copied(records, self.item.item, said):
+                why = reviewed.reasons(self.api, lambda run, folder: self._download(docs, run, folder), self.desk.home, docs, repo, said)
+                self.desk.append(*(("finding", b) for b in reviewed.bodies(self.item.item, self.item.epoch, said, why)))
+        return fails
+
+    @staticmethod
+    def _download(docs: str, run: int, folder: Path) -> bool:
+        return run_tool(["gh", "run", "download", str(run), "-R", docs, "-n", "verdict", "-D", str(folder)], _TIMEOUT_S).code == 0
 
     def _merge(self, clone: Path) -> str:
         pull = self.pull()
@@ -234,7 +304,8 @@ class Delivery:
 
 GATES: dict[str, Callable[[Delivery], str]] = {
     "ci": Delivery.ci, "merged-upstream": Delivery.merged, "released-upstream": Delivery.released, "tracker": Delivery.tracker,
-    "clean-trees": Delivery.clean, "owner-design": Delivery.owner_design, "owner-merge": Delivery.owner_merge}
+    "clean-trees": Delivery.clean, "owner-design": Delivery.owner_design, "owner-merge": Delivery.owner_merge,
+    "review": Delivery.review, "review-docs": Delivery.review_docs}
 
 
 def main(argv: list[str]) -> int:
@@ -256,7 +327,8 @@ def main(argv: list[str]) -> int:
             raise Unjudged("give a planned item, and the whole commit")
         desk.mine(item.item, item.epoch)
         one = Delivery(desk, item, args.head, args.pr)
-        got = desk.judged(item.item, item.epoch, args.gate, args.head, lambda: GATES[args.gate](one), lambda: one.more)
+        got = desk.judged(item.item, item.epoch, args.gate, args.head, lambda: GATES[args.gate](one), lambda: one.more,
+                          now_text()[:10] if args.gate in reviewed.GATES else "")
     except (Unjudged, Unreadable, ValueError, gitcmd.GitError, OSError) as exc:
         got = {"result": "error", "why": str(exc)}
     print(json.dumps(got))
