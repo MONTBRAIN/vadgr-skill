@@ -268,6 +268,12 @@ class CommandTests(ControlCase):
             self.assertEqual((code, out), (0, [f"{heads[2][:8]} macos-01 macos cells A B"]), repo)
         self.assertEqual(self.run_main("--owes", "x/vadgr-computer-use", f"{heads[0]}..{heads[2]}"), (0, ["no obligation is recorded there"]))
 
+    def test_a_platform_that_owes_no_part_says_so(self):
+        heads = self.repository(Path(self.clone).resolve().parent / "repos" / "vadgr-computer-use")
+        self.tell(self.asked(heads[1], parts=()), self.asked(heads[1], host=LINUX, parts=(), what="wsl-archive", platform="linux"))
+        self.assertEqual(self.run_main("--owes", "vadgr-computer-use", f"{heads[0]}..")[1],
+                         [f"{heads[1][:8]} macos-01 macos cells none", f"{heads[1][:8]} linux-01 linux wsl-archive"])
+
     def test_owes_with_another_clone(self):
         place = Path(self.clone).resolve().parent / "elsewhere"
         heads = self.repository(place)
@@ -296,6 +302,7 @@ class CommandTests(ControlCase):
             code, out = self.run_main(*args, "--json")
             self.assertEqual((code, len(out)), (0, 1), args)
             self.assertEqual((look(json.loads(out[0])), json.loads(out[0])["ledger"]), (why, "read"), args)
+            self.assertIsNotNone(json.loads(out[0])["fetched_at"], args)
         self.assertEqual(json.loads(self.run_main("--owes", "vadgr", "HEAD", "--json")[1][0])["obligations"], [])
         code, out = self.run_main("i9", "--json")
         self.assertEqual((code, "i9 is no host" in json.loads(out[0])["error"]), (1, True))
