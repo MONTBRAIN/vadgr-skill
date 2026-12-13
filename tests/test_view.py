@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from tests.control_support import VERSION_ONE, ControlCase
 from tests.support import full_constants, git
 
+from ledger import gitcmd
 from ledger.control import DEFAULT_CONSTANTS
 from commands.view import LedgerView
 from ledger.store import LedgerUnreachable, PushOutcome
@@ -220,6 +221,38 @@ class RefreshTests(ViewCase):
         v.refresh()
         self.assertEqual(len(v.records("vadgr-win-01")), 1)
         self.assertIsNotNone(v.halted())
+
+    def losing(self, why: str, times: int):
+        """Git, whose first fetches fail with that text, and the number of fetches."""
+        real, calls = gitcmd.run, []
+
+        def run(cwd, *args, **kwargs):
+            if args[0] == "fetch":
+                calls.append(args)
+                if len(calls) <= times:
+                    raise gitcmd.GitError(args, None, why)
+            return real(cwd, *args, **kwargs)
+        return mock.patch.object(gitcmd, "run", run), calls
+
+    def test_a_fetch_that_another_process_overtook_is_made_again(self):
+        a = self.joined("vadgr-win-01")
+        v = self.refreshed()
+        a.append("event", {})
+        a.push()
+        git_as, calls = self.losing("error: cannot lock ref 'refs/vadgr-view/control': is at 1 but expected 2", 2)
+        with git_as:
+            v.refresh()
+        self.assertEqual((len(calls), len(v.records("vadgr-win-01"))), (3, 1))
+
+    def test_a_fetch_is_not_made_again_for_ever_nor_for_another_reason(self):
+        self.joined("vadgr-win-01")
+        v = self.refreshed()
+        for why, made in (("error: cannot lock ref 'refs/vadgr-view/control': is at 1 but expected 2", 3), ("fatal: no such host", 1)):
+            with self.subTest(why=why):
+                git_as, calls = self.losing(why, 9)
+                with git_as, self.assertRaisesRegex(LedgerUnreachable, why[-10:]):
+                    v.refresh()
+                self.assertEqual(len(calls), made)
 
     def test_a_folder_that_is_not_a_clone_is_unreadable(self):
         plain = self.tmp / "plain"
