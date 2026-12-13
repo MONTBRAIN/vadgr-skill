@@ -49,6 +49,12 @@ class StateTests(unittest.TestCase):
         rows.append(replace(rows[-1], id="b4", at="2026-11-30T23:59:59Z", body={**rows[-1].body, "sha256": "e" * 64}))
         self.assertEqual(C.archive(rows, "item-1", Q).id, "b4")
 
+    def test_the_newest_archive_of_two_builders_is_by_the_time(self):
+        asked, good = built()[1:]
+        second = [replace(asked, id="b4", body={**asked.body, "host": "vadgr-linux-02"}),
+                  replace(good, id="b5", host="vadgr-linux-02", at="2026-11-30T00:00:00Z", body={**good.body, "sha256": "e" * 64})]
+        self.assertEqual(C.archive([*built(), *second], "item-1", Q).id, "b3")
+
     def test_another_head_platform_or_item_proves_nothing(self):
         for kw in ({"q": "q2"}, {"platform": "linux"}, {"item": "item-2"}, {"result": "blocked"}):
             self.assertEqual(C.unproved(parse(BOOK), [rec(**kw)], "item-1", "windows", "q1", ["A"]), ["A"], kw)
