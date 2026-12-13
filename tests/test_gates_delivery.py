@@ -36,9 +36,10 @@ PROGRESS = """# Progress
 class TableTests(unittest.TestCase):
     def test_what_it_decides(self):
         self.assertEqual(set(delivery.GATES), {"ci", "merged-upstream", "released-upstream", "tracker", "clean-trees",
-                                               "owner-design", "owner-merge"})
+                                               "owner-design", "owner-merge", "review", "review-docs"})
         every = {n for names in REQUIRED.values() for n in names}
-        self.assertLessEqual(set(delivery.GATES), every)
+        # Nothing is reviewed under a low ceiling, so no move may ask for the review check.
+        self.assertEqual(set(delivery.GATES) - every, {"review", "review-docs"})
 
 
 class DeliveryCase(PlanCase):
@@ -62,6 +63,7 @@ class DeliveryCase(PlanCase):
             "total_count": len(rows) if total is None else total,
             "check_runs": [{"name": n, "status": s, "conclusion": c} for n, s, c in rows]}
         self.api.answers.setdefault(f"repos/{REPO}/commits/{self.head}/status", {"state": "pending", "total_count": 0})
+        self.api.answers.setdefault(f"repos/{REPO}/rules/branches/main", [])
 
     def gate(self, name, *argv, pr="7"):
         out = io.StringIO()
@@ -97,9 +99,9 @@ class CiTests(DeliveryCase):
         self.assertEqual(self.recorded(), [])
 
     def test_nothing_that_succeeded_is_no_pass(self):
-        for rows in ([], [("build", "completed", "skipped")]):
+        for rows, want in (([], "error"), ([("build", "completed", "skipped")], "refused")):
             self.checks(rows)
-            self.assertEqual(self.result("ci"), "refused", rows)
+            self.assertEqual(self.result("ci"), want, rows)
 
     def test_a_list_that_is_not_whole_is_no_answer(self):
         self.checks([("build", "completed", "success")], total=2)
