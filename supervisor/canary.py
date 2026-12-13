@@ -37,7 +37,7 @@ def binding(records: list[Record], commit: str) -> tuple[str, object] | None:
     judged, taken = _judged(records, commit), _said(records, commit, "taken")
     newest = max(judged, key=place).body if judged else None
     found = None if newest is None else (newest["host"], newest.get("date"))
-    seen = {None} if judged else set()
+    seen: set[str | None] = set()
     while (before := _name(found)) not in seen:
         seen.add(before)
         after = min((r for r in taken if r.body.get("after") == before), key=lambda r: r.host, default=None)
