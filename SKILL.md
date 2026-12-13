@@ -36,20 +36,34 @@ Then repeat this tick, for as long as the answers let you:
    - `go`: read its answer. A `reconciled` entry that is `blocked` or `refused` is work that
      waits for a person: do not repeat it. One that is `failed` or `waiting` is tried again
      by the runner itself, later each time: do not repeat it either.
+     For each thing in `blocked` that is `due`, look at its cause before anything else. When it is
+     gone, move the item back to the state that it was in, after `plan` when it came from another
+     host, or run the cell again. When it is still there, record
+     `PY SKILL/gates/items.py look --item <id> --found <text>`, with `--cell <id>` for a cell, as
+     `SKILL/ITEM.md` says. It is due again one interval later.
 2. `PY SKILL/supervisor/work.py list`. For each worktree that is `lost`, run
    `work.py abandon --key <key>`: the item is another host's. When an item is new to you and its
    epoch is above 1, `work.py inherit --item <id>` names the places of the earlier work. For each
    worktree whose `resume` is true, run `work.py resume --key <key>`. Review every file in `applied` and `kept_aside` before you
    use that worktree. A `blocked` answer is left for the next tick.
 3. Take one next action: of what `begin` lists as `asked`, or of your assignments, as
-   `SKILL/ITEM.md` says. Read that file once in this session before the first one. Before anything that lasts longer than ten minutes, run
-   `tick.py declare --kind own-build --item <id> --seconds <n>`. With neither there is nothing
-   to do. When you conduct and the owner named the next
-   item, `PY SKILL/supervisor/assign.py --item <id> --repos <owner/name,...>` gives it to
-   this host.
+   `SKILL/ITEM.md` says. What is in `blocked` and not `due` is none. Read that file once in this
+   session before the first one. Before anything that lasts longer than ten minutes, run
+   `tick.py declare --kind own-build --item <id> --seconds <n>`. On `refused`, this host
+   brought about nothing since its last declaration. What counts is a gate result on a new head, a
+   new result of a cell, a closed finding, or a move of an item to another state. A step, a look and
+   the same result again do not. Record one that counts before you declare again. A tick with no
+   declaration is ended after 150 minutes.
+   With neither there is nothing to do. An assignment that is `astray` is no more in the plan: move its item to `blocked` with that
+   reason, and back when the mark is gone.
+   When you conduct, `PY SKILL/supervisor/assign.py` reads the plan. `--check` gives nothing: run it
+   first when `begin` says `plan_due`. `--next` gives the first free minor to this host, or to
+   `--host <id>`. Run it when no item of yours has a next action, and then for each host that
+   `status` shows as `idle`, one with no item first. It chooses the item, and you never name one. On
+   `none` or `stopped` there is nothing to give, and the owner was told already.
 4. `PY SKILL/supervisor/tick.py finish`, with `--busy` when you did something, with
-   `--assignable` when work exists that nobody has, and with `--unassigned` when you conduct
-   and left it so.
+   `--assignable` when minors are in `free` and a host is idle, and with `--unassigned` when you
+   conduct and left it so.
    - `wait`: run `tick.py wait --seconds <seconds>`, with a tool time limit of ten minutes.
      While it answers `waiting`, run it again with `--seconds <left>`. Then begin the next
      tick.

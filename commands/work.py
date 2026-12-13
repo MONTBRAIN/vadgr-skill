@@ -13,6 +13,7 @@ from fleet.verdicts import owes
 from gates.findings import findings
 from ledger.records import Record
 from obligations.named import by_item, named, whole
+from supervisor.blocked import stopped
 from verify import cells
 from verify.records import Item, current, in_order
 
@@ -174,13 +175,14 @@ def _cells(body: dict, parts: list[str]) -> int:
 
 
 def owed(records: list[Record], hosts: list[str]) -> tuple[list[Owed], list[str]]:
-    """What each host was asked for, also when nothing of it is left."""
+    """What each host was asked for, also when nothing of it is left. What was asked for a blocked
+    item waits with it."""
     records, bad, uncounted = _readable(records)
-    found = []
+    found, still = [], stopped(records)
     for host in hosts:
         for a in named(records, host):
             b, counts = a.body, a.body["what"] == "cells"
-            if counts and b["item"] in uncounted:
+            if b["item"] in still or counts and b["item"] in uncounted:
                 continue
             left, of = (_cells(b, a.left), _cells(b, b["parts"])) if counts else (len(a.left), 1)
             found.append(Owed(host, b.get("platform"), b["item"], b["repo"], b["what"], left, of))

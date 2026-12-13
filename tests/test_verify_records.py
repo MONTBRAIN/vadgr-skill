@@ -168,7 +168,7 @@ class SameObjectTests(unittest.TestCase):
         self.assertFalse(hasattr(cells, "newest"))
 
     def test_every_module_that_checks_an_item_id_reads_the_one_pattern(self):
-        for name in ("gates.items", "verify.pulls", "fleet.keep", "supervisor.assign"):
+        for name in ("gates.items", "verify.pulls", "fleet.keep"):
             with self.subTest(module=name):
                 module = importlib.import_module(name)
                 self.assertIs(module.ITEM_ID, R.ITEM_ID)

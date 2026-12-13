@@ -9,6 +9,7 @@ from tests.test_effects_run import HOST, OTHER, REPO, TokenCase
 
 from gates import items, mode
 from ledger.control import MODE
+from supervisor.blocked import OWNER
 from gates.items import REQUIRED, STATES, TRANSITIONS
 
 TOKEN, HEAD, NEXT = "a" * 32, "1" * 40, "2" * 40
@@ -41,7 +42,7 @@ class ItemCase(TokenCase):
         return code, json.loads(out.getvalue())
 
     def plan(self, **kw):
-        values = {"item": "item-1", "epoch": "3", "phase": "1", "iteration": "14", "repo": REPO, "minor": "0.4.9", **kw}
+        values = {"item": "item-1", "epoch": "3", **kw}
         return self.call("plan", *(part for k, v in values.items() for part in (f"--{k}", v)))
 
     def move(self, to, head=HEAD, **kw):
@@ -66,6 +67,55 @@ class ItemCase(TokenCase):
         return self.call("show", "--item", "item-1")[1]["item"]
 
 
+class LookTests(ItemCase):
+    def setUp(self):
+        super().setUp()
+        self.plan()
+        self.assertEqual(self.move("blocked", head=None, why="no phone")[0], 0)
+
+    def look(self, *more, found="no phone yet", item="item-1"):
+        return self.call("look", "--item", item, "--found", found, *more)
+
+    def looks(self):
+        return [r.body for r in self.mine.records(HOST) if r.kind == "look"]
+
+    def test_what_a_look_found_is_recorded(self):
+        self.assertEqual(self.look()[:1], (0,))
+        self.assertEqual(self.look("--owner", "phone")[0], 0)
+        self.assertEqual(self.looks(), [{"item": "item-1", "epoch": 3, "cell": "", "found": "no phone yet", "owner": owner} for owner in ("", "phone")])
+        self.assertEqual(self.state()["state"], "blocked")
+
+    def test_the_four_words_and_no_fifth(self):
+        for owner in OWNER:
+            self.assertEqual(self.look("--owner", owner)[0], 0, owner)
+        with self.assertRaises(SystemExit):
+            self.look("--owner", "nobody")
+        self.assertEqual(len(self.looks()), 4)
+
+    def test_what_is_no_row_of_this_host_is_refused(self):
+        self.assertEqual(self.look("--cell", "A1")[1]["result"], "refused")
+        self.assertEqual(self.look(item="item-2")[1]["result"], "refused")
+        self.move("planned", head=None)
+        self.assertEqual(self.look()[1]["result"], "refused")
+        self.assertEqual(self.looks(), [])
+
+    def test_the_text_is_ascii_and_short(self):
+        self.assertEqual(self.look(found="  no\n telef\u00f3no \u00a7 " + "x" * 200)[0], 0)
+        self.assertEqual(self.looks()[0]["found"], "no telefono ? " + "x" * 106)
+        self.assertEqual(self.look(found=" \n ")[1]["result"], "refused")
+
+    def test_an_item_of_another_host_is_planned_first(self):
+        self.assign(epoch=4)
+        self.assertEqual(self.look()[1]["result"], "refused")
+        self.assertEqual(self.looks(), [])
+        self.assertEqual((self.plan(epoch="4")[0], self.look()[0]), (0, 0))
+        self.assertEqual(self.looks()[0]["epoch"], 4)
+
+    def test_another_hosts_item(self):
+        self.assign(epoch=4, host=OTHER)
+        self.assertEqual(self.look()[1]["result"], "refused")
+
+
 class PlanTests(ItemCase):
     def test_planned_once(self):
         self.assertEqual(self.plan()[0], 0)
@@ -77,22 +127,22 @@ class PlanTests(ItemCase):
         support.unreadable(self.mine, "assignment", {"item": "item-1", "host": HOST, "epoch": 3, "repos": "x"})
         self.assertEqual(self.plan()[1]["result"], "done")
 
+    def test_the_four_values_are_those_of_the_assignment(self):
+        self.assign(epoch=4, planned={"phase": 2, "iteration": 1, "repo": "ORG/docs", "minor": "1.2.3"})
+        self.assertEqual(self.plan(epoch="4")[0], 0)
+        self.assertEqual([self.state()[k] for k in ("phase", "iteration", "repo", "minor")], [2, 1, "ORG/docs", "1.2.3"])
+
+    def test_a_hand_over_that_lost_them_does_no_harm_and_one_that_never_had_them_is_refused(self):
+        self.assign(epoch=4, planned={})
+        self.assertEqual(self.plan(epoch="4")[0], 0)
+        self.assertEqual(self.state()["minor"], "0.4.9")
+        self.assign(item="item-2", planned={})
+        self.assertIn("no assignment of item-2", self.plan(item="item-2")[1]["why"])
+
     def test_what_is_refused(self):
-        for kw in ({"epoch": "2"}, {"item": "item-9"}, {"repo": "vadgr"}, {"repo": "ORG/other"}, {"iteration": "0"}, {"phase": "-1"},
-                   {"minor": ""}):
+        for kw in ({"epoch": "2"}, {"item": "item-9"}, {"item": "a b"}):
             self.assertEqual(self.plan(**kw)[1]["result"], "refused", kw)
         self.assertEqual(self.call("show", "--item", "item-1")[1]["item"], None)
-
-    def test_a_phase_or_an_iteration_of_19_digits_is_refused_and_writes_no_record(self):
-        for kw in ({"phase": str(10**18)}, {"iteration": str(10**18)}, {"phase": str(10**19), "iteration": str(10**19)}):
-            code, got = self.plan(**kw)
-            self.assertEqual((code, got["result"]), (1, "refused"), kw)
-        self.assertEqual([r for r in self.mine.records(HOST) if r.kind == "item"], [])
-
-    def test_a_phase_and_an_iteration_of_18_digits_pass(self):
-        most = 10**18 - 1
-        self.assertEqual(self.plan(phase=str(most), iteration=str(most))[0], 0)
-        self.assertEqual((self.state()["phase"], self.state()["iteration"]), (most, most))
 
     def test_a_reserved_id_is_refused_though_it_is_held(self):
         for item in ("design", "patch-x", "patch-1.2"):
@@ -286,6 +336,53 @@ class MoveTests(ItemCase):
         hook.chmod(0o755)
         with mock.patch("commands.host.RETRY_WINDOW_S", 0.1):
             self.assertEqual(self.move("designed")[1]["result"], "refused")
+
+
+class LimitTests(ItemCase):
+    def setUp(self):
+        super().setUp()
+        self.most(1)
+        self.plan()
+        for a, b in (("planned", "designed"), ("designed", "implementing"), ("implementing", "gated")):
+            self.gates(a, b)
+            self.assertEqual(self.move(b)[0], 0, b)
+
+    def most(self, n):
+        self.owner_writes("constants.json", json.dumps({**support.full_constants(), "item_attempts_per_state": n}), "x")
+
+    def looks(self):
+        return [r.body["owner"] for r in self.mine.records(HOST) if r.kind == "look"]
+
+    def test_an_entry_over_the_limit_blocks_the_item_in_the_state_that_it_entered(self):
+        code, got = self.move("implementing", why="a test is red")
+        self.assertEqual((code, got["result"]), (1, "refused"))
+        self.assertIn("item_attempts_per_state = 1", got["why"])
+        now = self.state()
+        self.assertEqual((now["state"], now["from"], now["head"], now["why"]), ("blocked", "implementing", HEAD, got["why"]))
+        self.assertEqual(self.looks(), ["change"])
+        self.assertIn("look", {r.kind for r in self.remote_records(HOST)})
+
+    def test_the_way_back_is_closed_until_the_owner_raises_the_constant(self):
+        self.move("implementing", why="a test is red")
+        before = len([r for r in self.mine.records(HOST) if r.kind == "item"])
+        self.assertEqual(self.move("implementing")[1]["result"], "refused")
+        self.assertEqual((self.looks(), len([r for r in self.mine.records(HOST) if r.kind == "item"])), (["change"] * 2, before))
+        self.most(2)
+        self.assertEqual(self.move("implementing")[0], 0)
+        self.assertEqual(self.state()["state"], "implementing")
+
+    def test_an_item_that_was_blocked_for_another_reason_is_the_owners_then(self):
+        self.move("blocked", why="no phone")
+        self.call("look", "--item", "item-1", "--found", "still none", "--owner", "phone")
+        self.assertEqual(self.move("implementing", why="a test is red")[1]["result"], "refused")
+        self.assertEqual(self.looks(), ["phone", "change"])
+        self.assertEqual((self.state()["state"], self.state()["from"]), ("blocked", "gated"))
+        self.assertEqual(self.move("gated")[0], 0)                 # that is no entry
+
+    def test_work_that_is_not_on_the_remote_counts(self):
+        self.most(5)
+        self.mine.append("worked", {"item": "item-1", "epoch": 3, "seconds": 86401})
+        self.assertIn("item_working_clock_s", self.move("implementing", why="a test is red")[1]["why"])
 
 
 class AnotherTests(ItemCase):

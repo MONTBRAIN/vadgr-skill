@@ -63,6 +63,16 @@ class ScreenTests(unittest.TestCase):
             "ceiling L4, brake -",
             "lessons open: 0"])
 
+    def test_what_waits_for_the_owner_is_under_needs_you(self):
+        def looked(owner, item_="i1", name="", host_id=WIN, age_s=50, found="no phone"):
+            return rec("look", {"item": item_, "epoch": 1, "cell": name, "found": found, "owner": owner}, host_id, age_s)
+        rows = *admitted(), assigned(), item("i1", "blocked"), assigned("i2"), item("i2", minor="0.5.1"), ask(name="i2"), cell("A", "blocked", name="i2")
+        self.assertFalse([l for l in screen(*rows) if "NEEDS" in l])
+        out = screen(*rows, looked("phone"), looked("prompt", "i2", "A2", MAC, found="accept the screen prompt"))
+        self.assertEqual(out[:3], ["NEEDS YOU: 2", "vadgr 0.4.9: no phone", "vadgr 0.5.1 A2: accept the screen prompt"])
+        for later in (looked("", age_s=10), item("i1", "proving", age_s=10), rec("retirement", {"host": WIN, "reason": "r", "by": "owner"}, age_s=10)):
+            self.assertFalse([l for l in screen(*rows, looked("phone"), later) if "NEEDS" in l], later.kind)
+
     def test_two_things_that_one_host_owes_of_one_item_are_one_line(self):
         out = screen(*admitted(), assigned(), item(), ask(LINUX, ("A",), platform="linux", definitions={"A": {"A1": "d"}}), ask(LINUX, (), "wsl-archive", "linux"))
         self.assertIn("owes: linux-01 1 cell, wsl-archive compu", out)
@@ -250,11 +260,13 @@ class ViewCase(unittest.TestCase):
 
 class NameTests(ViewCase):
     def test_a_host_by_both_names(self):
-        rows = [*admitted(), rec("spend", {"day": "2026-12-01", "usd": 3, "ceiling": 50}, WIN), assigned(), item("i1", "blocked", why="x", age_s=7200), ask(WIN, platform="windows")]
+        rows = [*admitted(), rec("spend", {"day": "2026-12-01", "usd": 3, "ceiling": 50}, WIN), assigned(), item(age_s=7200), ask(WIN, platform="windows")]
         long, short = self.answer(WIN, *rows), self.answer("win-01", *rows)
         self.assertEqual((long.lines, long.code), (short.lines, 0))
-        self.assertEqual(long.lines, ["win-01 [C] healthy 1m m1 blocked", "spend $3/$50 on 2026-12-01", "holds i1: vadgr 0.4.9 blocked 2h",
+        self.assertEqual(long.lines, ["win-01 [C] healthy 1m m1 proving", "spend $3/$50 on 2026-12-01", "holds i1: vadgr 0.4.9 proving",
                                       "owes: win-01 3 cells computer-use (i1)"])
+        self.assertEqual(self.answer(WIN, *rows, item("i1", "blocked", why="x")).lines,
+                         ["win-01 [C] idle 1m m1 blocked", "spend $3/$50 on 2026-12-01", "holds i1: vadgr 0.4.9 blocked 1m"])
 
     def test_the_whole_reason_of_a_host_that_waits(self):
         why = "the archive is not there and nobody has built it on this machine"
@@ -276,11 +288,11 @@ class NameTests(ViewCase):
 
         def finding(name, title):
             return rec("finding", {"item": "i1", "finding": name, "title": title, "where": "x", "detail": "y"}, MAC)
-        out = self.answer("i1", *admitted(), assigned(), item("i1", "blocked", why="no phone here", age_s=7200),
+        out = self.answer("i1", *admitted(), assigned(), item(why="a race was found", age_s=7200),
                           gate("ci", "fail", why="a job failed"), gate("ci", "pass", host=MAC), gate("tests", "fail"), gate("tests", "pass"),
                           gate("style", "fail", head="b" * 40), finding("f1", "a race"), finding("f2", "closed one"),
                           rec("closure", {"item": "i1", "finding": "f2", "fix": "c", "reply": ""}), ask())
-        self.assertEqual(out.lines, ["i1", "vadgr 0.4.9 blocked 2h", "no phone here", "iter 14", "held by win-01, epoch 1", "head " + "a" * 12,
+        self.assertEqual(out.lines, ["i1", "vadgr 0.4.9 proving", "a race was found", "iter 14", "held by win-01, epoch 1", "head " + "a" * 12,
                                      "gate ci fail: a job failed", "finding f1: a race", "owes: macos-01 3 cells computer-use"])
         self.assertEqual(out.facts["item"]["head"], HEAD)
 

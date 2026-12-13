@@ -9,6 +9,7 @@ from gates.findings import still_open
 from gates.items import current
 from ledger.records import Record
 from obligations.named import by_item, named
+from supervisor.blocked import asked_cells, parts, stopped
 from verify import cells
 
 # A record of one of these moved work. A heartbeat, a spend or an escalation did not.
@@ -65,11 +66,20 @@ def _mine(records: list[Record], host: str) -> list[tuple[str, int]]:
     return [(b["item"], b["epoch"]) for b in newest.values() if b.get("host") == host]
 
 
-def _left(records: list[Record], host: str) -> list[dict]:
-    """What that host was asked for and can do now."""
-    found, of = [a.body for a in named(records, host) if a.left], by_item(records)
+def _left(records: list[Record], host: str, blocked: frozenset = frozenset()) -> list[dict]:
+    """What that host was asked for and can do now. `blocked` holds the parts that it can not."""
+    of, still = by_item(records), stopped(records)
+    found = [a.body for a in named(records, host) if a.body["item"] not in still and any((a.body["item"], a.body.get("platform"), left) not in blocked for left in a.left)]
     return [b for b in found if not (b["what"] == "cells" and b["platform"] == "wsl"
                                      and cells.archive(of(b["item"]), b["item"], b["qualified"]) is None)]
+
+
+def _waits(its: list[Record], item: str, blocked: frozenset) -> bool:
+    """Whether the holder has blocked each part of its own platform that did not pass, whoever was
+    asked for it: no gate passes without those."""
+    mine = {platform for one, platform, _ in blocked if one == item}
+    return bool(mine) and all((item, asked.body["platform"], part) in blocked for _, asked in asked_cells(its)
+                              if asked.body["platform"] in mine for part in asked.left)
 
 
 def owes(records: list[Record], host: str) -> bool:
@@ -77,14 +87,19 @@ def owes(records: list[Record], host: str) -> bool:
     # one as dead by its artifacts and give its work away. The judge tells the owner instead.
     records = [r for r in records if not (r.opaque and r.kind in ("obligation", "request"))]
     try:
-        if _left(records, host):
+        blocked = frozenset(part for part, result in parts(records).items() if result.host == host)
+        if _left(records, host, blocked):
             return True
         of = by_item(records)
         for item, _ in _mine(records, host):
             its = of(item)
+            now = current(its, item)
+            if now is not None and now.state == "blocked":
+                continue
             if still_open(its, item):
                 return True
-            now = current(its, item)
+            if now is not None and now.state in ("gated", "proving") and _waits(its, item, blocked):
+                continue
             if now is None or now.state in _WORKING:
                 return True
             if now.state == "proving":

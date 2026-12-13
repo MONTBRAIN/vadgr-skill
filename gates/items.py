@@ -3,6 +3,7 @@ JSON answer on standard output; exit 0 only when what was asked holds.
 
     items.py plan --item <id> --epoch <n> --phase <n> --iteration <n> --repo <owner/name> --minor <v>
     items.py move --item <id> --to <state> [--head <commit>] [--why <text>]
+    items.py look --item <id> [--cell <id>] --found <text> [--owner phone|prompt|account|change]
     items.py show --item <id>
     each with --nonce <n> --token <t>
 """
@@ -20,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from commands import host as H  # noqa: E402
 from commands.machine_lock import host_platform  # noqa: E402
+from commands.screen import ascii_only  # noqa: E402
 from commands.view import LedgerView  # noqa: E402
 from effects.branches import item_id_problem  # noqa: E402
 from gates.findings import still_open  # noqa: E402
@@ -27,10 +29,14 @@ from gates.mode import digest  # noqa: E402
 from ledger.control import MODE  # noqa: E402
 from ledger import gitcmd  # noqa: E402
 from ledger.store import PushOutcome  # noqa: E402
+from obligations.named import by_item  # noqa: E402
+from supervisor.blocked import OWNER, blocked  # noqa: E402
 from supervisor.config import Config, read_config  # noqa: E402
+from supervisor.limits import over  # noqa: E402
+from supervisor.plan import values  # noqa: E402
 from supervisor.tokens import main_problem  # noqa: E402
 from supervisor.worktrees import holds, refreshed  # noqa: E402
-from verify.records import ITEM_ID, STATES, TRANSITIONS, Item, current  # noqa: E402
+from verify.records import ITEM_ID, STATES, TRANSITIONS, Item, Record, current  # noqa: E402
 from verify.verdict import MODEL  # noqa: E402
 
 # What the script wants to see recorded, for the item, the epoch and the head.
@@ -52,10 +58,8 @@ STEPS = ("analyze", "red", "plan", "implement")
 BY_ANOTHER = {"code-review"}
 # Of a Fable session, which its record names.
 BY_FABLE = {"design-review", "code-review"}
-_REPO = re.compile(r"\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
-_MINOR = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+\Z")
-# The verifying job reads a phase or an iteration of 18 digits at most in a branch name.
-_DIGITS = 10**18
+# A telephone shows what a look found.
+_FOUND = 120
 _HEAD = re.compile(r"\A[0-9a-f]{40}\Z")
 
 
@@ -78,17 +82,54 @@ class Items:
         if not holds(self.view, self.host.host_id, item, epoch):
             raise Refused(f"this host does not hold epoch {epoch} of {item}")
 
+    def _over(self, item: Item) -> str:
+        """Why that item is over a limit, as it would be then. Its own work counts before it is pushed."""
+        records = self.view.with_own(self.host.ledger)
+        return over([*records, Record("", self.host.host_id, "item", "", item.body())], item.item, self.view.constants())
+
+    def _stop(self, item: Item, why: str) -> None:
+        """The owner ends it, by raising the constant."""
+        if item.state != "blocked":
+            self.host.ledger.append("item", replace(item, state="blocked", from_=item.state, why=why).body())
+        self.host.ledger.append("look", {"item": item.item, "epoch": item.epoch, "cell": "", "found": why, "owner": "change"})
+        self._pushed()
+
+    def limited(self, held: dict[str, int]) -> None:
+        """Blocks each of these items, of this host in that epoch, that is over a limit, once, also
+        while no push goes through."""
+        of, constants = by_item(self.view.with_own(self.host.ledger)), self.view.constants()
+        for name, epoch in held.items():
+            its = of(name)
+            try:
+                item = current(its, name)
+                if item is None or item.epoch != epoch or item.state == "blocked":
+                    continue
+                why = over(its, name, constants)
+                if why:
+                    self._stop(item, why)
+            except (Refused, ValueError):
+                continue                 # one item keeps no other from its limit
+
+    def _enter(self, was: Item, item: Item) -> dict:
+        why = self._over(item)
+        if why:
+            self._stop(was if was.state == "blocked" else item, why)
+            raise Refused(why)
+        return self._write(item)
+
     def _write(self, item: Item) -> dict:
         self.host.ledger.append("item", item.body())
+        self._pushed()
+        return {"result": "done", "state": item.state, "head": item.head}
+
+    def _pushed(self) -> None:
         outcome = self.host.ledger.push()
         if outcome is not PushOutcome.PUSHED:
             raise Refused(f"the ledger push is {outcome.value}")
-        return {"result": "done", "state": item.state, "head": item.head}
 
-    def plan(self, item: str, epoch: int, phase: int, iteration: int, repo: str, minor: str) -> dict:
-        if not ITEM_ID.match(item) or not _REPO.match(repo) or not _MINOR.match(minor) or not 0 <= phase < _DIGITS \
-                or not 1 <= iteration < _DIGITS:
-            raise Refused("give the item, its iteration, its repository as owner/name and its minor")
+    def plan(self, item: str, epoch: int) -> dict:
+        if not ITEM_ID.match(item):
+            raise Refused("give the item")
         why = item_id_problem(item)
         if why is not None:
             raise Refused(why)
@@ -96,13 +137,12 @@ class Items:
         there = current(self.records, item)
         if there is not None and there.epoch == epoch:
             return {"result": "done", "state": there.state, "head": there.head}
-        repos = [r.body.get("repos") for r in self.records if r.kind == "assignment" and not r.opaque and r.body.get("item") == item
-                 and r.body.get("epoch") == epoch]
-        if not all(isinstance(names, list) and repo in names for names in repos):
-            raise Refused(f"{repo} is not a repository of {item}")
         if there is not None:
             return self._write(replace(there, epoch=epoch))          # what another host did is kept
-        return self._write(Item(item, epoch, "planned", "", "", "", phase, iteration, repo, minor))
+        planned = values(self.records, item)
+        if planned is None:
+            raise Refused(f"no assignment of {item} names its iteration, its repository and its minor")
+        return self._write(Item(item, epoch, "planned", "", "", "", **planned))
 
     def _machine(self, host_id: str) -> str | None:
         rows = (self.view.host_map() or {"hosts": []})["hosts"]
@@ -135,10 +175,21 @@ class Items:
             raise Refused("a step is of a planned item, and says what was done")
         self._mine(name, item.epoch)
         self.host.ledger.append("step", {"item": name, "epoch": item.epoch, "step": step, "note": note})
-        outcome = self.host.ledger.push()
-        if outcome is not PushOutcome.PUSHED:
-            raise Refused(f"the ledger push is {outcome.value}")
+        self._pushed()
         return {"result": "done", "step": step}
+
+    def look(self, name: str, cell: str, found: str, owner: str) -> dict:
+        """What this host found of the cause of something that it has blocked."""
+        if not found:
+            raise Refused("a look says what it found")
+        if not any((row.item, row.cell) == (name, cell) for row in blocked(self.view.with_own(self.host.ledger), self.host.host_id)):
+            raise Refused(f"this host has not blocked {f'{cell} of {name}' if cell else name}")
+        epoch = current(self.records, name).epoch
+        if not cell:
+            self._mine(name, epoch)          # a look at the block of another host would end with `plan`
+        self.host.ledger.append("look", {"item": name, "epoch": epoch, "cell": cell, "found": found, "owner": owner})
+        self._pushed()
+        return {"result": "done", "found": found}
 
     def move(self, name: str, to: str, head: str, why: str) -> dict:
         item = current(self.records, name)
@@ -154,14 +205,14 @@ class Items:
         if item.state == "blocked":
             if to != item.from_ and not (to == "implementing" and to in TRANSITIONS.get(item.from_, ()) and why):
                 raise Refused(f"a blocked item returns to {item.from_}, or to implementing for a finding")
-            return self._write(replace(item, state=to, from_="", why=why))
+            return self._enter(item, replace(item, state=to, from_="", why=why))
         if to not in TRANSITIONS.get(item.state, ()):
             raise Refused(f"{name} does not move from {item.state} to {to}")
         required = REQUIRED.get((item.state, to))
         if not required:
             if not why:
                 raise Refused("a move back says why")
-            return self._write(replace(item, state=to, why=why))
+            return self._enter(item, replace(item, state=to, why=why))
         if not _HEAD.match(head):
             raise Refused("give the whole commit that the gates ran on")
         if item.state in _ON_GATED_HEAD and head != item.head:
@@ -173,7 +224,7 @@ class Items:
             missing += [f"step {step}" for step in STEPS if step not in self._steps(name)]
         if missing:
             raise Refused("not every gate passed on that head", missing)
-        return self._write(replace(item, state=to, head=head, why=why))
+        return self._enter(item, replace(item, state=to, head=head, why=why))
 
     def show(self, name: str) -> dict:
         item = current(self.records, name)
@@ -183,17 +234,17 @@ class Items:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="gates/items.py")
     sub = parser.add_subparsers(dest="what", required=True)
-    made = {name: sub.add_parser(name) for name in ("plan", "move", "step", "show")}
+    made = {name: sub.add_parser(name) for name in ("plan", "move", "step", "look", "show")}
     for p in made.values():
         p.add_argument("--home", type=Path, default=H.default_home())
         for name in ("item", "nonce", "token"):
             p.add_argument(f"--{name}", required=True)
-    for name in ("epoch", "phase", "iteration"):
-        made["plan"].add_argument(f"--{name}", required=True, type=int)
-    for name in ("repo", "minor"):
-        made["plan"].add_argument(f"--{name}", required=True)
+    made["plan"].add_argument("--epoch", required=True, type=int)
     made["step"].add_argument("--name", required=True, choices=STEPS)
     made["step"].add_argument("--note", required=True)
+    made["look"].add_argument("--cell", default="")
+    made["look"].add_argument("--found", required=True)
+    made["look"].add_argument("--owner", default="", choices=OWNER)
     made["move"].add_argument("--to", required=True)
     made["move"].add_argument("--head", default="")
     made["move"].add_argument("--why", default="")
@@ -210,9 +261,11 @@ def main(argv: list[str]) -> int:
             raise Refused(why)
         work = Items(args.home, host, config)
         if args.what == "plan":
-            got = work.plan(args.item, args.epoch, args.phase, args.iteration, args.repo, args.minor)
+            got = work.plan(args.item, args.epoch)
         elif args.what == "move":
             got = work.move(args.item, args.to, args.head, " ".join(args.why.split()))
+        elif args.what == "look":
+            got = work.look(args.item, args.cell, ascii_only(" ".join(args.found.split()))[:_FOUND], args.owner)
         elif args.what == "step":
             got = work.step(args.item, args.name, " ".join(args.note.split()))
         else:

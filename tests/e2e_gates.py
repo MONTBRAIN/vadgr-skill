@@ -104,7 +104,8 @@ def main(evidence: Path) -> int:
         write_config(home, Config(remote.as_uri(), "control", [Clone("repos/vadgr", fork.as_uri(), UPSTREAM)]))
         ledger = Ledger(home / "ledger", HOST, remote.as_uri(), lock_path=home / "ledger.lock")
         ledger.create_or_join(Lease(HOST, 1, 0, 900))
-        L.conductor_record(ledger, "assignment", {"item": "item-1", "host": HOST, "epoch": 1, "repos": ["MONTBRAIN/vadgr"]})
+        L.conductor_record(ledger, "assignment", {"item": "item-1", "host": HOST, "epoch": 1, "repos": ["MONTBRAIN/vadgr"],
+                                                  "phase": 1, "iteration": 14, "repo": "MONTBRAIN/vadgr", "minor": "0.9.9"})
         supervisor = Supervisor(home, platform)
         if not supervisor.start():
             raise RuntimeError("the loop lock is held")
@@ -151,8 +152,7 @@ def main(evidence: Path) -> int:
              all(b["result"] == "refused" for b in bad.values()) and unjudged["result"] == "error"
              and not any(SECRET in b["why"] for b in bad.values()))
 
-        planned = call("gates/items.py", "plan", "--item", "item-1", "--epoch", "1", "--phase", "1", "--iteration", "14", "--repo",
-                       "MONTBRAIN/vadgr", "--minor", "0.9.9")
+        planned = call("gates/items.py", "plan", "--item", "item-1", "--epoch", "1")
         for a, b in (("planned", "designed"), ("designed", "implementing")):
             # The planning gates have drivers of their own; here the driver records them.
             for name in REQUIRED[(a, b)]:

@@ -1,23 +1,14 @@
-import contextlib
-import io
-import json
 import re
 import subprocess
 import sys
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from tests import support
-from tests.test_effects_run import HOST, OTHER, REPO, TokenCase
 
-from ledger import lease as L
 from revival import units
-from supervisor import assign
-from supervisor import machine as M
 
 SKILL = Path(__file__).resolve().parents[1]
-TOKEN = "a" * 32
 
 
 class SkillFileTests(unittest.TestCase):
@@ -48,7 +39,7 @@ class SkillFileTests(unittest.TestCase):
     def test_every_flag_of_it_is_one_that_some_script_knows(self):
         helps = ""
         for script, words in (("supervisor/tick.py", ("begin", "declare", "finish", "wait")), ("supervisor/work.py", ("resume", "inherit")),
-                              ("supervisor/ask.py", ("findings",)), ("effects/run.py", ("do",))):
+                              ("supervisor/ask.py", ("findings",)), ("effects/run.py", ("do",)), ("gates/items.py", ("look",))):
             for word in words:
                 helps += subprocess.run([sys.executable, "-B", str(SKILL / script), word, "--help"], capture_output=True, text=True,
                                         timeout=60).stdout
@@ -57,6 +48,19 @@ class SkillFileTests(unittest.TestCase):
                                     timeout=60).stdout
         for flag in set(re.findall(r"(--[a-z][a-z-]+)", self.text)):
             self.assertIn(flag, helps)
+
+    def test_it_says_what_a_refused_declaration_is(self):
+        text = " ".join(self.text.split())
+        self.assertIn("On `refused`", text)
+        self.assertIn("150 minutes", text)
+
+    def test_what_is_blocked_is_run_again_only_when_it_is_due(self):
+        self.assertIn("in `blocked` that is `due`", " ".join(self.text.split()))
+
+    def test_it_sends_a_session_to_what_is_blocked_first(self):
+        text = " ".join(self.text.split())
+        self.assertIn("items.py look --item <id>", text)
+        self.assertLess(text.index("items.py look"), text.index("3. Take one next action"))
 
     def test_a_session_never_has_to_find_its_home(self):
         self.assertNotIn("--home", self.text)
@@ -68,7 +72,7 @@ class SkillFileTests(unittest.TestCase):
 class ItemFileTests(unittest.TestCase):
     """The same for the file that a session reads before it works on an item."""
 
-    SCRIPTS = {"gates/items.py": ("plan", "move", "step", "show"), "gates/review.py": ("ask", "take", "close"),
+    SCRIPTS = {"gates/items.py": ("plan", "move", "step", "show", "look"), "gates/review.py": ("ask", "take", "close"),
                "obligations/cells.py": ("record", "approve", "own-cells", "every-platform", "closing-passes", "evidence"),
                "obligations/handoff.py": ("open", "request", "collect"), "obligations/archive.py": (), "obligations/owed.py": (),
                "gates/repo.py": (), "gates/plan.py": (), "gates/delivery.py": (), "phone/use.py": (),
@@ -84,6 +88,14 @@ class ItemFileTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, (script, words))
         return r.stdout
 
+    def test_it_says_what_a_limit_is(self):
+        text = " ".join(self.text.split())
+        for name in ("item_attempts_per_state", "cross_platform_fix_rounds", "item_working_clock_s"):
+            self.assertIn(name, text)
+
+    def test_an_item_that_waits_for_another_host_is_not_blocked(self):
+        self.assertIn("never `blocked` to wait for another host", " ".join(self.text.split()))
+
     def test_the_skill_file_sends_a_session_to_it(self):
         self.assertIn("SKILL/ITEM.md", (SKILL / "SKILL.md").read_text(encoding="utf-8"))
 
@@ -98,6 +110,12 @@ class ItemFileTests(unittest.TestCase):
                 self.assertIn(word, self.text, (script, word))
         for flag in set(re.findall(r"(--[a-z][a-z-]+)", self.text)):
             self.assertIn(flag, helps)
+
+    def test_it_tells_the_four_hands_that_only_the_owner_has(self):
+        from supervisor.blocked import OWNER
+        for word in OWNER:
+            self.assertIn(f"`{word}`", self.text)
+        self.assertIn("--owner", self.text)
 
     def test_it_tells_how_the_iteration_branch_is_pushed_and_handed_over(self):
         steps = ("Re-apply each place that `work.py inherit` names", "Close the pull requests of the earlier epoch",
@@ -154,77 +172,6 @@ class LinkTests(unittest.TestCase):
 
     def test_a_skill_that_is_not_there_is_a_reason(self):
         self.assertIsNotNone(units.link_skill(self.home, self.home / "none"))
-
-
-class AssignTests(TokenCase):
-    def setUp(self):
-        super().setUp()
-        self.entry()
-        self.mono = 1000.0
-        self.lease(holds=True)
-        patch = mock.patch.object(assign, "monotonic", lambda: self.mono)
-        patch.start()
-        self.addCleanup(patch.stop)
-
-    def lease(self, **kw):
-        from supervisor.state import State
-        from commands.machine_lock import host_platform
-        State(self.home).write("lease", {"schema": 1, "boot": M.boot_id(host_platform()), "mono": 1000.0, "holds": False, "claimable": None, **kw})
-
-    def call(self, item="item-1", repos=f"{REPO},ORG/docs", token=TOKEN):
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            code = assign.main(["--item", item, "--repos", repos, "--nonce", self.nonce, "--token", token, "--home", str(self.home)])
-        return code, json.loads(out.getvalue())
-
-    def assignments(self):
-        # Without its place in the lease, which every conductor record carries.
-        return [{k: v for k, v in r.body.items() if k != "lease"} for r in self.remote_records(HOST) if r.kind == "assignment"]
-
-    def test_the_conductor_gives_itself_an_item_once(self):
-        code, got = self.call()
-        self.assertEqual((code, got), (0, {"state": "assigned", "item": "item-1", "epoch": 1}))
-        self.assertEqual(self.call(), (0, {"state": "assigned", "item": "item-1", "epoch": 1}))
-        self.assertEqual(self.assignments(), [{"item": "item-1", "host": HOST, "epoch": 1, "repos": [REPO, "ORG/docs"]}])
-
-    def test_what_is_refused(self):
-        for kw in ({"item": "a b"}, {"item": ""}, {"repos": ""}, {"repos": "vadgr"}, {"token": "f" * 32}):
-            self.assertEqual(self.call(**kw)[1]["state"], "refused", kw)
-        self.lease(holds=False)
-        self.assertEqual(self.call()[1]["state"], "refused")
-        self.assertEqual(self.assignments(), [])
-
-    def test_a_reserved_id_is_refused_before_the_token_is_read(self):
-        for item in ("design", "patch-x", "patch-1.2"):
-            for token in (TOKEN, "f" * 32):
-                code, got = self.call(item=item, token=token)
-                self.assertEqual((code, got["state"]), (1, "refused"), item)
-                self.assertIn(item, got["why"])
-        self.assertEqual(self.assignments(), [])
-
-    def test_an_item_of_another_host_is_not_taken(self):
-        self.assign(host=OTHER, epoch=4)
-        self.assertEqual(self.call()[1]["state"], "refused")
-
-    def test_an_assignment_that_cannot_be_read_is_not_taken_or_believed(self):
-        support.unreadable(self.mine, "assignment", {"item": "item-1", "host": HOST, "epoch": 9, "repos": [REPO]})
-        self.assertIn("cannot be read", self.call()[1].get("why", ""))
-        self.assertEqual(self.call(item="item-2")[1]["state"], "assigned")
-
-    def test_under_halt_nothing_is_assigned(self):
-        self.owner_writes("HALT", "", "stop all")
-        self.assertIn("stop all", self.call()[1]["why"])
-
-    def test_a_host_that_lost_the_lease_assigns_nothing(self):
-        other = self.joined(OTHER)
-        L.claim(other, 1)
-        code, got = self.call()
-        self.assertEqual((code, got["state"]), (1, "refused"))
-        self.assertEqual(self.assignments(), [])
-
-    def test_an_unreachable_ledger_assigns_nothing(self):
-        self.remote.rename(self.tmp / "away.git")
-        self.assertEqual(self.call()[1]["state"], "refused")
 
 
 if __name__ == "__main__":

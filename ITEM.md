@@ -10,10 +10,24 @@ gate passes.**
 --head <commit>` moves it and answers with what is missing. A move back, and to `blocked`, needs
 `--why`.
 
+When an item or a cell that you block waits for a hand that only the owner has, say it at once:
+`items.py look --item <id> --cell <id> --found <text> --owner <word>`, without `--cell` for the item
+itself. The words are `phone`, a phone or a device to connect; `prompt`, a protected prompt of the
+system; `account`, an account that needs the owner's identity; and `change`, one that only the owner
+may make. The owner reads your `--found` on a telephone, so say in one short line what to do. Give no
+`--owner` for what another host, a service or you can end. A `blocked` item that came to you from
+another host needs `plan` first, and then you can look at it or move it.
+An item is never `blocked` to wait for another host: while it is, no other host runs what you asked for.
+
+An item has limits: `item_attempts_per_state` entries in a state, `cross_platform_fix_rounds` rounds of
+a cell that fails on another platform, and `item_working_clock_s` of work. The scripts count. A `move`
+over one of them is `refused`, and the item is `blocked` for the owner, who alone can raise the
+constant. When it is due, try the same `move` again. So find the cause before you send a fix.
+
 ## `planned`
 
-`SKILL/gates/items.py plan --item --epoch --phase --iteration --repo --minor` starts it, from
-`PLANS.md` and never from your own idea. Write every design document of the iteration in a
+`SKILL/gates/items.py plan --item <id> --epoch <n>` starts it: the assignment names its iteration,
+its repository and its minor. Write every design document of the iteration in a
 worktree of the documents, with research of today. Its branch is `vadgr/<phase>.<iteration>/design`,
 and the branch of an implementation is `vadgr/<phase>.<iteration>/<item>`: in an A iteration a gate
 refuses any other. These are the iteration branches. You never name one: `PY SKILL/supervisor/work.py
@@ -163,11 +177,12 @@ it the hold is void.
 - `busy`: another cell runs on this machine. Do other work, and take again later.
 - `blocked`: its `why` says what is missing, such as the screen while another account uses the
   machine. Record the cell `blocked` with that reason, go on with the cells that need no screen,
-  and take again at a later tick. Never unlock, switch or wake a session of Windows yourself.
+  and take again when `begin` says that it is `due`. Never unlock, switch or wake a session of
+  Windows yourself.
 - `refused` or `error` on `take`: you did not get it, and the `why` says what is missing. A session
   that has just started is not recorded yet: take again in a minute.
 - `void`, `not held` or `error` on `release`: the cell has no result, whatever you saw. Record it
-  `blocked` with the `why`, and run it again from a clean state.
+  `blocked` with the `why`, and run it again from a clean state when it is `due`.
 
 The duration of a take is not that of `tick.py declare`: a cell over ten minutes needs both.
 Release a hold before you run a gate of `repo.py`, which takes the same lock itself.

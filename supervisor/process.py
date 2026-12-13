@@ -125,8 +125,11 @@ def reclone(home: Path, host_id: str, config: Config) -> Callable[[Path], str | 
     return again
 
 
-def escalate(ledger: Ledger, runner: Runner | None, home_repo: str, now) -> Callable[[str, str], None]:
-    untold: set[str] = set()      # recorded, with no issue yet: a caller tries again each minute
+def escalate(ledger: Ledger, runner: Runner | None, home_repo: str, now, recorded: set[str] = frozenset(),
+             reading: str = "") -> Callable[[str, str], None]:
+    """`reading` tells two issues of one condition and one day apart, since an issue is found again
+    by its text."""
+    untold = set(recorded)        # recorded, with no issue yet: a caller tries again each minute
 
     def write(condition: str, why: str) -> None:
         # The reason changes and may name a path, so the issue, which is found again
@@ -142,7 +145,8 @@ def escalate(ledger: Ledger, runner: Runner | None, home_repo: str, now) -> Call
         if runner is None:
             untold.discard(condition)
             return
-        body = f"`{condition}` on `{ledger.host_id}`, {now():%Y-%m-%d}. The reason is in the ledger of that host."
+        body = f"`{condition}` on `{ledger.host_id}`, {now():%Y-%m-%d}. The reason is in the ledger of that host." \
+            + (f" Reading {reading}." if reading else "")
         result = runner.perform("issue", {"repo": home_repo, "label": LABEL, "title": f"{ledger.host_id}: {condition}",
                                           "body": body}, "an escalation", ESCALATION)
         if result.state != "done":

@@ -9,6 +9,7 @@ from fleet.beats import Beat, Unread
 from fleet.watch import Seen
 from ledger.control import DEFAULT_CONSTANTS as C
 from ledger.records import Record
+from obligations.named import name_of
 
 MAC, LINUX, NOW = "vadgr-macos-01", "vadgr-linux-01", datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
 
@@ -88,6 +89,17 @@ class OwesTests(unittest.TestCase):
                             ("merged", False), ("released", False), ("closed", False), ("blocked", False)):
             self.assertEqual(self.owes(self.assigned(), self.item(state)), want, state)
 
+    def test_a_blocked_item_is_not_owed_whatever_is_open_of_it(self):
+        found = rec("finding", {"item": "item-1", "finding": "f1", "title": "t", "where": "w", "detail": "d"}, MAC)
+        for state, want in (("blocked", False), ("implementing", True), ("ready", True)):
+            self.assertEqual(self.owes(self.assigned(), self.item(state), found), want, state)
+
+    def test_what_was_asked_for_a_blocked_item_is_not_owed(self):
+        # No new head comes, so a part that failed would be run for ever, or its host would look dead.
+        failed = self.result(MAC, "A", "macos", "fail")
+        for state, want in (("blocked", False), ("proving", True)):
+            self.assertEqual(self.owes(self.assigned(), self.item(state), self.obligation(MAC), failed, host=MAC), want, state)
+
     def test_one_that_is_assigned_and_not_planned(self):
         self.assertTrue(self.owes(self.assigned()))
 
@@ -109,6 +121,51 @@ class OwesTests(unittest.TestCase):
 
     def test_proving_with_its_own_parts_left_is_work(self):
         self.assertTrue(self.owes(self.assigned(), self.item("proving"), self.obligation(MAC), self.obligation(HOST, platform="windows")))
+
+    def result(self, host, part="A", platform="macos", result="blocked", n=0):
+        return rec("cell", {"item": "item-1", "epoch": 1, "platform": platform, "head": "a" * 40, "qualified": "q", "part": part, "cells": {
+            "A1": {"result": result, "observed": "o", "evidence": []}}, "result": result, "artifact": "", "definitions": {"A1": "d"}}, host, n=n)
+
+    def test_a_blocked_part_is_not_owed_now_and_one_that_was_not_run_is(self):
+        rows = self.assigned(), self.item("proving"), self.obligation(MAC, parts=("A", "B"))
+        self.assertTrue(self.owes(*rows, self.result(MAC), host=MAC))
+        self.assertFalse(self.owes(*rows, self.result(MAC), self.result(MAC, "B", n=1), host=MAC))
+        self.assertTrue(self.owes(*rows, self.result(MAC), self.result(MAC, "B", "macos", "fail", n=1), host=MAC))
+
+    def test_the_holder_waits_for_the_blocked_part_of_another_host(self):
+        self.assertFalse(self.owes(self.assigned(), self.item("proving"), self.obligation(MAC), self.result(MAC)))
+
+    def test_the_holder_whose_own_parts_are_blocked_waits(self):
+        own = self.obligation(HOST, platform="windows", parts=("A", "B"))
+        for state in ("gated", "proving"):
+            rows = self.assigned(), self.item(state), own, self.result(HOST, platform="windows")
+            self.assertTrue(self.owes(*rows), state)
+            self.assertFalse(self.owes(*rows, self.result(HOST, "B", "windows", n=1)), state)
+        self.assertTrue(self.owes(self.assigned(), self.item("implementing"), own, self.result(HOST, platform="windows"),
+                                  self.result(HOST, "B", "windows", n=1)))
+
+    def test_the_holder_whose_own_parts_are_blocked_waits_whatever_others_still_owe(self):
+        own = self.obligation(HOST, platform="windows"), self.result(HOST, platform="windows")
+        self.assertFalse(self.owes(self.assigned(), self.item("gated"), *own, self.obligation(MAC)))
+        # A host of the holder's platform builds the archive, and that is no part of the holder's.
+        own = self.obligation(HOST, platform="linux"), self.result(HOST, platform="linux")
+        built = self.obligation(LINUX, what="wsl-archive", parts=(), platform="linux")
+        self.assertFalse(self.owes(self.assigned(), self.item("gated"), *own, built))
+
+    def test_the_holder_owes_a_part_that_it_did_not_run_though_another_host_was_asked_for_it(self):
+        second = "vadgr-win-02"
+        rows = self.assigned(), self.item("gated"), self.obligation(second, platform="windows", parts=("A", "B")), self.result(HOST, platform="windows")
+        self.assertTrue(self.owes(*rows))
+        self.assertFalse(self.owes(*rows, self.result(HOST, "B", "windows", n=1)))
+        self.assertFalse(self.owes(*rows, self.result(HOST, "B", "windows", "pass", n=1)))
+        # What the holder blocked is still there for the host that was asked: it can have what is missing.
+        self.assertTrue(self.owes(*rows, self.result(HOST, "B", "windows", n=1), host=second))
+
+    def test_after_a_hand_over_the_new_host_owes_what_the_old_one_blocked(self):
+        asked = self.obligation(MAC)
+        moved = rec("judgement", {"what": "reassign", "id": name_of(asked), "host": "vadgr-macos-02", "item": "item-1", "lease": [1, 1]})
+        rows = self.assigned(), self.item("proving"), asked, moved, self.result(MAC)
+        self.assertEqual((self.owes(*rows, host="vadgr-macos-02"), self.owes(*rows, host=MAC)), (True, False))
 
     def test_a_wsl_cell_waits_for_an_archive(self):
         wsl = self.obligation("vadgr-wsl-01", platform="wsl")

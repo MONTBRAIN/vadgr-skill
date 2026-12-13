@@ -2,23 +2,27 @@ import contextlib
 import io
 import json
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 from tests.test_effects_run import HOST, OTHER, PLATFORM, REPO, RunCase
 from tests.test_supervisor_cycle import CycleCase
 
 from commands.probes import Call
+from commands.view import LedgerView
 from effects.authority import work_claim
 from effects.kinds import key
 from ledger import lease as L
 from ledger.control import DEFAULT_CONSTANTS
+from ledger.gitcmd import GitError
 from ledger.lease import HolderClock, LeaseObserver
 from ledger.records import Lease
 from supervisor import exits, lead, tick, ticks
 from supervisor import machine as M
 from supervisor.alive import Phase
 from supervisor.handover import REQUEST
+from supervisor.sessions import Entry
+from supervisor.plan import READ
 from supervisor.renewal import Renewal
 from supervisor.state import State
 
@@ -71,6 +75,11 @@ class TickCase(RunCase):
 
     def ticks(self):
         return ticks.read(self.state, TOKEN)
+
+    def next_session(self):
+        """The main session ended and the supervisor started another one."""
+        self.sessions._add(Entry("main", "c" * 32, M.boot_id(PLATFORM), self.nonce, "t", id="1", process=M.Process.me(PLATFORM)))
+        self.state.write_text("main-token", "c" * 32)
 
 
 class BeginTests(TickCase):
@@ -165,6 +174,62 @@ class BeginTests(TickCase):
         self.assign(item="item-3", host=OTHER, epoch=1)
         self.assertEqual([a["item"] for a in self.call("begin")[1]["assignments"]], ["item-1"])
 
+    def blocked_since(self, age_s):
+        """The item of this host is blocked for that long."""
+        then = datetime.now(timezone.utc) - timedelta(seconds=age_s)
+        with mock.patch("verify.records._utc_now", lambda: then.strftime("%Y-%m-%dT%H:%M:%SZ")):
+            self.mine.append("item", {"item": "item-1", "epoch": 3, "state": "blocked", "head": "", "from": "planned", "why": "no phone",
+                                      "phase": 0, "iteration": 14, "repo": REPO, "minor": "0.9.9"})
+
+    def waits(self):
+        return [(row["item"], row["cell"], row["due"]) for row in self.call("begin")[1]["blocked"]]
+
+    def test_what_is_blocked_is_looked_at_again_after_the_interval(self):
+        interval = DEFAULT_CONSTANTS["reprobe_interval_s"]
+        self.assertEqual(self.call("begin")[1]["blocked"], [])
+        self.blocked_since(interval - 60)
+        self.assertEqual(self.waits(), [("item-1", "", False)])
+        self.blocked_since(interval + 5)
+        self.assertEqual(self.waits(), [("item-1", "", True)])
+
+    def test_a_block_whose_push_failed_is_there_and_so_is_a_look(self):
+        # Neither record is pushed: this host reads its own from its own clone.
+        self.blocked_since(DEFAULT_CONSTANTS["reprobe_interval_s"] + 5)
+        row, = self.call("begin")[1]["blocked"]
+        self.assertEqual((row["item"], row["cell"], row["why"], row["owner"], row["due"]), ("item-1", "", "no phone", "", True))
+        self.mine.append("look", {"item": "item-1", "epoch": 3, "cell": "", "found": "still none", "owner": "phone"})
+        self.assertEqual(self.waits(), [("item-1", "", False)])
+
+    def test_a_part_that_it_blocked_is_no_next_action(self):
+        qualified, me = "q" * 64, self.mine.host_id
+        self.mine.append("obligation", {"item": "item-1", "epoch": 3, "head": "a" * 40, "qualified": qualified, "what": "cells", "host": me,
+                                        "platform": "windows", "parts": ["A", "B"], "repo": REPO, "branch": "b", "why": "w"})
+        self.mine.push()
+        self.assertEqual([(a["left"], a["blocked"]) for a in self.call("begin")[1]["asked"]], [(["A", "B"], [])])
+        self.mine.append("cell", {"item": "item-1", "epoch": 3, "platform": "windows", "head": "a" * 40, "qualified": qualified, "part": "A",
+                                  "cells": {"A1": {"result": "blocked", "observed": "no phone", "evidence": []}}, "result": "blocked",
+                                  "artifact": "", "definitions": {"A1": "d"}})          # its push can have failed
+        self.assertEqual([(a["left"], a["blocked"]) for a in self.call("begin")[1]["asked"]], [(["B"], ["A"])])
+
+    def test_the_holder_sees_what_it_blocked_though_another_host_was_asked(self):
+        # The holder runs the parts of its platform too, and another host of it can be the one that is asked.
+        qualified = "q" * 64
+        self.mine.append("obligation", {"item": "item-1", "epoch": 3, "head": "a" * 40, "qualified": qualified, "what": "cells",
+                                        "host": OTHER, "platform": "windows", "parts": ["A"], "repo": REPO, "branch": "b", "why": "w"})
+        self.mine.append("cell", {"item": "item-1", "epoch": 3, "platform": "windows", "head": "a" * 40, "qualified": qualified, "part": "A",
+                                  "cells": {"A1": {"result": "blocked", "observed": "no phone", "evidence": []}}, "result": "blocked",
+                                  "artifact": "", "definitions": {"A1": "d"}})
+        self.mine.push()
+        got = self.call("begin")[1]
+        self.assertEqual((got["asked"], self.waits()), ([], [("item-1", "A1", False)]))
+        # What stops this host does not stop the one that was asked.
+        self.assertEqual([(a["left"], a["blocked"]) for a in tick.asked(tick.LedgerView(self.mine.clone).all_records(), OTHER)], [(["A"], [])])
+
+    def test_a_request_to_retry_makes_no_look_come_sooner(self):
+        self.blocked_since(60)
+        self.mine.append("retry-requested", {"target": "item-1"})
+        self.assertEqual(self.waits(), [("item-1", "", False)])
+
     def test_the_children_and_how_each_ended(self):
         self.entry("child", kind="review", item="item-1", duration_s=60)
         self.assertEqual(self.call("begin")[1]["children"], [{"token": "b" * 32, "kind": "review", "item": "item-1", "state": "live"}])
@@ -203,6 +268,187 @@ class LeaseTests(TickCase):
     def test_nothing_is_claimed_without_a_reason(self):
         self.lease()
         self.assertNotIn("claimed", self.call("begin")[1])
+
+
+    def test_the_conductor_is_told_to_read_the_plan_and_the_holder_that_its_item_left_it(self):
+        self.assertNotIn("plan_due", self.call("begin")[1])
+        self.lease(holds=True)
+        L.conductor_record(self.mine, "judgement", {"what": "plan-astray", "hash": "h", "items": ["item-1"]})
+        got = self.call("begin")[1]
+        self.assertTrue(got["plan_due"])
+        self.assertTrue(got["assignments"][0]["astray"])
+        self.state.write(READ, {"schema": 1, "boot": M.boot_id(PLATFORM), "mono": self.mono})
+        self.assertNotIn("plan_due", self.call("begin")[1])
+
+
+class ChargeTests(TickCase):
+    """What a tick was for is charged to it."""
+
+    def setUp(self):
+        super().setUp()
+        self.assign(item="item-2", epoch=1)
+        for name, epoch in (("item-1", 3), ("item-2", 1)):
+            self.item(name, epoch)
+        self.mine.push()
+        self.call("begin")
+        self.call("finish")                   # what was recorded before it is charged to nobody here
+
+    def item(self, name, epoch, state="implementing", **more):
+        self.mine.append("item", {"item": name, "epoch": epoch, "state": state, "head": "", "from": "", "why": "", "phase": 0,
+                                  "iteration": 14, "repo": REPO, "minor": "0.9.9", **more})
+
+    def step(self, name="item-1", kind="step", **more):
+        self.mine.append(kind, {"item": name, "epoch": 3, "step": "red", "note": "n", **more})
+
+    def worked(self):
+        return [(r.body["item"], r.body["epoch"], r.body["seconds"]) for r in self.mine.records(HOST) if r.kind == "worked"]
+
+    def tick(self, seconds=600, **kw):
+        """One tick, and what was done in it."""
+        self.call("begin", **kw)
+        yield
+        self.mono += seconds
+        self.call("finish", "--busy", **kw)
+
+    def does(self, *kinds, seconds=600):
+        for _ in self.tick(seconds):
+            for name, kind in kinds:
+                self.step(name, kind)
+        return self.worked()
+
+    def test_what_it_recorded(self):
+        self.assertEqual(self.does(("item-1", "step"), ("item-1", "gate")), [("item-1", 3, 600)])
+        self.assertEqual(self.does(("item-1", "step"), seconds=70), [("item-1", 3, 600), ("item-1", 3, 70)])
+
+    def test_nothing_for_a_tick_that_did_nothing_and_for_a_look(self):
+        self.assertEqual(self.does(), [])
+        self.assertEqual(self.does(("item-1", "look"), ("item-1", "retry-requested")), [])
+
+    def test_in_equal_parts_and_not_for_the_item_of_another_host(self):
+        self.assertEqual(self.does(("item-1", "step"), ("item-2", "step")), [("item-1", 3, 300), ("item-2", 1, 300)])
+        self.assertEqual(self.does(("item-1", "step"), ("item-9", "cell"))[2:], [("item-1", 3, 300)])
+
+    def test_what_it_declared(self):
+        for _ in self.tick():
+            self.call("declare", "--kind", "own-build", "--item", "item-2", "--seconds", "900")
+        self.assertEqual(self.worked(), [("item-2", 1, 600)])
+
+    def test_a_declaration_for_the_item_of_another_host_takes_no_part(self):
+        for _ in self.tick():
+            self.step()
+            self.call("declare", "--kind", "own-build", "--item", "item-9", "--seconds", "900")
+        self.assertEqual(self.worked(), [("item-1", 3, 600)])
+
+    def test_a_snapshot_of_the_wait_before_it(self):
+        self.mine.append("snapshot", {"key": "vadgr/item-1/vadgr/b/3", "slot": 0, "commit": "c", "parent": "p", "left_out": []})
+        self.assertEqual(self.does(), [("item-1", 3, 600)])
+        self.assertEqual(self.does(), [("item-1", 3, 600)])
+
+    def test_an_item_that_it_blocked_at_its_end(self):
+        for _ in self.tick():
+            self.item("item-1", 3, "blocked", **{"from": "implementing"})
+        self.assertEqual(self.worked(), [("item-1", 3, 600)])
+
+    def test_nothing_over_a_restart_of_the_machine(self):
+        self.call("begin")
+        self.step()
+        with mock.patch.object(tick, "boot_id", lambda _: "another"):
+            self.mono = 5.0
+            self.call("begin")
+            self.assertEqual(self.worked(), [])
+            self.mono += 30
+            self.call("finish")
+        self.assertEqual(self.worked(), [("item-1", 3, 30)])
+
+    def test_a_tick_that_declared_and_was_cut_off(self):
+        self.call("begin")
+        self.call("declare", "--kind", "own-build", "--item", "item-1", "--seconds", "40000")
+        self.mono += 90000
+        self.next_session()
+        self.call("begin", token="c" * 32)
+        want = 40000 + DEFAULT_CONSTANTS["supervisor_restart_past_declared_s"]
+        self.assertEqual(self.worked(), [("item-1", 3, want)])
+        self.mono += 60
+        self.call("finish", token="c" * 32)
+        self.assertEqual(self.worked(), [("item-1", 3, want)])
+
+    def test_a_tick_that_recorded_and_was_cut_off(self):
+        longest = DEFAULT_CONSTANTS["stuck_threshold_s"] + DEFAULT_CONSTANTS["supervisor_restart_past_stuck_s"]
+        for gone, want in ((50, 50), (longest + 9000, longest)):
+            self.call("begin")
+            self.step()
+            self.mono += gone
+            self.call("begin")
+            self.assertEqual(self.worked()[-1], ("item-1", 3, want))
+
+    def test_begin_blocks_an_item_that_is_over_and_charges_nothing_for_it(self):
+        self.mine.append("worked", {"item": "item-1", "epoch": 3, "seconds": DEFAULT_CONSTANTS["item_working_clock_s"] + 1})
+        row, = self.call("begin")[1]["blocked"]
+        self.assertEqual((row["item"], row["owner"], row["due"]), ("item-1", "change", False))
+        self.assertIn("item_working_clock_s", row["why"])
+        self.mono += 60
+        self.call("finish")
+        self.assertEqual(len(self.worked()), 1)
+        self.call("begin")
+        self.assertEqual([r.body["from"] for r in self.mine.records(HOST) if r.kind == "item" and r.body["state"] == "blocked"], ["implementing"])
+        self.assertEqual(sum(r.kind == "look" for r in self.mine.records(HOST)), 1)
+
+    def test_a_session_killed_between_the_charge_and_the_mark_charges_once(self):
+        self.call("begin")
+        self.step()
+        self.mono += 600
+        with mock.patch.object(tick, "_set_mark", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.call("finish")
+        self.mono += 5
+        self.call("begin")
+        self.assertEqual(self.worked(), [("item-1", 3, 600)])
+        self.step()
+        self.mono += 30
+        self.call("finish")
+        self.assertEqual(self.worked(), [("item-1", 3, 600), ("item-1", 3, 30)])
+
+    def test_a_tick_that_began_with_no_record_of_this_host(self):
+        self.call("begin")
+        self.state.write("tick-mark", {**self.state.read("tick-mark"), "newest": None})
+        self.mono += 60
+        self.call("finish")
+        self.assertEqual(self.worked(), [("item-1", 3, 30), ("item-2", 1, 30)])
+
+    def test_the_ledger_is_read_once_for_every_item(self):
+        read = []
+        with mock.patch.object(LedgerView, "with_own", lambda view, ledger, real=LedgerView.with_own: read.append(1) or real(view, ledger)):
+            self.call("begin")
+            few = len(read)
+            for n in range(3, 9):
+                self.assign(item=f"item-{n}", epoch=1)
+                self.item(f"item-{n}", 1)
+            self.mine.push()
+            self.call("begin")
+        self.assertEqual(len(read), 2 * few)
+
+    def test_a_limit_that_cannot_be_read_ends_no_tick(self):
+        for exc in (tick.Refused("no"), ValueError("no"), OSError("no"), GitError(("fetch",), None, "no")):
+            with mock.patch.object(tick, "Items", side_effect=exc):
+                self.assertEqual(self.call("begin")[1]["state"], "go")
+
+    def test_an_item_that_cannot_be_read_keeps_no_other_from_its_limit(self):
+        self.mine.append("item", {"item": "item-1", "epoch": 3, "state": 5})
+        self.mine.append("worked", {"item": "item-2", "epoch": 1, "seconds": 10**6})
+        self.assertEqual([row["item"] for row in self.call("begin")[1]["blocked"]], ["item-2"])
+
+    def test_begin_blocks_nothing_that_this_host_has_not_planned(self):
+        self.mine.append("worked", {"item": "item-1", "epoch": 3, "seconds": 10**6})
+        self.assign(epoch=4)
+        self.assertEqual(self.call("begin")[1]["blocked"], [])
+        self.assertNotIn("blocked", [r.body["state"] for r in self.mine.records(HOST) if r.kind == "item"])
+
+    def test_a_mark_of_an_odd_shape_charges_nothing(self):
+        for odd in ({"schema": 2}, {"mono": "x"}, {"names": 5}, {"doing": {"item": 5}}, {"newest": 5}, {"open": 1}):
+            self.call("begin")
+            self.state.write("tick-mark", {**self.state.read("tick-mark"), **odd})
+            self.mono += 60
+            self.call("finish")
+            self.assertEqual(self.worked(), [], odd)
 
 
 class FinishTests(TickCase):
@@ -257,6 +503,22 @@ class FinishTests(TickCase):
         self.assertEqual(self.ticks().doing, ticks.Doing("own-build", "item-1", self.mono, self.mono + 600))
         self.call("finish")
         self.assertIsNone(self.ticks().doing)
+
+    def test_a_second_declaration_needs_something_new(self):
+        self.mine.append("gate", {"item": "item-1", "epoch": 3, "gate": "suites", "head": "a" * 40, "result": "fail", "why": ""})
+        said = ("--kind", "own-build", "--item", "item-1", "--seconds", "600")
+        self.assertEqual(self.call("declare", *said), (0, {"state": "declared"}))
+        self.mine.append("gate", {"item": "item-1", "epoch": 3, "gate": "suites", "head": "a" * 40, "result": "fail", "why": "again"})
+        self.mono += 50
+        code, got = self.call("declare", *said)
+        self.assertEqual((code, got["state"], self.ticks().doing.until), (1, "refused", 1600.0))
+        self.call("finish")
+        self.assertEqual(self.call("declare", *said)[1]["state"], "refused")
+        self.assertIsNone(self.ticks().doing)
+        self.next_session()
+        self.assertEqual(self.call("declare", *said, token="c" * 32)[1]["state"], "refused")
+        self.mine.append("gate", {"item": "item-1", "epoch": 3, "gate": "suites", "head": "b" * 40, "result": "fail", "why": ""})
+        self.assertEqual(self.call("declare", *said, token="c" * 32)[1]["state"], "declared")
 
     def test_a_declaration_has_bounds_and_kinds(self):
         for argv in (("--kind", "wait", "--item", "i", "--seconds", "60"), ("--kind", "own-build", "--item", "i", "--seconds", "0"),
