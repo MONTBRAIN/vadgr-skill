@@ -39,7 +39,7 @@ class SkillFileTests(unittest.TestCase):
     def test_every_flag_of_it_is_one_that_some_script_knows(self):
         helps = ""
         for script, words in (("supervisor/tick.py", ("begin", "declare", "finish", "wait")), ("supervisor/work.py", ("resume", "inherit")),
-                              ("supervisor/ask.py", ("findings",)), ("effects/run.py", ("do",))):
+                              ("supervisor/ask.py", ("findings",)), ("effects/run.py", ("do",)), ("gates/items.py", ("look",))):
             for word in words:
                 helps += subprocess.run([sys.executable, "-B", str(SKILL / script), word, "--help"], capture_output=True, text=True,
                                         timeout=60).stdout

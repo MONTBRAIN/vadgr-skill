@@ -36,6 +36,10 @@ Then repeat this tick, for as long as the answers let you:
    - `go`: read its answer. A `reconciled` entry that is `blocked` or `refused` is work that
      waits for a person: do not repeat it. One that is `failed` or `waiting` is tried again
      by the runner itself, later each time: do not repeat it either.
+     For each thing in `blocked`, look at its cause before anything else. When it is gone, move the
+     item back to the state that it was in, or run the cell again. When it is still there, record
+     `PY SKILL/gates/items.py look --item <id> --found <text>`, with `--cell <id>` for a cell, as
+     `SKILL/ITEM.md` says. It is due again an hour later.
 2. `PY SKILL/supervisor/work.py list`. For each worktree that is `lost`, run
    `work.py abandon --key <key>`: the item is another host's. When an item is new to you and its
    epoch is above 1, `work.py inherit --item <id>` names the places of the earlier work. For each

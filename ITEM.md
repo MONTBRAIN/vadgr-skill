@@ -10,6 +10,14 @@ gate passes.**
 --head <commit>` moves it and answers with what is missing. A move back, and to `blocked`, needs
 `--why`.
 
+When an item or a cell that you block waits for a hand that only the owner has, say it at once:
+`items.py look --item <id> --cell <id> --found <text> --owner <word>`, without `--cell` for the item
+itself. The words are `phone`, a phone or a device to connect; `prompt`, a protected prompt of the
+system; `account`, an account that needs the owner's identity; and `change`, one that only the owner
+may make. The owner reads your `--found` on a telephone, so say in one short line what to do. Give no
+`--owner` for what another host, a service or you can end. A `blocked` item that came to you from
+another host needs `plan` first, and then you can look at it or move it.
+
 ## `planned`
 
 `SKILL/gates/items.py plan --item <id> --epoch <n>` starts it: the assignment names its iteration,

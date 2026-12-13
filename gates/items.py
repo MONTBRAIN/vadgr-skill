@@ -3,6 +3,7 @@ JSON answer on standard output; exit 0 only when what was asked holds.
 
     items.py plan --item <id> --epoch <n> --phase <n> --iteration <n> --repo <owner/name> --minor <v>
     items.py move --item <id> --to <state> [--head <commit>] [--why <text>]
+    items.py look --item <id> [--cell <id>] --found <text> [--owner phone|prompt|account|change]
     items.py show --item <id>
     each with --nonce <n> --token <t>
 """
@@ -20,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from commands import host as H  # noqa: E402
 from commands.machine_lock import host_platform  # noqa: E402
+from commands.screen import ascii_only  # noqa: E402
 from commands.view import LedgerView  # noqa: E402
 from effects.branches import item_id_problem  # noqa: E402
 from gates.findings import still_open  # noqa: E402
@@ -27,6 +29,7 @@ from gates.mode import digest  # noqa: E402
 from ledger.control import MODE  # noqa: E402
 from ledger import gitcmd  # noqa: E402
 from ledger.store import PushOutcome  # noqa: E402
+from supervisor.blocked import OWNER, blocked  # noqa: E402
 from supervisor.config import Config, read_config  # noqa: E402
 from supervisor.plan import values  # noqa: E402
 from supervisor.tokens import main_problem  # noqa: E402
@@ -53,6 +56,8 @@ STEPS = ("analyze", "red", "plan", "implement")
 BY_ANOTHER = {"code-review"}
 # Of a Fable session, which its record names.
 BY_FABLE = {"design-review", "code-review"}
+# A telephone shows what a look found.
+_FOUND = 120
 _HEAD = re.compile(r"\A[0-9a-f]{40}\Z")
 
 
@@ -134,6 +139,20 @@ class Items:
             raise Refused(f"the ledger push is {outcome.value}")
         return {"result": "done", "step": step}
 
+    def look(self, name: str, cell: str, found: str, owner: str) -> dict:
+        """What this host found of the cause of something that it has blocked."""
+        if not found:
+            raise Refused("a look says what it found")
+        me = self.host.host_id
+        rows = blocked([r for r in self.records if r.host != me] + self.host.ledger.records(me), me)
+        if not any((row.item, row.cell) == (name, cell) for row in rows):
+            raise Refused(f"this host has not blocked {f'{cell} of {name}' if cell else name}")
+        self.host.ledger.append("look", {"item": name, "epoch": current(self.records, name).epoch, "cell": cell, "found": found, "owner": owner})
+        outcome = self.host.ledger.push()
+        if outcome is not PushOutcome.PUSHED:
+            raise Refused(f"the ledger push is {outcome.value}")
+        return {"result": "done", "found": found}
+
     def move(self, name: str, to: str, head: str, why: str) -> dict:
         item = current(self.records, name)
         if item is None:
@@ -177,7 +196,7 @@ class Items:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="gates/items.py")
     sub = parser.add_subparsers(dest="what", required=True)
-    made = {name: sub.add_parser(name) for name in ("plan", "move", "step", "show")}
+    made = {name: sub.add_parser(name) for name in ("plan", "move", "step", "look", "show")}
     for p in made.values():
         p.add_argument("--home", type=Path, default=H.default_home())
         for name in ("item", "nonce", "token"):
@@ -185,6 +204,9 @@ def main(argv: list[str]) -> int:
     made["plan"].add_argument("--epoch", required=True, type=int)
     made["step"].add_argument("--name", required=True, choices=STEPS)
     made["step"].add_argument("--note", required=True)
+    made["look"].add_argument("--cell", default="")
+    made["look"].add_argument("--found", required=True)
+    made["look"].add_argument("--owner", default="", choices=OWNER)
     made["move"].add_argument("--to", required=True)
     made["move"].add_argument("--head", default="")
     made["move"].add_argument("--why", default="")
@@ -204,6 +226,8 @@ def main(argv: list[str]) -> int:
             got = work.plan(args.item, args.epoch)
         elif args.what == "move":
             got = work.move(args.item, args.to, args.head, " ".join(args.why.split()))
+        elif args.what == "look":
+            got = work.look(args.item, args.cell, ascii_only(" ".join(args.found.split()))[:_FOUND], args.owner)
         elif args.what == "step":
             got = work.step(args.item, args.name, " ".join(args.note.split()))
         else:

@@ -100,7 +100,7 @@ class BlockedTests(unittest.TestCase):
     def test_a_record_that_cannot_be_read_hides_no_other(self):
         good = assigned(), stuck(), assigned("i2"), item("i2"), ask(name="i2"), cell("A", "blocked", name="i2")
         for odd in (rec("obligation", {}, MAC, opaque=True), rec("obligation", {"host": MAC, "item": "i1"}), rec("item", {"item": "i3", "state": 5}),
-                    rec("assignment", {"item": 5}), rec("look", {}), rec("cell", {"item": "i3"}), rec("item", {"item": ["i1"]}),
+                    rec("assignment", {"item": 5}), rec("look", {}), rec("cell", {"item": "i3"}), rec("cell", {}), rec("cell", {}, opaque=True), cell(name=5), rec("item", {"item": ["i1"]}),
                     rec("judgement", {"what": "reassign", "id": "x", "host": ["h"]})):
             with self.subTest(odd.body):
                 self.assertEqual(len(self.rows(*good, odd)), 4)

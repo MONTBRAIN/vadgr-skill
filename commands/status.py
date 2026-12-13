@@ -14,9 +14,10 @@ from commands import expiry, screen, work  # noqa: E402
 from commands.level import ceiling_words  # noqa: E402
 from commands.view import Halt  # noqa: E402
 from commands.views import blocked, item_words, named_thing, owed_line, owed_rows, owes_in  # noqa: E402
+from fleet.judge import retired  # noqa: E402
 from gates.lessons import still_open  # noqa: E402
 from gates.reviewed import lines as review_lines  # noqa: E402
-from supervisor import hosted  # noqa: E402
+from supervisor import blocked as waiting, hosted  # noqa: E402
 from ledger.control import CEILING, ceiling_of  # noqa: E402
 from ledger.records import Record  # noqa: E402
 from ledger.lease import newest, place  # noqa: E402
@@ -155,6 +156,7 @@ def gather(view) -> Status:
     # The soonest first, and what nobody could read last.
     ends.sort(key=lambda e: (e[0] is None, e[0] or 0))
     needs, phone = _phone_says(view, host_map, now)
+    needs += _waits(everything, works)
     # The brake of the newest record; "-" says the oracle has never computed one.
     ceiling, today = f"{ceiling_words(ceiling_of(view.control_text(CEILING)))}, {shown(newest(everything))}", now.strftime("%Y-%m-%d")
     return Status(view.halted(), hosts, needs + [line for _, line in ends] + _fleet_says(view, host_map),
@@ -175,6 +177,13 @@ def _phone_says(view, host_map: dict, now) -> tuple[list[str], str | None]:
         age, _ = screen.age_of(said[-1:], now)
         return [f"phone: {why}" + (f" {screen.ago(age)}" if age is not None else "")], None
     return [], f"phone {holder_words(body, screen.short)}"
+
+
+def _waits(records: list[Record], works: list[work.Work]) -> list[str]:
+    """What waits for a hand that only the owner has. Nobody can end one of a retired host."""
+    name_of, gone = {w.item: item_words(w)[0] for w in works}, retired(records)
+    return [f"{name_of.get(row.item, row.item)}{f' {row.cell}' if row.cell else ''}: {row.why}"
+            for row in waiting.blocked(records) if row.owner and row.host not in gone]
 
 
 def _fleet_says(view, host_map: dict) -> list[str]:
