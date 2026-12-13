@@ -24,7 +24,7 @@ def answer(code: int, out="", why="") -> Call:
 
 
 def fixed(call: Call):
-    return lambda args, timeout_s: call
+    return lambda args, timeout_s, cwd=None: call
 
 
 TAILNET = {"BackendState": "Running",

@@ -13,9 +13,11 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from commands.procs import Tree
+from verify.verdict import MODEL
 
 _TOOL_TIMEOUT_S = 20
 _PING_TIMEOUT_S = 5
+_MODEL_TIMEOUT_S = 180
 
 
 @dataclass(frozen=True)
@@ -147,6 +149,21 @@ def agent(run: Run) -> Probe:
     if call.code == 0 and obj.get("loggedIn") is True:
         return Probe("pass", "")
     return Probe("fail", "the agent is not logged in")
+
+
+def fable(run: Run, empty: str | None = None) -> Probe:
+    """One small paid question, asked from an empty folder: what answered it is in the answer."""
+    call = run(["claude", "-p", "Answer with the one word: ready", "--model", "fable", "--output-format", "json",
+                "--no-session-persistence", "--strict-mcp-config", "--tools", ""], _MODEL_TIMEOUT_S, cwd=empty)
+    if call.code is None:
+        return Probe("fail", call.why)
+    obj = _object(call.out) or {}
+    used = obj.get("modelUsage")
+    if call.code != 0 or obj.get("is_error") is not False or not isinstance(used, dict):
+        return Probe("fail", "the model service gave no answer")
+    if len(used) != 1 or not MODEL.fullmatch(next(iter(used))):
+        return Probe("fail", "this login cannot use Fable")
+    return Probe("pass", "")
 
 
 def _read(conn: socket.socket, size: int) -> bytes:

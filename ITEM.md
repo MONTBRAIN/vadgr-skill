@@ -25,14 +25,20 @@ for `iteration`, `pairing`, `design-documents` and `research-date`.
 ## `designed`
 
 `PY SKILL/gates/review.py ask --gate design-review --key <worktree> --duration <s>`, and later
-`take --review <id>`. Answer each finding: `close --key <worktree> --finding <id>` with `--fix <commit>`,
-or with `--reply <text>` when nothing needs to change. `design-review` passes for one head: a fix
-is reviewed again. Then push your design working branch. Give that commit also to the design
-branch, which `--pull design` answers as `pull_branch`, and open the design pull request from it.
-Its head owner is the owner of the documents. Then `PY SKILL/gates/delivery.py owner-design
---item <id> --head <commit> --pr <n>`. In an A iteration it passes only on the owner's approving
-review of that exact head: until he writes one, it is refused, and you wait for him. In a B
-iteration it passes and says so.
+`take --review <id>`. Answer each finding: `close --key <worktree> --finding <id>` with `--fix
+<commit>`, or with `--reply <text>` when nothing needs to change. `design-review` passes for
+one head: a fix is reviewed again. A review runs on Fable. On `again`, ask once more, three
+times in all for one gate and head. After the third, or on `blocked`, move the item to
+`blocked` with the last `why`.
+
+Then push your design working branch. Give that commit also to the design branch, which `--pull
+design` answers as `pull_branch`, and open the design pull request from it. Its head owner is
+the owner of the documents. Say there that it was reviewed: `PY SKILL/effects/run.py do
+submit-review` with that pull request, its head, this host, and the `gate`, the count of
+`findings` and the `model` that `take` answered. Then `PY SKILL/gates/delivery.py owner-design
+--item <id> --head <commit> --pr <n>`. In an A iteration it passes only on the owner's
+approving review of that exact head: until he writes one, it is refused, and you wait for him.
+In a B iteration it passes and says so.
 
 ## `implementing`
 
@@ -118,7 +124,9 @@ another host.
 - `cells`: run the parts in `left` there, and `cells.py record --id <id>` each. On WSL first
   `PY SKILL/obligations/archive.py fetch --id <id>`, and test that archive with `--artifact <sha256>`.
 - `wsl-archive`: `archive.py build --id <id>`.
-- `code-review` and `closing`: `review.py ask --gate <it> --id <id>`, and `take`.
+- `code-review` and `closing`: `review.py ask --gate <it> --id <id>`, and `take`. Ask as often as for
+  a `design-review`, and then leave it. After a `code-review` that passed, `submit-review` as for
+  the design, with `--request <id>` in place of `--item` and `--epoch`.
 
 ## A lesson
 

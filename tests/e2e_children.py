@@ -40,9 +40,9 @@ class ChildCli(CheapCli):
         super().__init__(run)
         self._home = home
 
-    def start(self, prompt, cwd):
+    def start(self, prompt, cwd, more=()):
         if "--child" not in prompt:
-            return super().start(prompt, cwd)
+            return super().start(prompt, cwd, more)
         token = prompt.rpartition(" ")[2]
         (self._home / "found.txt").write_text("the one finding", encoding="utf-8")
         command = (f'"{Path(sys.executable).as_posix()}" "{(SKILL / "supervisor" / "ask.py").as_posix()}" findings {token} '

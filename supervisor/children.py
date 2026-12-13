@@ -12,6 +12,7 @@ from supervisor.idle import IDLE_S, idle_for
 from supervisor.preflight import Verdict
 from supervisor.sessions import CHILD_KINDS, Entry, Sessions
 from supervisor.state import State
+from supervisor.transcript import models
 
 REQUESTS, ANSWERS, OUTCOMES, FINDINGS = "child-requests", "child-answers", "child-outcomes", "child-findings"
 NAME = re.compile(r"\A[0-9a-f]{32}\Z")
@@ -33,10 +34,16 @@ def outcome(home: Path, token: str) -> str | None:
     return (State(home).read(f"{OUTCOMES}/{token}") or {}).get("state")
 
 
+def answered(home: Path, token: str) -> list[str] | None:
+    """The models that answered in a child that is over, or None when nobody can say."""
+    found = (State(home).read(f"{OUTCOMES}/{token}") or {}).get("models")
+    return found if isinstance(found, list) and all(isinstance(m, str) for m in found) else None
+
+
 class Children:
     def __init__(self, home: Path, sessions: Sessions, *, preflight: Callable[[], Verdict], grace_s: float,
                  longest_s: float, monotonic: Callable[[], float]):
-        self._state, self._sessions, self._preflight = State(home), sessions, preflight
+        self._home, self._state, self._sessions, self._preflight = home, State(home), sessions, preflight
         self.grace_s, self.longest_s, self._monotonic = grace_s, longest_s, monotonic
         # This process started each of them, so its own clock measures them.
         self._since: dict[str, float] = {}
@@ -52,7 +59,9 @@ class Children:
         return "; ".join(left) or None
 
     def _over(self, entry: Entry, state: str) -> None:
-        self._state.write(f"{OUTCOMES}/{entry.token}", {"schema": 1, "state": state})
+        # It is over, so its transcript is whole. One that was never listed did nothing to read.
+        by = [] if entry.session_id is None else models(self._home, entry.session_id)
+        self._state.write(f"{OUTCOMES}/{entry.token}", {"schema": 1, "state": state, "models": by})
         self._sessions.close(entry)
         self._since.pop(entry.token, None)
 

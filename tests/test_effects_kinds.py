@@ -221,7 +221,7 @@ class PullRequestTests(KindCase):
         command = self.command("submit-review")
         self.assertIn("event=COMMENT", command)
         self.assertIn(f"commit_id={SHA}", command)
-        self.assertTrue(any(a.startswith("body=") and a.endswith("reviewing host: vadgr-win-01") for a in command))
+        self.assertIn("body=" + SAID, command)
 
 
 class TextTests(KindCase):

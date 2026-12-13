@@ -29,6 +29,7 @@ from ledger.records import Record  # noqa: E402
 from obligations import handoff, heads  # noqa: E402
 from obligations.owed import planned  # noqa: E402
 from supervisor import children, tokens  # noqa: E402
+from verify.verdict import MODEL  # noqa: E402
 
 REVIEWS, CLOSING = "reviews", "closing"
 _ID = re.compile(r"\A[0-9a-f]{32}\Z")
@@ -160,6 +161,13 @@ def _ran(text: str | None, ids: list[str]) -> dict:
     return {"result": got["result"], "ran": ran, "odd": got["answers"]["odd"]}
 
 
+def _fable(names: list[str]) -> str:
+    """The one Fable model that wrote all of it. What another one wrote cannot be told from the rest."""
+    if len(names) != 1 or not MODEL.fullmatch(names[0]):
+        raise ValueError(f"it is no review of one Fable model: {names}")
+    return names[0]
+
+
 def questions(gate: str) -> dict[str, str]:
     """The questions of one gate, by name, in their order. A gate that has none is a KeyError."""
     found = {name: text for (of, name), text in QUESTIONS.items() if of == gate}
@@ -248,9 +256,16 @@ class Session(Desk):
             return {"result": "live"}
         item, epoch, head = asked["item"], asked["epoch"], asked["head"]
         self.authorised(asked)
+        by: dict = {}
         try:
             if ended != "ended":
                 raise ValueError(f"the session was {ended}. {started.get('why', '')}".strip())
+            if asked["gate"] != CLOSING:
+                names = children.answered(self.args.home, started["token"])
+                if names is None:
+                    self._done(rid, asked)
+                    return {"result": "blocked", "why": "nobody can say which model answered that review"}
+                by = {"model": _fable(names)}
             text = self.state.read_text(f"{children.FINDINGS}/{started['token']}")
             rows = _read(text, asked["gate"], head)
             ran = _ran(text, asked["cells"]) if asked["gate"] == CLOSING else None
@@ -263,10 +278,10 @@ class Session(Desk):
                                    **{k: row[k] for k in ("kind", "title", "where", "detail", "observed", "on_demand")}})
                       for i, row in zip(ids, rows)),
                     ("gate", {"item": item, "epoch": epoch, "gate": asked["gate"], "head": head, "result": "pass",
-                              "why": f"{len(rows)} findings"}) if ran is None else
+                              "why": f"{len(rows)} findings", **by}) if ran is None else
                     ("closing", {"item": item, "epoch": epoch, "head": head, "qualified": asked["qualified"], "run": rid, **ran}))
         self._done(rid, asked)
-        return {"result": "pass" if ran is None else ran["result"], "head": head, "findings": ids}
+        return {"result": "pass" if ran is None else ran["result"], "gate": asked["gate"], "head": head, "findings": ids, **by}
 
     def _ended(self, started: dict | None) -> str | None:
         """How it ended, or None while it may run."""
@@ -332,7 +347,7 @@ def main(argv: list[str]) -> int:
     except (Unjudged, ValueError, KeyError, gitcmd.GitError, OSError) as exc:
         got = {"result": "error", "why": str(exc)}
     print(json.dumps(got))
-    return 1 if got["result"] in ("error", "again") else 0
+    return 1 if got["result"] in ("error", "again", "blocked") else 0
 
 
 if __name__ == "__main__":

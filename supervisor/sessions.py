@@ -21,6 +21,9 @@ BOOK = "session.json"
 _READ_TRIES, _READ_PAUSE_S = 20, 0.1
 MAIN_TOKEN = "main-token"
 CHILD_KINDS = ("review", "closing")
+# A helper that a session starts has a model of its own, and answers in a file of its own. The
+# option that takes a list is never the last one, or it would take the prompt too.
+REVIEW = ("--disallowedTools", "Agent,Task,Workflow", "--model", "fable")
 
 
 @dataclass(frozen=True)
@@ -190,12 +193,12 @@ class Sessions:
 
     # -- starting ----------------------------------------------------------------
 
-    def _start(self, entry: Entry, prompt: str) -> Entry | str:
+    def _start(self, entry: Entry, prompt: str, more: tuple[str, ...] = ()) -> Entry | str:
         # Before the start: a supervisor killed between the two leaves a token
         # that its successor can search for.
         self._add(entry)
         self.folder.mkdir(parents=True, exist_ok=True)
-        sid, why = self.cli.start(prompt, str(self.folder))
+        sid, why = self.cli.start(prompt, str(self.folder), more)
         return self._put(replace(entry, id=sid)) if sid is not None else why
 
     def _new(self, role: str, **more) -> Entry | None:
@@ -230,7 +233,7 @@ class Sessions:
         entry = self._new("child", kind=kind, duration_s=duration_s, item=item, brief=brief)
         if entry is None:
             return "the boot id cannot be read"
-        return self._start(entry, f"/vadgr resume --child {entry.token}")
+        return self._start(entry, f"/vadgr resume --child {entry.token}", REVIEW if kind == "review" else ())
 
     # -- watching ----------------------------------------------------------------
 

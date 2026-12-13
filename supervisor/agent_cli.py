@@ -55,8 +55,8 @@ class AgentCli:
                        r["state"] if isinstance(r.get("state"), str) else None, r["sessionId"] in live)
                 for r in rows.values()]
 
-    def start(self, prompt: str, cwd: str) -> tuple[str | None, str]:
-        call = self._run(["claude", "--bg", "--permission-mode", "bypassPermissions", prompt], _TIMEOUT_S, cwd=cwd)
+    def start(self, prompt: str, cwd: str, more: tuple[str, ...] = ()) -> tuple[str | None, str]:
+        call = self._run(["claude", "--bg", "--permission-mode", "bypassPermissions", *more, prompt], _TIMEOUT_S, cwd=cwd)
         if call.code != 0:
             return None, call.why or "the session did not start"
         found = _STARTED.search(call.out)

@@ -55,7 +55,8 @@ class Authority:
             return None
         if kind != "submit-review" or not found or found[0]["what"] != "code-review":
             return "this host was not asked for that"
-        if (fields["repo"], fields["head"], fields["host"]) != (found[0]["repo"], found[0]["head"], self._host):
+        if (fields["repo"], fields["head"], fields["host"], fields["gate"]) != (
+                found[0]["repo"], found[0]["head"], self._host, found[0]["what"]):
             return "that is not the review that this host was asked for"
         return None
 

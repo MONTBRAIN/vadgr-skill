@@ -438,12 +438,14 @@ def check_agent(run: probes.Run) -> list[str]:
     if login.result != "pass":
         reasons.append(login.why)
     # From an empty folder: the settings of the folder setup starts in could hide a connector
-    # that every other session shows.
+    # that every other session shows, or give the question another model.
     try:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as empty:
             call = run(["claude", "mcp", "list"], 2 * _API_TIMEOUT_S, cwd=empty)
+            if login.result == "pass" and (can := probes.fable(run, empty)).result != "pass":
+                reasons.append(can.why)
     except OSError:
-        call = probes.Call(None, "", "no empty folder")
+        return [*reasons, "there is no empty folder to ask the agent from"]
     if call.code != 0:
         reasons.append("the connectors of the agent login cannot be read")
     elif any(line.startswith("claude.ai") for line in call.out.splitlines()):
