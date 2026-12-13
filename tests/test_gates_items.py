@@ -124,6 +124,7 @@ class MoveTests(ItemCase):
             code, got = self.move("implementing")
             self.assertEqual((code, got["missing"]), (1, ["design-review"]), model)
         self.gate("design-review")
+        self.gate("design-review", model=None)                  # it says nothing, so it takes nothing back
         self.assertEqual(self.move("implementing")[0], 0)
 
     def test_a_B_pass_of_the_owner_holds_while_his_mode_record_stands(self):

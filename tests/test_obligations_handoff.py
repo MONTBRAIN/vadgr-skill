@@ -519,7 +519,9 @@ class RequestTests(HandoffCase):
 
     def test_another_gate_or_another_head_answers_no_review(self):
         self.request()
-        for body in ({"gate": "ci", "head": self.head}, {"gate": "code-review", "head": "f" * 40}):
+        model = {"model": "claude-fable-5-2"}
+        for body in ({"gate": "ci", "head": self.head, **model}, {"gate": "code-review", "head": "f" * 40, **model},
+                     {"gate": "code-review", "head": self.head}, {"gate": "code-review", "head": self.head, "model": "claude-opus-5-5"}):
             self.mac.ledger.append("gate", {"item": "item-1", "epoch": 4, "result": "pass", "why": "", **body})
         self.mac.ledger.push()
         self.assertEqual([r["what"] for r in self.mac.open()], ["code-review"])
