@@ -236,8 +236,9 @@ class OneHostTests(unittest.TestCase):
         self.assertIn("agent fail: ", text)
         self.assertNotIn("the-owner", text)
         with mock.patch.object(P, "answers", lambda run, node: P.Probe("fail", why)):
-            self.assertIn(f"silent: {why}", " ".join(self.one("macos-01").lines))
-        self.assertTrue(all(len(line) <= 40 for line in got.lines))
+            long = self.one("macos-01")
+        self.assertIn(f"silent: {why}", " ".join(long.lines))
+        self.assertTrue(all(len(line) <= 40 for line in got.lines + long.lines))
 
     def test_another_host_is_asked_alone_and_none_of_its_connectors(self):
         got = self.one("macos-01")
@@ -272,6 +273,7 @@ class OneHostTests(unittest.TestCase):
         view = FakeView(records={"vadgr-macos-01": [record("vadgr-macos-01", "phone", 30, said)]})
         got = self.one("macos-01", FakeRun(here="M2", peers=[node("M1", 1)]), view, phone=P.Probe("fail", "no device"), platform="macos")
         self.assertEqual(got.lines[-2:], ["phone fail: no device", "phone held linux-01 M-PAIR-1"])
+        self.assertEqual(got.facts["phone_holder"], "held linux-01 M-PAIR-1")
         for name, run, platform in (("macos-01", None, "windows"), ("win-01", None, "windows")):
             called = []
             with mock.patch.object(N, "host_platform", lambda: platform):
@@ -282,12 +284,18 @@ class OneHostTests(unittest.TestCase):
         view = FakeView(halt=Halt("O", "stop"), records={"vadgr-macos-01": [record("vadgr-macos-01", "event", 0, at="soon")]})
         got = self.one("macos-01", view=view)
         self.assertEqual((got.lines[0], got.lines[-1]), ("HALT by O: stop", "its newest record has no time"))
+        self.assertEqual((got.facts["halt"], got.facts["phone_holder"]), ({"who": "O", "why": "stop"}, None))
 
     def test_a_name_that_is_no_host_lists_them(self):
         got = self.one("mac")
         self.assertEqual(got.code, 1)
         self.assertEqual(" ".join(got.lines), "mac is no host. Hosts: win-01, wsl-01, linux-01, macos-01")
         self.assertEqual(self.run.pinged, [])
+
+    def test_a_whole_id_is_before_a_short_name(self):
+        hosts = [host("vadgr-vadgr-x", "m1", "windows", (20000, 20099)), host("vadgr-x", "m2", "linux", (20000, 20099))]
+        self.assertEqual([self.one(name, view=FakeView(host_map(hosts))).facts.get("host_id")
+                          for name in ("vadgr-x", "vadgr-vadgr-x", "x")], ["vadgr-x", "vadgr-vadgr-x", "vadgr-x"])
 
     def test_the_facts_are_the_same(self):
         got = self.one("win-01", FakeRun(peers=ALL, login="x"))

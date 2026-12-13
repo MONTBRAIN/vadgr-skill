@@ -12,6 +12,7 @@ from tests.test_toolchain import Machine
 
 from commands import check, machine_lock, setup
 from commands.admission import Outcome
+from revival import units
 from supervisor.pairs import PairStore, SkillClone
 
 NAMES = ["identity", "credentials and protections", "the tailnet", "common toolchain", "profile toolchain",
@@ -33,6 +34,9 @@ class CheckCase(StepsCase):
         self.outcomes = [Outcome("package", "pass", "")]
         code, out = self.run_setup()
         self.assertEqual(code, 0, out)
+        self.flutter = self.home / "tools" / "flutter" / "bin" / "cache" / "flutter.version.json"
+        self.flutter.parent.mkdir(parents=True)
+        self.flutter.write_text('{"flutterVersion": "3.44.0"}', encoding="utf-8")
 
     def check(self, *extra, platform="windows", hostname="M1") -> tuple[int, dict[int, tuple[str, list[str]]]]:
         out = io.StringIO()
@@ -105,12 +109,29 @@ class CheckTests(CheckCase):
         self.assertEqual(steps[2][0], "refused")
         self.assertEqual({steps[n][0] for n in (1, 3, 4, 5, 6, 7, 8, 9, 10)}, {"pass"})
 
+    def test_an_agent_that_is_not_logged_in(self):
+        self.admitted()
+        self.machine.github.agent = {"loggedIn": False}
+        self.only(2, "refused", "not logged in")
+
+    def test_the_connectors_of_another_account_are_neither_judged_nor_changed(self):
+        # With a login that is not the agents', the settings can be the owner's own.
+        path = self.user / ".claude" / "settings.json"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("{}", encoding="utf-8")
+        self.machine.github.scopes = "repo"
+        self.assertNotEqual(self.run_setup()[0], 0)
+        self.assertEqual(path.read_text(encoding="utf-8"), "{}")
+        _, steps = self.check()
+        self.assertEqual(steps[2][0], "refused")
+        self.assertNotIn("connectors", " ".join(steps[2][1]))
+
     def test_the_tailnet_is_read_and_never_joined(self):
         self.admitted()
         (self.home / "credentials").mkdir(parents=True)
         (self.home / "credentials" / "tailscale.key").write_text("k", encoding="utf-8")
         self.machine.joined = False
-        self.only(3, "refused", "")
+        self.only(3, "refused", "NeedsLogin")
         self.assertEqual(self.machine.upped, [])
         self.machine.joined, self.machine.node = True, "OTHER"
         self.only(3, "refused", "name on the tailnet")
@@ -123,6 +144,34 @@ class CheckTests(CheckCase):
                 self.only(step, "blocked", tool)
                 self.assertIn("winget install", " ".join(self.out))
                 self.assertEqual(self.machine.machine.ran, [])
+
+    def test_flutter_is_read_and_never_started(self):
+        # Its command fetches an SDK on its first run, and locks its folder on each.
+        self.admitted()
+        seen = []
+        run, self.machine.machine = self.machine.machine, lambda args, timeout_s: seen.append(args) or run(args, timeout_s)
+        self.assertEqual(self.check()[0], 0)
+        self.assertTrue(seen)
+        self.assertFalse([args for args in seen if "flutter" in args[0]])
+        self.machine.machine = run
+        for text, why in (('{"flutterVersion": "3.43.9"}', "needs ==3.44.0"), ("{", "is not installed"), ("[]", "is not installed"),
+                          ("{}", "is not installed"), ('{"flutterVersion": 5}', "gives no version"), (None, "is not installed")):
+            with self.subTest(text):
+                self.flutter.unlink() if text is None else self.flutter.write_text(text, encoding="utf-8")
+                self.only(6, "blocked", f"flutter {why}")
+
+    def test_the_constants_are_read_from_the_control_branch_itself(self):
+        self.admitted()
+        for text in ("{", "{}", None):
+            with self.subTest(text):
+                path = self.owner / "constants.json"
+                held = path.read_bytes()
+                path.unlink() if text is None else path.write_text(text, encoding="utf-8")
+                self.publish()
+                self.only(7, "refused", "constants.json on the control branch is missing or not valid")
+                path.write_bytes(held)
+                self.publish()
+        self.assertEqual(self.check()[0], 0)
 
     def test_each_part_of_step_7(self):
         self.admitted()
@@ -160,6 +209,7 @@ class CheckTests(CheckCase):
                     self.assertEqual(steps[7][0], "refused")
                     self.assertIn(text, " ".join(steps[7][1]))
                     self.assertEqual(len(steps), 10)
+                    self.assertTrue(all(line.startswith("  - ") or line[0].isdigit() for line in self.out), self.out)
                 finally:
                     mend()
         self.assertEqual(self.check()[0], 0)
@@ -184,11 +234,13 @@ class CheckTests(CheckCase):
                 path.unlink()
                 self.only(8, "blocked", text)
                 path.write_bytes(held)
-        settings = self.home / "agent" / ".claude" / "settings.json"
-        held = settings.read_bytes()
-        settings.write_text("{}", encoding="utf-8")
-        self.only(8, "blocked", "the hook")
-        settings.write_bytes(held)
+        settings, book = self.home / "agent" / ".claude" / "settings.json", PairStore(self.home, SkillClone(self.skill))._state.path("pairs")
+        for path, text, why in ((settings, "{}", "the hook"), (settings, '{"hooks": {}}', "the hook"), (book, "{", "the record of the pairs")):
+            with self.subTest(text):
+                held = path.read_bytes()
+                path.write_text(text, encoding="utf-8")
+                self.only(8, "blocked", why)
+                path.write_bytes(held)
         self.read_back = "the revival unit is not there: gone"
         self.only(8, "blocked", "the revival unit is not there: gone")
 
@@ -196,6 +248,8 @@ class CheckTests(CheckCase):
         self.admitted()
         link = self.home / "agent" / ".claude" / "skills" / "vadgr"
         link.rmdir() if LOCK_PLATFORM == "windows" else link.unlink()
+        self.only(8, "blocked", "the skill is not linked")
+        units.link_skill(self.home, self.owner)
         self.only(8, "blocked", "the skill is not linked")
 
     def test_a_host_that_the_ledger_does_not_know(self):
@@ -221,7 +275,7 @@ class CheckTests(CheckCase):
     def test_no_refusal_hides_a_later_fault(self):
         code, steps = self.check()
         self.assertEqual(code, 1)
-        self.assertEqual({n for n, (s, _) in steps.items() if s == "pass"}, {3, 4, 5, 6})
+        self.assertEqual({n for n, (s, _) in steps.items() if s == "pass"}, {3, 4, 5})
         self.assertEqual(len(steps), 10)
 
     def test_without_the_signed_settings_the_clones_are_not_guessed(self):
@@ -239,12 +293,14 @@ class CheckTests(CheckCase):
 
 class NothingChangesTests(CheckCase):
     def same(self):
-        before = self.files(self.home) if self.home.exists() else None, self.files(self.user), self.files(self.hub)
+        def seen():
+            owner = {name: held for name, held in self.files(self.owner).items() if not name.startswith(".git")}
+            return self.files(self.home) if self.home.exists() else None, self.files(self.user), self.files(self.hub), owner
+        before = seen()
         forks, records = list(self.fork_calls), list(self.units)
         self.machine.machine.ran.clear()
         result = self.check()
-        after = self.files(self.home) if self.home.exists() else None, self.files(self.user), self.files(self.hub)
-        for a, b in zip(before, after):
+        for a, b in zip(before, seen()):
             self.assertEqual(a, b)
         self.assertEqual((self.fork_calls, self.units), (forks, records))
         self.assertEqual((self.machine.machine.ran, self.machine.upped, self.machine.machine.fetched), ([], [], []))
