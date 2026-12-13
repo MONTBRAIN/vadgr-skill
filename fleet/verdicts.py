@@ -90,7 +90,7 @@ def owes(records: list[Record], host: str) -> bool:
             if now.state == "proving":
                 hosts = {r.body["host"] for r in its if r.kind in ("obligation", "request") and not r.opaque
                          and isinstance(r.body.get("host"), str)} - {host}
-                if not any(b["item"] == item for other in hosts for b in _left(records, other)):
+                if not any(b["item"] == item for other in sorted(hosts) for b in _left(records, other)):
                     return True
         return False
     except (ValueError, KeyError):
