@@ -190,6 +190,28 @@ class StallTests(HostedCase):
         self.assertEqual([c for c, _ in self.raised], [f"workflow {A}", f"workflow {B}"])
         self.assertEqual(len(self.kept("hosted")), 1)
 
+    def test_the_second_one_is_told_alone_while_the_first_lasts(self):
+        self.success(A, NOW - timedelta(hours=3))
+        self.step()
+        self.success(B, NOW - timedelta(hours=4))
+        self.step()
+        self.assertEqual([c for c, _ in self.raised], [f"workflow {A}", f"workflow {B}"])
+        self.assertEqual(sorted(self.kept("hosted")[-1]["stalled"]), [A, B])
+
+    def test_a_record_of_this_host_that_cannot_be_read_is_none(self):
+        self.ledger = [Record("t", ME, "hosted", at(NOW), {"stalled": STALL}, schema=9, opaque=True)]
+        self.success(A, NOW - timedelta(hours=3))
+        self.step()
+        self.assertEqual((len(self.kept("hosted")), len(self.raised)), (2, 1))
+
+    def test_a_new_one_after_a_success_that_was_not_read_is_told(self):
+        self.success(A, NOW - timedelta(hours=3))
+        self.step(60 * 6)
+        self.success(B, self.api.now)
+        self.success(A, self.api.now - timedelta(hours=4))
+        self.step()
+        self.assertEqual((len(self.kept("hosted")), [c for c, _ in self.raised]), (2, [f"workflow {A}"] * 2))
+
     def test_another_hosts_stall_is_not_this_ones(self):
         self.theirs = [Record("t", OTHER, "hosted", at(NOW), {"stalled": STALL})]
         self.success(A, NOW - timedelta(hours=3))
@@ -244,7 +266,7 @@ class StallTests(HostedCase):
 
     def test_a_repository_that_is_not_seen_is_a_fault_told_at_each_step(self):
         self.api.answers[f"repos/{DOCS}"] = 404
-        self.assertIsNotNone(self.step(1))
+        self.assertIn(f"{DOCS}: ", self.step(1))
         asked = len(self.api.asked)
         self.assertIsNotNone(self.step(1))
         self.assertEqual((len(self.api.asked), self.ledger), (asked, []))
@@ -303,6 +325,64 @@ class CostTests(HostedCase):
         self.step()
         self.assertEqual((len(self.kept("reviews")), self.downloaded), (1, [1]))
 
+    def test_a_record_that_fails_at_the_change_of_day_loses_no_cost(self):
+        self.inputs(1)
+        self.verdicts((1, "2026-12-13T10:00:00Z", 0.5))
+        self.step(60 * 12 + 5)
+        self.inputs(1, day="2026-12-14")
+        self.verdicts((3, "2026-12-14T00:01:00Z", 4), (2, "2026-12-13T23:58:00Z", 2), (1, "2026-12-13T10:00:00Z", 0.5))
+        for name in H.FILES:
+            self.success(name, self.api.now)
+        write = self.chore._record
+        for fails in (1, 2):              # the first day's record, then the second's
+            left = [fails]
+
+            def some(kind, body):
+                left[0] -= 1
+                if not left[0]:
+                    raise OSError("no clone")
+                write(kind, body)
+            self.chore._record = some
+            self.assertIn("no clone", self.step())
+            self.chore = self.new()
+        self.assertIsNone(self.step())
+        self.assertEqual([(b["day"], b["usd"]) for b in self.kept("reviews")], [("2026-12-13", 0.5), ("2026-12-13", 2.5), ("2026-12-14", 4)])
+
+    def test_a_cost_with_no_input_counted_is_recorded(self):
+        self.inputs(0)
+        self.verdicts((1, "2026-12-13T00:01:00Z", 1))
+        self.step(60 * 12 + 5)
+        self.verdicts((2, "2026-12-13T23:58:00Z", 2), (1, "2026-12-13T00:01:00Z", 1))
+        for name in H.FILES:
+            self.success(name, self.api.now)
+        self.step()
+        self.assertEqual([(b["day"], b["usd"]) for b in self.kept("reviews")], [("2026-12-13", 1), ("2026-12-13", 3)])
+
+    def test_the_first_cost_of_a_day_that_is_over_is_recorded_alone(self):
+        State(self.home).write(H.BOOK, {"schema": 1, "runs": {"1": ["2026-12-12", None]}})
+        self.verdicts((2, "2026-12-12T23:58:00Z", 2))
+        self.step()
+        self.step()
+        self.assertEqual(self.kept("reviews"), [{"day": "2026-12-12", "usd": 2}])
+
+    def test_a_day_whose_files_expired_keeps_its_cost(self):
+        State(self.home).write(H.BOOK, {"schema": 1, "runs": {"1": ["2026-12-01", 1]}})
+        self.theirs = [Record("t", OTHER, "reviews", "2026-12-01T23:00:00Z", {"day": "2026-12-01", "inputs": 9, "cap": 40, "usd": 30})]
+        self.verdicts(self.artifact(2, "2026-12-01T10:00:00Z", expired=True))
+        self.step()
+        self.assertEqual(self.kept("reviews"), [])
+
+    def test_another_hosts_clock_ahead_writes_no_record_at_each_reading(self):
+        self.cap = 2
+        self.theirs = [Record("t", OTHER, "reviews", at(NOW + timedelta(hours=3)), {"day": "2026-12-13", "inputs": 1, "cap": 2, "usd": 0})]
+        self.inputs(2)
+        for _ in range(4):
+            self.step()
+        self.assertEqual((len(self.kept("reviews")), len(self.raised)), (1, 1))
+        self.inputs(3)
+        self.step()
+        self.assertEqual((len(self.kept("reviews")), len(self.raised)), (2, 1))
+
     def test_a_late_verdict_is_added_to_its_own_day(self):
         self.cap = 2
         self.inputs(1)
@@ -332,12 +412,20 @@ class CostTests(HostedCase):
 
     def test_one_with_no_cost_is_not_read_twice(self):
         self.inputs(4)
-        self.verdicts((4, "2026-12-13T10:00:00Z", None), (3, "2026-12-13T10:00:00Z", 1), (2, "2026-12-13T10:00:00Z", 1),
+        self.verdicts((5, "2026-12-13T10:00:00Z", 1), (4, "2026-12-13T10:00:00Z", None), (3, "2026-12-13T10:00:00Z", 1), (2, "2026-12-13T10:00:00Z", 1),
                       (1, "2026-12-13T10:00:00Z", 1))
-        self.files.update({1: "{", 2: None, 3: json.dumps({"usd": True})})
+        self.files.update({1: "{", 2: None, 3: json.dumps({"usd": True}), 5: json.dumps({"reasons": []})})
         self.assertIsNone(self.step())
         self.assertIsNone(self.step())
-        self.assertEqual((self.downloaded, self.kept("reviews")[0]["usd"]), ([4, 3, 2, 1], 0))
+        self.assertEqual((self.downloaded, self.kept("reviews")[0]["usd"]), ([5, 4, 3, 2, 1], 0))
+
+    def test_a_cost_that_is_no_number_of_money_leaves_both_readings_whole(self):
+        self.success(A, NOW - timedelta(hours=3))
+        self.inputs(1)
+        self.verdicts((1, "2026-12-13T10:00:00Z", 1))
+        self.files[1] = '{"usd": 1' + "0" * 400 + "}"
+        self.assertIsNone(self.step())
+        self.assertEqual((len(self.kept("hosted")), self.kept("reviews")[0]["usd"]), (1, 0))
 
     def test_a_download_with_no_answer_leaves_the_stall_whole(self):
         self.success(A, NOW - timedelta(hours=3))
@@ -350,8 +438,14 @@ class CostTests(HostedCase):
         self.assertIsNone(self.step())
         self.assertEqual(self.kept("reviews")[0]["usd"], 1)
 
+    def test_runs_with_no_answer_leave_the_cost_whole(self):
+        self.api.answers[f"repos/{DOCS}/actions/workflows/{A}/runs?status=success&branch=master&per_page=1"] = 502
+        self.inputs(1)
+        self.assertIsNotNone(self.step())
+        self.assertEqual((self.kept("hosted"), len(self.kept("reviews"))), ([], 1))
+
     def test_a_book_that_cannot_be_read_is_none(self):
-        for book in ({"schema": 2}, {"schema": 1, "runs": []}, {"schema": 1, "runs": {"1": ["2026-12-13", "x"]}}, {"schema": 1, "runs": {"1": 5}}):
+        for book in ({"schema": 2, "runs": {"1": ["2026-12-13", 1]}}, {"schema": 1, "runs": []}, {"schema": 1, "runs": {"1": ["2026-12-13", "x"]}}, {"schema": 1, "runs": {"1": 5}}):
             State(self.home).write(H.BOOK, book)
             self.assertEqual(H.book_of(State(self.home)), {}, book)
 
@@ -388,6 +482,16 @@ class CapTests(HostedCase):
         self.assertIsNone(self.step())
         self.assertEqual((self.ledger, self.raised), ([], []))
 
+    def test_under_halt_it_is_told_when_halt_ends_that_day(self):
+        self.refuse = True
+        self.inputs(40)
+        self.step()
+        self.step()
+        self.refuse, before = False, len(self.raised)
+        self.step()
+        self.step()
+        self.assertEqual([c for c, _ in self.raised[before:]], ["review-cap 2026-12-13"])
+
     def test_a_day_that_is_over_is_not_told(self):
         self.refuse = True
         self.inputs(40)
@@ -400,7 +504,29 @@ class CapTests(HostedCase):
         self.assertEqual(self.raised[before:], [])
 
 
+    def test_a_day_that_is_over_is_not_told_by_a_host_that_lost_the_lease(self):
+        self.refuse = True
+        self.inputs(40)
+        self.step(60 * 13)
+        self.holds = False
+        for name in H.FILES:
+            self.success(name, self.api.now)
+        self.refuse, before = False, len(self.raised)
+        self.step()
+        self.assertEqual(self.raised[before:], [])
+
+
 class ThreadTests(HostedCase):
+    def test_a_start_that_fails_is_tried_at_the_next_step(self):
+        holds = self.chore._holds
+        self.chore._holds = lambda: 1 / 0
+        with self.assertRaises(ZeroDivisionError):
+            self.step(0)
+        self.chore._holds = holds
+        self.success(A, NOW - timedelta(hours=3))
+        self.step(0)
+        self.assertEqual(len(self.raised), 1)
+
     def test_a_reading_that_takes_long_holds_no_step(self):
         flight = Future()
         self.chore._run = lambda work: flight
