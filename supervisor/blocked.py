@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from obligations.named import by_item, named, whole
+from obligations.named import Asked, by_item, named, whole
 from verify import cells
 from verify.records import Record, current, in_order
 
@@ -38,22 +38,29 @@ def _readable(record: Record) -> bool:
     return not record.opaque and (record.kind != "cell" or isinstance(record.body.get("item"), str))
 
 
+def asked_cells(its: list[Record]) -> Iterator[tuple[str, Asked]]:
+    """Every host that is asked for parts of an item, and what it was asked."""
+    for host in sorted({r.body["host"] for r in its if r.kind in (*_ASKS, "judgement") and isinstance(r.body.get("host"), str)}):
+        yield from ((host, asked) for asked in named(its, host) if asked.body["what"] == "cells")
+
+
+def _cells(result: dict) -> Iterator[tuple[str, dict]]:
+    return ((cell, row) for cell, row in result["cells"].items() if isinstance(row, dict) and row.get("result") == "blocked")
+
+
 def _of_item(its: list[Record], name: str) -> Iterator[tuple[tuple[str, str, str], Record]]:
     item = current(its, name)
     if item is not None and item.state == "closed":
         return
-    for host in sorted({r.body["host"] for r in its if r.kind in (*_ASKS, "judgement") and isinstance(r.body.get("host"), str)}):
-        for asked in named(its, host):
-            b = asked.body
-            if b["what"] != "cells" or not asked.left:
-                continue
-            now, want = cells.newest_results(its, name, b["platform"], b["qualified"]), b.get("definitions") or {}
-            for part in asked.left:
-                one = now.get(part)
-                if one is not None and one["result"] == "blocked" and one["definitions"] == want.get(part, one["definitions"]):
-                    result = next(r for r in its if r.body is one)
-                    if result.host in (host, cells.holder(its, name)):
-                        yield (name, b["platform"], part), result
+    for host, asked in asked_cells(its):
+        b = asked.body
+        now, want = cells.newest_results(its, name, b["platform"], b["qualified"]), b.get("definitions") or {}
+        for part in asked.left:
+            one = now.get(part)
+            if one is not None and one["result"] == "blocked" and any(_cells(one)) and one["definitions"] == want.get(part, one["definitions"]):
+                result = next(r for r in its if r.body is one)
+                if result.host in (host, cells.holder(its, name)):
+                    yield (name, b["platform"], part), result
 
 
 def parts(records: list[Record]) -> dict[tuple[str, str, str], Record]:
@@ -95,8 +102,7 @@ def blocked(records: list[Record], host_id: str | None = None) -> list[Blocked]:
     readable = [r for r in records if _readable(r)]
     of, rows = by_item(readable), [(item, "", host, why, block) for item, host, block, why in _items(readable)]
     for (item, _, _), result in parts(readable).items():
-        rows += [(item, cell, str(result.host), str(row.get("observed", "")), result) for cell, row in result.body["cells"].items()
-                 if isinstance(row, dict) and row.get("result") == "blocked"]
+        rows += [(item, cell, str(result.host), str(row.get("observed", "")), result) for cell, row in _cells(result.body)]
     found = []
     for item, cell, host, why, block in rows:
         if host_id in (None, host):
@@ -111,7 +117,7 @@ def next_look(row: Blocked, interval_s: int) -> datetime | None:
     """None when its time cannot be read."""
     try:
         return datetime.strptime(row.at or "", "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc) + timedelta(seconds=interval_s)
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
 
 

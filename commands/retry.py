@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from commands import host as H  # noqa: E402
 from commands.screen import ago, ascii_only  # noqa: E402
 from commands.view import LedgerView  # noqa: E402
+from fleet.judge import retired  # noqa: E402
 from ledger.store import LedgerUnreachable  # noqa: E402
 from supervisor.blocked import blocked, next_look  # noqa: E402
 from supervisor.config import read_config  # noqa: E402
@@ -38,7 +39,9 @@ def _answer(view: LedgerView, target: str) -> int:
     except LedgerUnreachable:
         print("the ledger cannot be read")
         return H.UNREADABLE
-    rows, interval = [row for row in blocked(view.all_records()) if target in (row.item, row.cell)], view.constants()["reprobe_interval_s"]
+    records, interval = view.all_records(), view.constants()["reprobe_interval_s"]
+    gone = retired(records)              # nobody can end one of those
+    rows = [row for row in blocked(records) if target in (row.item, row.cell) and row.host not in gone]
     for row in rows:
         then = next_look(row, interval)
         left, looked = None if then is None else int((then - now()).total_seconds()), "at a time that cannot be read"

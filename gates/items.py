@@ -144,11 +144,12 @@ class Items:
         """What this host found of the cause of something that it has blocked."""
         if not found:
             raise Refused("a look says what it found")
-        me = self.host.host_id
-        rows = blocked([r for r in self.records if r.host != me] + self.host.ledger.records(me), me)
-        if not any((row.item, row.cell) == (name, cell) for row in rows):
+        if not any((row.item, row.cell) == (name, cell) for row in blocked(self.view.with_own(self.host.ledger), self.host.host_id)):
             raise Refused(f"this host has not blocked {f'{cell} of {name}' if cell else name}")
-        self.host.ledger.append("look", {"item": name, "epoch": current(self.records, name).epoch, "cell": cell, "found": found, "owner": owner})
+        epoch = current(self.records, name).epoch
+        if not cell:
+            self._mine(name, epoch)          # a look at the block of another host would end with `plan`
+        self.host.ledger.append("look", {"item": name, "epoch": epoch, "cell": cell, "found": found, "owner": owner})
         outcome = self.host.ledger.push()
         if outcome is not PushOutcome.PUSHED:
             raise Refused(f"the ledger push is {outcome.value}")

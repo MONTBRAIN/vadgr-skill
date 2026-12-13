@@ -14,6 +14,7 @@ import argparse
 import json
 import sys
 from dataclasses import asdict, dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from time import monotonic, sleep
 
@@ -25,9 +26,10 @@ from commands.probes import Probe, run_tool  # noqa: E402
 from commands.view import LedgerView  # noqa: E402
 from effects.run import runner_of  # noqa: E402
 from ledger import lease as L  # noqa: E402
+from ledger.records import Record  # noqa: E402
 from obligations.named import named  # noqa: E402
 from supervisor import children, exits, facts, lead, ticks  # noqa: E402
-from supervisor.blocked import blocked, due  # noqa: E402
+from supervisor.blocked import blocked, due, parts  # noqa: E402
 from supervisor.handover import REQUEST  # noqa: E402
 from supervisor.plan import READ, told  # noqa: E402
 from supervisor.machine import boot_id  # noqa: E402
@@ -88,21 +90,20 @@ def _assignments(s: Session, view: LedgerView) -> list[dict]:
             if b.get("host") == s.host.host_id]
 
 
-def asked(view: LedgerView, host_id: str) -> list[dict]:
-    """What other hosts asked of this one and is open."""
+def asked(records: list[Record], host_id: str) -> list[dict]:
+    """What was asked of this host and is open. A part that it has blocked is no next action."""
+    stuck = {part for part, result in parts(records).items() if result.host == host_id}
     try:
-        return [{"id": a.id, "left": a.left, **{k: a.body[k] for k in ("what", "item", "head", "repo")}}
-                for a in named(view.all_records(), host_id) if a.left]
+        return [{"id": a.id, "left": [one for one in a.left if (a.body["item"], a.body.get("platform"), one) not in stuck],
+                 "blocked": [one for one in a.left if (a.body["item"], a.body.get("platform"), one) in stuck],
+                 **{k: a.body[k] for k in ("what", "item", "head", "repo")}} for a in named(records, host_id) if a.left]
     except ValueError as exc:
         return [{"what": "unreadable", "why": str(exc)}]
 
 
-def _to_look_at(s: Session, view: LedgerView) -> list[dict]:
-    """What this host has blocked and has not looked at for an interval. Its own records are of its
-    own clone, so that one whose push failed counts."""
-    me = s.host.host_id
-    records = [r for r in view.all_records() if r.host != me] + s.host.ledger.records(me)
-    return [asdict(row) for row in due(blocked(records, me), view.now(), s.constants["reprobe_interval_s"])]
+def _to_look_at(s: Session, records: list[Record], now: datetime) -> list[dict]:
+    """What this host has blocked and has not looked at for an interval."""
+    return [asdict(row) for row in due(blocked(records, s.host.host_id), now, s.constants["reprobe_interval_s"])]
 
 
 def _children(s: Session) -> list[dict]:
@@ -139,8 +140,9 @@ def begin(s: Session) -> dict:
     if claimable is not None:
         got["claimed"] = L.claim(s.host.ledger, claimable).value
     view = LedgerView(s.host.ledger.clone, control_branch=s.config.control_branch)
-    got["assignments"], got["asked"] = _assignments(s, view), asked(view, s.host.host_id)
-    got["blocked"] = _to_look_at(s, view)
+    records = view.with_own(s.host.ledger)          # with one of its own whose push failed
+    got["assignments"], got["asked"] = _assignments(s, view), asked(records, s.host.host_id)
+    got["blocked"] = _to_look_at(s, records, view.now())
     got["children"] = _children(s)
     return got
 

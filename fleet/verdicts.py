@@ -9,7 +9,7 @@ from gates.findings import still_open
 from gates.items import current
 from ledger.records import Record
 from obligations.named import by_item, named
-from supervisor.blocked import parts
+from supervisor.blocked import asked_cells, parts
 from verify import cells
 
 # A record of one of these moved work. A heartbeat, a spend or an escalation did not.
@@ -74,6 +74,14 @@ def _left(records: list[Record], host: str, blocked: frozenset = frozenset()) ->
                                      and cells.archive(of(b["item"]), b["item"], b["qualified"]) is None)]
 
 
+def _waits(its: list[Record], item: str, blocked: frozenset) -> bool:
+    """Whether the holder has blocked each part of its own platform that did not pass, whoever was
+    asked for it: no gate passes without those."""
+    mine = {platform for one, platform, _ in blocked if one == item}
+    return bool(mine) and all((item, asked.body["platform"], part) in blocked for _, asked in asked_cells(its)
+                              if asked.body["platform"] in mine for part in asked.left)
+
+
 def owes(records: list[Record], host: str) -> bool:
     # A record that nobody can read names no host: making every host owe would end each idle
     # one as dead by its artifacts and give its work away. The judge tells the owner instead.
@@ -88,8 +96,8 @@ def owes(records: list[Record], host: str) -> bool:
             if still_open(its, item):
                 return True
             now = current(its, item)
-            if now is not None and now.state in ("gated", "proving") and any(one == item for one, _, _ in blocked):
-                continue             # it ran all the other parts that it owes, and no gate passes without these
+            if now is not None and now.state in ("gated", "proving") and _waits(its, item, blocked):
+                continue
             if now is None or now.state in _WORKING:
                 return True
             if now.state == "proving":
