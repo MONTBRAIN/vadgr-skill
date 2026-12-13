@@ -455,6 +455,16 @@ class AloneTests(ChoreCase):
         self.chore.step()
         self.assertEqual(len(self.own()), 1)
 
+    def test_this_host_waits_for_all_the_others_when_it_failed_last(self):
+        self.say(HOST, self.two, "taken", date=DATE)
+        self.say(HOST, self.two, "bad", why="x")
+        self.mine.fetch()
+        self.after(4)
+        self.assertEqual(len(self.own()), 2)
+        self.windows, self.mono = 5, self.mono + self.WINDOW
+        self.chore.step()
+        self.assertEqual(len(self.own()), 3)
+
     def test_one_that_took_it_and_says_nothing_for_a_window_is_waited_for_no_more(self):
         self.say(LINUX, self.merge, "taken", date=DATE)
         self.now = NOW + timedelta(seconds=86399)
@@ -491,6 +501,7 @@ class AloneTests(ChoreCase):
 
     def test_with_no_time_of_github_it_takes_nothing_and_says_so(self):
         self.now = None
+        self.assertIsNone(self.after(1))                  # it is not asked before it counts
         self.assertIn("GitHub", self.after(9))
         self.assertEqual(self.own(), [])
 
