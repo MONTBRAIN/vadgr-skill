@@ -90,6 +90,10 @@ class AstrayTests(unittest.TestCase):
         (got,) = P.astray([it(9, 1, vadgr=["2.0.0"])], facts(), [gave("vadgr-1.0.0"), lost])
         self.assertEqual(got, {"item": "vadgr-1.0.0", "phase": 9, "iteration": 1, "repo": "o/vadgr", "minor": "1.0.0"})
 
+    def test_the_values_are_those_of_the_newest_epoch(self):
+        rows = [gave("vadgr-1.0.0", THERE, 2, iteration=2), gave("vadgr-1.0.0", HERE, 1)]
+        self.assertEqual([P.values(records, "vadgr-1.0.0")["iteration"] for records in (rows, rows[::-1])], [2, 2])
+
     def test_one_that_never_had_them_is_not_judged(self):
         self.assertEqual(self.of(gave("item-1", phase=None, iteration=None, minor=None)), [])
 
