@@ -35,6 +35,7 @@ REVIEWS, CLOSING = "reviews", "closing"
 _ID = re.compile(r"\A[0-9a-f]{32}\Z")
 _COMMIT = re.compile(r"\A[0-9a-f]{40}\Z")
 _MOST, _TITLE, _WHERE, _DETAIL = 50, 200, 300, 4000
+_TRIES = 3                    # of one gate and head, before somebody has to look
 # What no script can read, by gate and name. Each is answered, so that none is skipped in silence.
 # A plain literal, which the verifying job reads.
 QUESTIONS = {
@@ -263,15 +264,14 @@ class Session(Desk):
             if asked["gate"] != CLOSING:
                 names = children.answered(self.args.home, started["token"])
                 if names is None:
-                    self._done(rid, asked)
-                    return {"result": "blocked", "why": "nobody can say which model answered that review"}
+                    return self._no_review(rid, asked, "nobody can say which model answered that review", last=True)
                 by = {"model": _fable(names)}
             text = self.state.read_text(f"{children.FINDINGS}/{started['token']}")
             rows = _read(text, asked["gate"], head)
             ran = _ran(text, asked["cells"]) if asked["gate"] == CLOSING else None
         except ValueError as exc:
-            self._done(rid, asked)
-            return {"result": "again", "why": str(exc)}
+            return self._no_review(rid, asked, str(exc))
+        self.state.remove(self._tries(asked))
         # The same names after a kill in between, so that nothing is found twice.
         ids = [hashlib.sha256(f"{rid}:{n}".encode()).hexdigest()[:12] for n in range(len(rows))]
         self.append(*(("finding", {"item": item, "epoch": epoch, "finding": i, "gate": asked["gate"], "head": head,
@@ -295,6 +295,22 @@ class Session(Desk):
             # It may have ended between the two looks. With no outcome then, a handover ended it.
             ended = children.outcome(home, token) or "lost"
         return ended
+
+    @staticmethod
+    def _tries(asked: dict) -> str:
+        return f"{REVIEWS}-again/{asked['gate']}-{asked['head']}-{asked.get('port', 0)}"
+
+    def _no_review(self, rid: str, asked: dict, why: str, last: bool = False) -> dict:
+        """Asked again, until the third one of that gate and head."""
+        name = self._tries(asked)
+        count = (self.state.read(name) or {}).get("count", 0) + 1
+        last = last or count >= _TRIES
+        if last:
+            self.state.remove(name)
+        else:
+            self.state.write(name, {"schema": 1, "count": count})
+        self._done(rid, asked)
+        return {"result": "blocked" if last else "again", "why": why}
 
     def _done(self, rid: str, asked: dict) -> None:
         gitcmd.run(Path(asked["clone"]), "worktree", "remove", "--force", "--force", asked["tree"], timeout=600, check=False)
