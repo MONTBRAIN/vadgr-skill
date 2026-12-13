@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from gates.findings import closures
 from ledger.records import Record
 from oracle.plans import Iteration, highest, next_patch, numbers, patch_named, patched
 from oracle.signals import number
@@ -81,10 +82,12 @@ def minors(it: Iteration, facts: Facts, products: list[str], records: list[Recor
             for minor in versions if (name, minor) not in facts.releases for item in [f"{name}-{minor}"]]
 
 
-def astray(order: list[Iteration], facts: Facts, records: list[Record], tags: dict[str, tuple[str, ...]]) -> list[dict]:
+def astray(order: list[Iteration], facts: Facts, records: list[Record], tags: dict[str, tuple[str, ...]],
+           marked: set[str] = frozenset()) -> list[dict]:
     """Each item that somebody has, with its values, when no row has them any more, or when its minor
     was released and the item has not merged. A patch is in no row: it is one that has not merged when a
-    row or a release took its number. `tags` is by the whole name of the repository."""
+    row or a release took its number. `tags` is by the whole name of the repository, and a patch of one that
+    is not there keeps the mark that it had in `marked`."""
     rows, found = {(it.phase, it.number): it.versions for it in order}, []
     for item in sorted(_assignments(records)):
         has, state = values(records, item), _state(records, item)
@@ -93,7 +96,8 @@ def astray(order: list[Iteration], facts: Facts, records: list[Record], tags: di
         name, minor = _name(has["repo"]), has["minor"]
         if patch_named(item) is not None:
             top = highest(list(tags.get(has["repo"], ())))
-            if state not in _MERGED and (top is not None and numbers(top) >= numbers(minor) or _planned(order, name, minor)):
+            taken = item in marked if has["repo"] not in tags else top is not None and numbers(top) >= numbers(minor)
+            if state not in _MERGED and (taken or _planned(order, name, minor)):
                 found.append({"item": item, **has})
             continue
         planned = minor in rows.get((has["phase"], has["iteration"]), {}).get(name, ())
@@ -155,11 +159,14 @@ def asks(defect: Defect, tags: tuple[str, ...], after: frozenset[str]) -> bool:
 
 
 def in_hand(records: list[Record], gone: set[str]) -> dict[str, str]:
-    """Each defect and request that a finding names, with its item, but for the items that are `gone`."""
+    """Each defect and request that a finding names, with its item, but for the items that are `gone`. A
+    finding that was still open when its item merged holds nothing: that release does not have its fix."""
     found: dict[str, str] = {}
     for r in records:
         if r.kind in ("finding", "owner-finding") and not r.opaque and r.body.get("item") not in gone:
-            found.setdefault(str(r.body.get("finding")), str(r.body.get("item")))
+            name, item = str(r.body.get("finding")), str(r.body.get("item"))
+            if _state(records, item) not in _MERGED or name in closures(records, item):
+                found.setdefault(name, item)
     return found
 
 
