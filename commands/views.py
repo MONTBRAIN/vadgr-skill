@@ -130,6 +130,7 @@ def owes_in(view, repo: str, span: str, clone: Path | None) -> Answer:
             continue
         if r.body["head"] in heads and repo in (r.body["repo"], name_of(r.body["repo"])):
             found.append({k: r.body.get(k) for k in ("head", "host", "platform", "what", "parts", "item", "why")})
-    lines = [f"{b['head'][:8]} {screen.short(b['host'])} {b['platform']} {b['what']} {' '.join(b['parts'])}" for b in found]
+    lines = [f"{b['head'][:8]} {screen.short(b['host'])} {b['platform']} {b['what']} "
+             + (" ".join(b["parts"]) or "none" if b["what"] == "cells" else "") for b in found]
     unread = list(dict.fromkeys(unread))
     return Answer(_wrapped(lines + unread or ["no obligation is recorded there"]), {"obligations": found, "unreadable": unread})

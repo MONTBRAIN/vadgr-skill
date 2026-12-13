@@ -250,7 +250,7 @@ def main(evidence: Path) -> int:
         cell("E2E-HO5 the work on the screen", "status on Windows shows the iteration, the item, each host and what WSL owes of it in 15 lines of "
              "40 columns, each view shows one thing, and after the answer WSL itself shows that it owes nothing", {**shown, "after": after},
              len(screen) <= 15 and all(len(l) <= 40 for v in (screen, after) for l in v) and f"iter {ITERATION}" in screen
-             and any(l.startswith("win-01   [C] healthy") for l in screen) and any(l.startswith("wsl-01   healthy") and "cells 0/" in l for l in screen)
+             and any(l.startswith("win-01   [C] healthy") for l in screen) and any(l.startswith("wsl-01   not set up") for l in screen)
              and any(l.startswith("owes: wsl-01 ") for l in screen) and not any(l.startswith("owes: wsl-01") for l in after)
              and shown["item"]["lines"][0] == "item-1" and any("owes: wsl-01" in l for l in shown["host"]["lines"])
              and shown["blocked"]["lines"] == ["nothing is blocked"] and any(l.startswith(f"{first[:8]} wsl-01 wsl cells A") for l in shown["owes"]["lines"])
@@ -279,10 +279,12 @@ def main(evidence: Path) -> int:
         second = change("fix: the probe", {"gate.txt": "two\n"})
         voided = gate("every-platform")
         host.call("obligations/owed.py", "--key", key)
+        asked_again = host.status()["lines"]
         again = in_wsl()
         cell("E2E-HO3 a new head", "a result written into the runbook keeps what is proved; a change of the code voids it, and WSL is asked "
-             "for the new head and runs that", {"kept": kept, "voided": voided, "wsl_head": again.get("head") == second, "printed": again.get("printed")},
-             kept["result"] == "pass" and voided["result"] == "refused" and again.get("head") == second and "two Linux" in again.get("printed", ""))
+             "for the new head, as the screen shows, and runs that", {"kept": kept, "voided": voided, "screen": asked_again, "wsl_head": again.get("head") == second, "printed": again.get("printed")},
+             kept["result"] == "pass" and voided["result"] == "refused"
+             and any(l.startswith("wsl-01   healthy") and "cells 0/2" in l for l in asked_again) and again.get("head") == second and "two Linux" in again.get("printed", ""))
 
         (work / "store.git" / "refs" / "vadgr").rename(work / "store.git" / "refs" / "gone")
         lost = host.call("obligations/handoff.py", "collect", "--key", key)

@@ -98,7 +98,7 @@ def run_command(prog: str, argv: list[str], show: Callable[[LedgerView, int, arg
     parser.add_argument("--control-branch", default="control")
     args = parser.parse_args(argv)
     view = LedgerView(args.clone, ledger_branch=args.ledger_branch, control_branch=args.control_branch)
-    label, height, at = [], HEIGHT, None
+    label, height = [], HEIGHT
     try:
         view.refresh()
     except LedgerUnreachable as exc:
@@ -113,6 +113,7 @@ def run_command(prog: str, argv: list[str], show: Callable[[LedgerView, int, arg
     answer = show(view, height, args)
     if args.json:
         # One object, so the label is a fact in it. json writes ASCII alone.
+        at = view.fetched_at()
         print(json.dumps({"ledger": "unreadable" if label else "read", "fetched_at": at and at.isoformat(), **answer.facts}))
     else:
         print("\n".join(label + answer.lines))
