@@ -316,6 +316,19 @@ class CanaryTests(HandoverCase):
         self.assertIsNone(self.pin.step())
         self.assertEqual((self.h.target, self.flag.read()), (self.merge, None))
 
+    def test_a_pin_on_the_commit_that_still_counts_ends_the_count(self):
+        self.flag.write(self.two, 1, "d")
+        self.named = self.side                                # no commit that the owner merged
+        self.pin.step()
+        self.assertTrue(self.flag.counts(self.two))
+        self.named = self.two
+        self.assertIsNone(self.pin.step())
+        self.assertIsNone(self.flag.read())
+        self.flag.write(self.two, 1, "d")
+        self.flag.done()                                      # what it has counted is still said
+        self.pin.step()
+        self.assertTrue(self.flag.of(self.two)["done"])
+
     def test_with_no_time_of_github_nothing_starts(self):
         self.said, self.now = self.mine, None
         self.assertIn("GitHub", self.pin.step())

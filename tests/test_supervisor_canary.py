@@ -40,9 +40,19 @@ class BoundTests(unittest.TestCase):
     def test_the_lowest_that_took_it_and_none_once_a_judgement_is_there(self):
         rows = [said(X, "taken", WSL, date=DATE), said(X, "taken", MAC, date=DATE), said(Y, "taken", HOST)]
         self.assertEqual(C.bound(rows, X), MAC)
-        later = said(X, "taken", WSL, date="2026-12-14T12:00:00Z")
-        for records in ([*rows, later], [later, *rows], [*rows, later, said(X, "taken", MAC, date=7)]):
-            self.assertEqual(C.bound(records, X), WSL)
+        later = said(X, "taken", WSL, date="2026-12-13T12:00:01Z")
+        self.assertEqual(C.bound([*rows, later], X), MAC)           # a second after the other: both did not see it
+
+    def test_one_that_took_it_over_names_the_one_before(self):
+        rows = [judged(X, MAC, date=DATE)]
+        first = said(X, "taken", WSL, date="2026-12-14T12:00:00Z", after=f"{MAC} {DATE}")
+        back = said(X, "taken", MAC, date="2026-12-15T12:00:00Z", after=f"{WSL} 2026-12-14T12:00:00Z")
+        for more, want in (([first], WSL), ([back], MAC), ([back, first], MAC), ([first, said(X, "taken", LINUX, date=DATE, after=f"{MAC} {DATE}")], LINUX)):
+            self.assertEqual(C.bound([*rows, *more], X), want)
+        self.assertEqual(C.binding([*rows, back, first], X), (MAC, "2026-12-15T12:00:00Z"))
+        self.assertEqual(C.bound([*rows, first, judged(X, HOST, (2, 1), date="2026-12-15T12:00:00Z")], X), HOST)
+        self.assertEqual(C.bound([said(X, "taken", MAC, date=DATE), said(X, "taken", WSL, date=DATE, after=f"{MAC} {DATE}"),
+                                  said(X, "taken", MAC, date=DATE, after=f"{WSL} {DATE}")], X), MAC)      # it ends
         self.assertEqual(C.bound([*rows, judged(X, WSL)], X), WSL)
 
     def test_passed_is_the_word_of_the_bound_host_alone(self):
@@ -432,6 +442,23 @@ class AloneTests(ChoreCase):
         self.now = NOW + timedelta(seconds=86400)
         self.chore.step()
         self.assertEqual(len(self.own()), 1)
+        self.view.refresh()
+        self.assertEqual(C.bound(self.view.all_records(), self.merge), HOST)
+        self.assertEqual(self.mine.records(HOST)[-1].body["after"], f"{LINUX} {DATE}")
+        self.chore.step()
+        self.assertEqual(len(self.own()), 1)
+        self.now = NOW + timedelta(seconds=2 * 86400)                # it said nothing either, and nobody else is there
+        self.chore.step()
+        self.assertEqual(len(self.own()), 2)
+
+    def test_one_that_a_conductor_bound_and_that_says_nothing_is_taken_over(self):
+        conductor = self.joined(WSL)
+        conductor.fetch()
+        L.claim(conductor, conductor.remote_lease().fencing_number)
+        L.conductor_record(conductor, "judgement", {"what": "canary", "commit": self.merge, "host": MAC, "date": DATE})
+        self.view.refresh()
+        self.now = NOW + timedelta(seconds=86400)
+        self.after(9)
         self.view.refresh()
         self.assertEqual(C.bound(self.view.all_records(), self.merge), HOST)
 
