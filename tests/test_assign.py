@@ -238,7 +238,7 @@ class HostTests(AssignCase):
 
 class StoppedTests(AssignCase):
     def judged(self):
-        return [b["hash"] for b in self.bodies("judgement", "plan-stopped")]
+        return [b["hash"] for b in self.bodies("judgement", "plan-stopped") if b["told"]]
 
     def test_a_plan_that_has_run_out_is_told_once(self):
         self.order = []
@@ -273,7 +273,7 @@ class StoppedTests(AssignCase):
         for _ in range(2):
             self.assertEqual(self.call()["issue"], "no network")
         self.assertEqual((len(self.issues), len(set(self.texts)), len(self.bodies("escalation")), self.judged()), (2, 1, 1, []))
-        self.assertIsNone(State(self.home).read(P.READ))          # so `begin` still asks for the reading
+        self.assertEqual([b["told"] for b in self.bodies("judgement", "plan-stopped")], [False])
         self.made = "done"
         self.assertNotIn("issue", self.call())
         self.assertEqual((len(self.bodies("escalation")), len(self.judged())), (1, 1))
@@ -317,7 +317,7 @@ class AstrayTests(AssignCase):
         self.renamed, self.order = [it(9, 1, vadgr=["1.1.0"]), SECOND], [it(9, 1, vadgr=["1.1.0"]), SECOND]
 
     def judged(self):
-        return [b["items"] for b in self.bodies("judgement", "plan-astray")]
+        return [b["items"] for b in self.bodies("judgement", "plan-astray") if b["told"]]
 
     def test_it_is_told_once_and_the_other_minors_are_given(self):
         got = self.call()
@@ -332,7 +332,7 @@ class AstrayTests(AssignCase):
         self.assertEqual((len(self.issues), self.judged()), (1, [["vadgr-1.0.0"], []]))
         self.order = self.renamed
         self.call()
-        self.assertEqual((len(self.issues), len(self.judged())), (2, 3))
+        self.assertEqual((len(self.issues), len(set(self.texts)), len(self.judged())), (2, 2, 3))      # on one day too
 
     def test_a_hand_over_of_it_is_no_new_telling(self):
         self.call()
@@ -340,13 +340,19 @@ class AstrayTests(AssignCase):
         self.call()
         self.assertEqual((len(self.issues), len(self.judged())), (1, 1))
 
-    def test_the_tick_marks_it_for_its_holder_until_the_row_is_back(self):
+    def marks(self):
         from supervisor import tick
+        view = self.view()
+        view.refresh()
+        return {a["item"]: a.get("astray", False) for a in tick._assignments(mock.Mock(**{"host.host_id": HOST}), view)}
 
-        def marks():
-            view = self.view()
-            view.refresh()
-            return {a["item"]: a.get("astray", False) for a in tick._assignments(mock.Mock(**{"host.host_id": HOST}), view)}
+    def test_it_is_marked_though_no_issue_can_be_made(self):
+        self.made = "refused"
+        self.assertEqual(self.call()["issue"], "no network")
+        self.assertEqual(self.marks(), {"vadgr-1.0.0": True, "vadgr-1.1.0": False})
+
+    def test_the_tick_marks_it_for_its_holder_until_the_row_is_back(self):
+        marks = self.marks
         self.assertEqual(marks(), {"vadgr-1.0.0": False})
         self.call()
         self.assertEqual(marks(), {"vadgr-1.0.0": True, "vadgr-1.1.0": False})
