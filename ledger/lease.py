@@ -7,7 +7,7 @@ import enum
 from typing import Callable
 
 from .records import CONDUCTOR_KINDS, Lease, Record
-from .store import LEASE_FILE, Ledger, LedgerConflict, PushOutcome
+from .store import LEASE_FILE, Ledger, LedgerConflict, LedgerUnreachable, PushOutcome
 from verify.records import newest, place  # noqa: F401  read by callers
 
 
@@ -57,6 +57,8 @@ def claim(ledger: Ledger, expected_fencing: int) -> ClaimOutcome:
                 return ClaimOutcome.LOST
         except LedgerConflict:
             return ClaimOutcome.UNEXPECTED_CONFLICT
+        except LedgerUnreachable:
+            return ClaimOutcome.PENDING
         return {
             PushOutcome.PUSHED: ClaimOutcome.CLAIMED,
             PushOutcome.LEASE_LOST: ClaimOutcome.LOST,

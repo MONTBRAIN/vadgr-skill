@@ -38,7 +38,8 @@ class Renewal:
             return Step("waiting")
         self._last = now
         try:
-            self.ledger.fetch()
+            with self.ledger.lock:          # a session's push moves the same ref
+                self.ledger.fetch()
         except LedgerUnreachable as exc:
             return Step("unreachable", str(exc))
         # Two looks further apart than two intervals saw nothing between them,

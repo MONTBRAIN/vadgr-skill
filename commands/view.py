@@ -18,7 +18,7 @@ from ledger.store import LEASE_FILE, REMOTE, Ledger, LedgerUnreachable
 _LEDGER_REF = "refs/vadgr-view/ledger"
 _CONTROL_REF = "refs/vadgr-view/control"
 _FETCHED = "fetched-at"
-_FETCHES, _OVERTAKEN = 3, "cannot lock ref"
+_FETCHES, _OVERTAKEN = 3, ("cannot lock ref", "couldn't set")
 
 
 @dataclass(frozen=True)
@@ -65,8 +65,9 @@ class LedgerView:
                 self._git("fetch", "-q", "--atomic", "--no-write-fetch-head", "--no-tags", "--refmap=", REMOTE, *refspecs)
                 return self._state()
             except (gitcmd.GitError, OSError) as exc:
-                # The supervisor and its sessions fetch in one clone, and git refuses the one that was overtaken.
-                if not left or _OVERTAKEN not in str(exc):
+                # The supervisor and its sessions fetch in one clone. Git refuses the one that was overtaken, or
+                # whose lock the heal of the ledger cleared.
+                if not left or not any(said in str(exc) for said in _OVERTAKEN):
                     raise LedgerUnreachable(str(exc)) from exc
 
     def refresh_control(self) -> None:
