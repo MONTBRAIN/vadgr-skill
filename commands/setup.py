@@ -131,8 +131,14 @@ def _revival(context: Context) -> Result:
                                        indent=2) + "\n")
         return None
 
-    steps = (lambda: first_pair(store, clone, pin, context.view.all_records(), context.row["host_id"]), lambda: copy_app(store.folder(store.read().installed), context.home),
-             hook, lambda: link_skill(context.home, context.skill),
+    def pair() -> str | None:
+        try:
+            records = _ledger_now(context)        # it says which commits are bad
+        except (LedgerUnreachable, gitcmd.GitError, OSError) as exc:
+            return f"the ledger cannot be read: {exc}"
+        return first_pair(store, clone, pin, records, context.row["host_id"])
+
+    steps = (pair, lambda: copy_app(store.folder(store.read().installed), context.home), hook, lambda: link_skill(context.home, context.skill),
              lambda: keep_path(context.home), unit.install)
     why = next((why for step in steps for why in [step()] if why is not None), None)
     return Result(8, "supervisor and revival", PASS if why is None else BLOCKED, [] if why is None else [why])
