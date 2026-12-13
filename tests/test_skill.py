@@ -206,6 +206,11 @@ class AssignTests(TokenCase):
         self.assign(host=OTHER, epoch=4)
         self.assertEqual(self.call()[1]["state"], "refused")
 
+    def test_an_assignment_that_cannot_be_read_is_not_taken_or_believed(self):
+        support.unreadable(self.mine, "assignment", {"item": "item-1", "host": HOST, "epoch": 9, "repos": [REPO]})
+        self.assertIn("cannot be read", self.call()[1].get("why", ""))
+        self.assertEqual(self.call(item="item-2")[1]["state"], "assigned")
+
     def test_under_halt_nothing_is_assigned(self):
         self.owner_writes("HALT", "", "stop all")
         self.assertIn("stop all", self.call()[1]["why"])

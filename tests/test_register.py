@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from tests import support
 from tests.support import FakeClock, RemoteCase, git
 
 from commands import register as R
@@ -66,6 +67,12 @@ class RegisterTests(RemoteCase):
         R.register(led, "waiting", "x", STEPS)
         self.assertIsNone(R.register(led, "waiting", "x", STEPS))
         self.assertEqual(len(self.remote_records("vadgr-win-01")), 2)
+
+    def test_the_same_state_in_a_record_that_cannot_be_read_is_written(self):
+        led = self.ledger_for()
+        support.unreadable(led, "setup", {"state": "waiting", "reason": "x"})
+        R.register(led, "waiting", "x", STEPS)
+        self.assertEqual([r.kind for r in self.remote_records("vadgr-win-01") if not r.opaque], ["setup-steps", "setup"])
 
     def test_a_changed_state_or_step_is_written(self):
         led = self.ledger_for()

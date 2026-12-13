@@ -4,6 +4,7 @@ import json
 import unittest
 from unittest import mock
 
+from tests import support
 from tests.test_effects_run import HOST, OTHER, REPO, TokenCase
 
 from gates import items, mode
@@ -70,6 +71,10 @@ class PlanTests(ItemCase):
         self.assertEqual(self.plan()[1]["state"], "planned")
         self.assertEqual(len([r for r in self.mine.records(HOST) if r.kind == "item"]), 1)
         self.assertEqual((self.state()["iteration"], self.state()["repo"]), (14, REPO))
+
+    def test_an_assignment_that_cannot_be_read_stops_no_plan(self):
+        support.unreadable(self.mine, "assignment", {"item": "item-1", "host": HOST, "epoch": 3, "repos": "x"})
+        self.assertEqual(self.plan()[1]["result"], "done")
 
     def test_what_is_refused(self):
         for kw in ({"epoch": "2"}, {"item": "item-9"}, {"repo": "vadgr"}, {"repo": "ORG/other"}, {"iteration": "0"}, {"phase": "-1"},
