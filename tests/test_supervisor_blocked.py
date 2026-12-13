@@ -105,6 +105,13 @@ class BlockedTests(unittest.TestCase):
             with self.subTest(odd.body):
                 self.assertEqual(len(self.rows(*good, odd)), 4)
 
+    def test_an_item_that_was_asked_for_and_cannot_be_read_hides_no_other(self):
+        good = assigned(), stuck(), assigned("i2"), item("i2"), ask(name="i2"), cell("A", "blocked", name="i2")
+        self.assertEqual(len(self.rows(*good, ask(name="i3"), rec("item", {"item": "i3", "state": 5}))), 4)
+
+    def test_a_record_of_a_later_version_does_not_stop_the_reading_of_its_item(self):
+        self.assertEqual(B.stopped([assigned(), stuck(), rec("item", {"item": "i1"}, opaque=True)]), {"i1"})
+
     def test_a_result_with_no_blocked_cell_is_no_blocked_part(self):
         for cells in (mixed(A1="pass"), {"A1": 5}, {"A1": {"result": 5}}):
             self.assertEqual(B.parts([assigned(), item(), ask(definitions={"A": {"A1": "d"}}), cell("A", "blocked", rows=cells)]), {}, cells)

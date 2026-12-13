@@ -160,7 +160,8 @@ class RetryTests(HostCase):
         with mock.patch.object(retry, "blocked", lambda records: rows):
             code, out = self.run_it(retry, "A1")
             self.assertEqual((code, out[1::2]), (6, ["i1 A1 is blocked: red", "i2 A1 waits for you, phone: no phone"]))
-            self.assertEqual(self.run_it(retry, "i1")[0], 0)
+            code, out = self.run_it(retry, "i1")
+            self.assertEqual((code, out[1::2]), (0, ["i1 A1 is blocked: red"]))
 
     def test_one_of_a_retired_host_waits_for_nobody(self):
         self.blocked(found="no phone", owner="phone")

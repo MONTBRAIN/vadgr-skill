@@ -144,6 +144,14 @@ class OwesTests(unittest.TestCase):
         self.assertTrue(self.owes(self.assigned(), self.item("implementing"), own, self.result(HOST, platform="windows"),
                                   self.result(HOST, "B", "windows", n=1)))
 
+    def test_the_holder_whose_own_parts_are_blocked_waits_whatever_others_still_owe(self):
+        own = self.obligation(HOST, platform="windows"), self.result(HOST, platform="windows")
+        self.assertFalse(self.owes(self.assigned(), self.item("gated"), *own, self.obligation(MAC)))
+        # A host of the holder's platform builds the archive, and that is no part of the holder's.
+        own = self.obligation(HOST, platform="linux"), self.result(HOST, platform="linux")
+        built = self.obligation(LINUX, what="wsl-archive", parts=(), platform="linux")
+        self.assertFalse(self.owes(self.assigned(), self.item("gated"), *own, built))
+
     def test_the_holder_owes_a_part_that_it_did_not_run_though_another_host_was_asked_for_it(self):
         second = "vadgr-win-02"
         rows = self.assigned(), self.item("gated"), self.obligation(second, platform="windows", parts=("A", "B")), self.result(HOST, platform="windows")
