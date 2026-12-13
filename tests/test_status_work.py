@@ -16,6 +16,7 @@ from fleet.judge import retired
 from fleet.verdicts import owes
 from ledger import lease as L
 from ledger.records import Record
+from obligations.named import by_item
 from verify import cells
 
 
@@ -175,6 +176,7 @@ class OddRecordTests(unittest.TestCase):
             # With no holder that can be read, nobody asked for anything.
             want = "i1 assignment unreadable" if odd.kind == "assignment" else "owes: macos-01 3 cells"
             self.assertTrue(any(l.startswith(want) for l in lines), (odd, lines))
+            self.assertFalse(odd.kind == "assignment" and any(l.startswith("owes:") for l in lines), (odd, lines))
             for name in ("i1", "win-01", "macos-01"):
                 self.assertEqual(V.named_thing(v, status, name).code, 0, odd)
             self.assertEqual(V.blocked(v, status).code, 0, odd)
@@ -183,6 +185,21 @@ class OddRecordTests(unittest.TestCase):
         for odd in self.ODD:
             self.assertIn(owes([*self.GOOD, odd], MAC), (True, False), odd)
             self.assertIsInstance(retired([*self.GOOD, odd]), set)
+
+    def test_one_that_names_no_item_is_with_the_host_that_wrote_it(self):
+        out = screen(*self.GOOD, rec("assignment", {"epoch": 1, "host": MAC}, LINUX))
+        self.assertIn("linux-01 assignment unreadable", out)
+
+    def test_a_request_with_a_wrong_list_is_unreadable(self):
+        odd = ask(WSL, platform="wsl")
+        out = screen(*self.GOOD, rec(odd.kind, {**odd.body, "refused": 5}))
+        self.assertIn("owes: win-01 unreadable", out)
+
+    def test_what_may_be_of_any_item_is_with_each(self):
+        loose = [rec("cell", {"item": "i2"}, opaque=True), rec("cell", {"item": ["x"]}), rec("finding", {}), rec("owner-finding", {"item": 5})]
+        plain = [item(), rec("finding", {"item": "i1"}), rec("cell", {"item": "i1"})]
+        of = by_item([*loose, *plain, rec("item", {"item": ["x"]})])
+        self.assertEqual((of("i1"), of("i9")), (plain + loose, loose))
 
     def test_a_host_that_is_no_text_holds_nothing_and_gives_nothing_back(self):
         self.assertIsNone(cells.holder([*self.GOOD, self.ODD[1]], "i1"))
