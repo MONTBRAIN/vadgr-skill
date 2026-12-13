@@ -5,22 +5,23 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import subprocess
 import sys
 from time import sleep
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from commands import (admission, clones, connectors, expiry, identity, machine_lock, probes,  # noqa: E402
+from commands import (admission, check, clones, connectors, expiry, identity, machine_lock, probes,  # noqa: E402
                       protections, register, toolchain)
 from commands.identity import os_hostname  # noqa: E402
 from commands.machine_lock import host_platform  # noqa: E402
 from commands.probes import run_tool  # noqa: E402
 from commands.screen import ascii_only  # noqa: E402
+from commands.steps import (BLOCKED, PASS, REFUSED, TOOL_STEPS, Context, Result, config_of, forked, found,  # noqa: E402
+                            on_tailnet, protected, tools)
 from commands.view import LedgerView  # noqa: E402
 from ledger.control import validate_constants, write_durably  # noqa: E402
 from ledger.records import Lease  # noqa: E402
@@ -31,19 +32,7 @@ from commands.launch import supervise  # noqa: E402
 from revival.units import Unit, copy_app, first_pair, keep_path, link_skill  # noqa: E402
 from supervisor.facts import ENABLED_FILE  # noqa: E402
 from supervisor.pairs import PairStore, SkillClone  # noqa: E402
-from supervisor.config import Clone, Config, write_config  # noqa: E402
-
-PASS, REFUSED, BLOCKED, NOT_RUN = "pass", "refused", "blocked", "not run"
-
-
-@dataclass(frozen=True)
-class Result:
-    step: int
-    name: str
-    state: str
-    reasons: list[str] = field(default_factory=list)
-    code: int = 1              # the exit code when the state is not pass
-
+from supervisor.config import write_config  # noqa: E402
 
 # Written only when the host is admitted, and read by everything that asks
 # whether this host is enabled: facts.ENABLED_FILE.
@@ -62,23 +51,6 @@ def is_elevated(run: probes.Run, platform: str) -> bool:
     return run(["sudo", "-n", "true"], 30).code == 0
 
 
-@dataclass
-class Context:
-    home: Path
-    host_map: dict
-    view: LedgerView
-    platform: str
-    host_id: str | None        # --host-id, for WSL
-    run: probes.Run
-    base_url: str
-    skill: Path                # <home>/skill, the clone the skill runs from
-    row: dict | None = None
-    settings: dict | None = None
-    ledger: Ledger | None = None
-    work: clones.Work | None = None
-    results: list[Result] = field(default_factory=list)
-
-
 def _identity(context: Context) -> Result:
     row, why = identity.identify(context.host_map, context.platform, os_hostname(context.platform), context.host_id)
     if row is None:
@@ -91,54 +63,24 @@ def _identity(context: Context) -> Result:
 
 
 def _protections(context: Context) -> Result:
-    account, api = context.host_map["machine_account"], protections.Api(context.run)
-    settings, reasons = protections.check_records(context.view)
-    others = protections.check_token(api, account)
-    others += protections.check_owner_credentials(context.run, user_home(), context.platform, account)
-    reasons += others
-    # Only in the agents' own account: the owner keeps his connectors in his.
-    kept_on = None if others else connectors.turn_off(user_home())
-    reasons += [kept_on] if kept_on else []
-    reasons += protections.check_agent(context.run)
-    context.settings = settings
-    if settings is not None:
-        reasons += protections.check_repositories(api, settings, account)
-    return Result(2, "credentials and protections", REFUSED if reasons else PASS, reasons)
+    return protected(context, user_home(), connectors.turn_off)
 
 
 def _tailnet(context: Context) -> Result:
-    def result(*reasons: str) -> Result:
-        return Result(3, "the tailnet", REFUSED if reasons else PASS, list(reasons))
-
     tailnet = probes.tailnet(context.run)
     key = context.home / "credentials" / "tailscale.key"
     if tailnet.here is None and key.is_file():
         # The key goes by file, so it is in no argument and no process list.
         context.run(["tailscale", "up", f"--auth-key=file:{key}", f"--hostname={context.row['hostname']}"], 120)
         tailnet = probes.tailnet(context.run)
-    if tailnet.here is None:
-        return result(tailnet.probe.why)
-    if tailnet.here.name.lower() != context.row["hostname"].lower():
-        return result("this node's name on the tailnet is not the host name of the host map")
-    return result()
-
-
-def _shown(command: list[str]) -> str:
-    return subprocess.list2cmdline(command)
-
-
-def _fetched(item: toolchain.Fetch, home: Path) -> str:
-    path = item.path.replace("{home}", home.as_posix())
-    return f"download {item.url} to {path} and check that its sha256 is {item.sha256}"
+    return on_tailnet(context, tailnet)
 
 
 def _tools(step: int, name: str):
     def run_step(context: Context) -> Result:
         left = toolchain.ensure(context.run, context.platform, step,
                                 lambda: is_elevated(context.run, context.platform), context.home)
-        reasons = [f"{m.why}; run: {'; '.join(_fetched(f, context.home) for f in m.fetch)}"
-                   f"{'; ' if m.fetch else ''}{'; '.join(_shown(c) for c in m.commands)}" for m in left]
-        return Result(step, name, BLOCKED if reasons else PASS, reasons)
+        return tools(step, name, left, context.home)
     return run_step
 
 
@@ -161,35 +103,20 @@ def _join_ledger(context: Context, url: str) -> str | None:
 
 
 def _clones(context: Context) -> Result:
-    account, settings = context.host_map["machine_account"], context.settings
-    work = clones.Work(context.home, context.row["host_id"], account, settings, context.base_url,
-                       protections.Api(context.run), context.run, sleep)
-    context.work = work
-    reasons: list[str] = []
-
-    def note(reason: str | None) -> bool:
-        if reason is not None:
-            reasons.append(reason)
-        return reason is None
-
-    forked = [*settings["products"], settings["skill"]]      # a host works in its forks
-    for repo in forked:
-        name = clones.name_of(repo)
-        if note(clones.ensure_fork(work, repo)):
-            note(clones.ensure_clone(context.home / "repos" / name, work.url(f"{account}/{name}"), work.url(repo)))
-    docs, skill = work.url(settings["docs"]), work.url(settings["skill"])
-    # The bootstrap made these two clones, the documents' and <home>/skill, with no setting of ours.
-    note(clones.ensure_clone(context.home / "repos" / clones.name_of(settings["docs"]), docs, None))
-    note(clones.ensure_clone(context.skill, skill, None))
-    note(clones.probe_store(work))
+    work = clones.Work(context.home, context.row["host_id"], context.host_map["machine_account"], context.settings,
+                       context.base_url, protections.Api(context.run), context.run, sleep)
+    context.work, config = work, config_of(work, context.view.control_branch)
+    unforked = {repo: clones.ensure_fork(work, repo) for repo in forked(context.settings)}
+    reasons = [why for why in unforked.values() if why is not None]
+    without = {work.url(repo) for repo, why in unforked.items() if why is not None}
+    made = [clones.ensure_clone(context.home / c.path, c.origin, c.upstream) for c in config.clones
+            if c.upstream not in without]
+    reasons += [why for why in (*made, clones.probe_store(work)) if why is not None]
     if not reasons:
-        kept = [Clone(f"repos/{clones.name_of(r)}", work.url(f"{account}/{clones.name_of(r)}"), work.url(r))
-                for r in forked]
-        kept += [Clone(f"repos/{clones.name_of(settings['docs'])}", docs, None), Clone("skill", skill, None)]
-        write_config(context.home, Config(docs, context.view.control_branch, kept, settings["docs"],
-                                          work.url(settings["store"])))
-        note(_join_ledger(context, docs))
-    return Result(7, "forks, clones and the ledger", REFUSED if reasons else PASS, reasons)
+        write_config(context.home, config)
+        why = _join_ledger(context, config.ledger_url)
+        reasons += [why] if why is not None else []
+    return found(7, "forks, clones and the ledger", REFUSED, *reasons)
 
 
 def _revival(context: Context) -> Result:
@@ -288,8 +215,8 @@ def _admission(context: Context) -> Result:
     return result(mine, *reasons)
 
 
-_STEPS = (_identity, _protections, _tailnet, _tools(4, "common toolchain"), _tools(5, "profile toolchain"),
-          _tools(6, "device toolchain"), _clones, _revival, _register, _admission)
+_STEPS = (_identity, _protections, _tailnet, *(_tools(*step) for step in TOOL_STEPS), _clones, _revival,
+          _register, _admission)
 
 
 def _plain(result: Result) -> dict:
@@ -315,6 +242,15 @@ def run(context: Context) -> list[Result]:
     return context.results
 
 
+def _said(results: list[Result]) -> int:
+    for r in results:
+        print(ascii_only(f"{r.step} {r.name} {r.state}"))
+        for reason in r.reasons:
+            print(ascii_only(f"  - {reason}"))
+    failed = [r for r in results if r.state in (REFUSED, BLOCKED)]
+    return failed[-1].code if failed else 0
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="/vadgr setup")
     parser.add_argument("--home", required=True, type=Path)
@@ -322,7 +258,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--host-id")
     parser.add_argument("--control-branch", default="control")
     parser.add_argument("--github-url", default="https://github.com")
-    parser.add_argument("--readmit", action="store_true")
+    how = parser.add_mutually_exclusive_group()
+    how.add_argument("--readmit", action="store_true")
+    how.add_argument("--check", action="store_true", help="verify this host and change nothing")
     args = parser.parse_args(argv)
     view = LedgerView(args.clone, control_branch=args.control_branch)
     try:
@@ -336,6 +274,9 @@ def main(argv: list[str]) -> int:
         print("the control branch has no valid host map")
         return 7
     platform = host_platform()
+    context = Context(args.home, host_map, view, platform, args.host_id, run_tool, args.github_url, args.home / "skill")
+    if args.check:
+        return _said(check.check(context))          # no heavy work, so no machine lock
     lock = None
     if platform != "wsl":
         # Setup installs and builds, a heavy cell's work, and two setups on one
@@ -361,17 +302,11 @@ def main(argv: list[str]) -> int:
             # Only now: a run that stops before any step leaves the host as the
             # ledger knows it.
             (args.home / ENABLED_FILE).unlink(missing_ok=True)
-        results = run(Context(args.home, host_map, view, platform, args.host_id, run_tool, args.github_url,
-                              args.home / "skill"))
+        results = run(context)
     finally:
         if lock is not None:
             lock.release()
-    for r in results:
-        print(ascii_only(f"{r.step} {r.name} {r.state}"))
-        for reason in r.reasons:
-            print(ascii_only(f"  - {reason}"))
-    failed = [r for r in results if r.state in (REFUSED, BLOCKED)]
-    return failed[-1].code if failed else 0
+    return _said(results)
 
 
 if __name__ == "__main__":
