@@ -8,8 +8,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from commands import host as H  # noqa: E402
+from commands.gone import answered, retired  # noqa: E402
 from commands.view import LedgerView  # noqa: E402
-from fleet.gone import answered, retired  # noqa: E402
 from ledger.store import LedgerUnreachable  # noqa: E402
 
 FAILED = 1

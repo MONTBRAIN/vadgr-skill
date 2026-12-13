@@ -12,12 +12,14 @@ from tests.test_fleet_hand import MAC, NOW, HandCase
 from tests.test_fleet_verdicts import JudgeCase
 from tests.test_work import rec
 
-from commands import auto_implement, halt, level, retire, retry, stop
+from commands import auto_implement, gone, halt, host as H, level, retire, retry, stop
 from effects.authority import ESCALATION, LABEL, Authority, work_claim
-from fleet import gone
+from fleet.gone import Out
 from ledger import lease as L
 from ledger.control import DEFAULT_CONSTANTS as C
+from ledger.gitcmd import GitError
 from ledger.store import LedgerUnreachable
+from supervisor import facts
 
 WIN = "vadgr-win-01"
 WITHOUT = {**VERSION_ONE, "hosts": [h for h in VERSION_ONE["hosts"] if h["host_id"] != HOST], "phone_bridge_machine": "m2"}
@@ -53,6 +55,8 @@ class RetiredTests(unittest.TestCase):
         for row in (admitted("r1", host=MAC), admitted("r1", state="waiting"), admitted("r1", opaque=True),
                     rec("setup", {"state": "admitted", "answers": "r1"}, WIN), rec("setup", {"state": "admitted", "answers": [["r1"]]}, WIN)):
             self.assertEqual(gone.retired([retirement(), row]), {WIN}, row.body)
+        text = rec("setup", {"state": "admitted", "answers": "r"}, WIN)
+        self.assertEqual(gone.retired([retirement("r"), text]), {WIN})         # a text is no list of ids
 
     def test_a_retirement_that_cannot_be_read_is_none(self):
         self.assertEqual(gone.retired([replace(retirement(), opaque=True), rec("retirement", {"host": 5}, MAC)]), set())
@@ -86,7 +90,7 @@ class OutCase(HostCase):
             self.looks += 1
             real()
         self.seen.refresh = refresh
-        self.out = gone.Out(self.home, self.mine, self.seen, now=lambda: NOW, monotonic=lambda: self.mono,
+        self.out = Out(self.home, self.mine, self.seen, now=lambda: NOW, monotonic=lambda: self.mono,
                             grace_s=C["stale_limit_s"], interval_s=C["lease_renewal_interval_s"])
 
     def retire(self):
@@ -191,7 +195,6 @@ class OutTests(OutCase):
         self.retire()
         self.step()
         self.file.write_text("{}", encoding="utf-8")
-        self.mine._retry_window_s = 0.1
         with mock.patch("fleet.gone.say_enabled", return_value="the ledger push is pending"):
             self.assertIn("pending", self.step())
         self.assertFalse(self.file.exists())
@@ -225,8 +228,12 @@ class AuthorityTests(OutCase):
 
     def test_what_cannot_be_read_is_not_a_yes(self):
         self.assign()
-        with mock.patch("commands.view.LedgerView.host_map", side_effect=OSError("torn")), self.assertRaises(OSError):
-            self.why()          # the runner takes a failure for a refusal
+        authority = Authority(self.view(), HOST, DOCS)
+        self.assertIsNone(authority.halted())
+        fields = {"repo": REPO, "branch": f"{HOST}/item-1", "commit": "c"}
+        for read in ("all_records", "host_map"):
+            with mock.patch.object(authority._view, read, side_effect=OSError("torn")), self.assertRaises(OSError):
+                authority.why_not("push-branch", fields, work_claim("item-1", 3))          # the runner takes a failure for a refusal
 
 
 class AgainTests(HandCase):
@@ -278,6 +285,12 @@ class DeathTests(JudgeCase):
         self.owner_writes("hosts.json", json.dumps(fleet), "one less")
         self.closed_once()
 
+    def test_with_no_map_to_read_none_is_closed(self):
+        L.conductor_record(self.mine, "first-dead", {"host": MAC, "state": "open", "date": "2026-11-01T00:00:00Z", "why": "", "ticks": 0, "by": "x"})
+        with mock.patch("commands.view.LedgerView.host_map", return_value=None):
+            self.step()
+        self.assertEqual(len(self.kept("first-dead")), 1)
+
     def test_with_no_date_they_wait(self):
         L.conductor_record(self.mine, "first-dead", {"host": MAC, "state": "open", "date": "2026-11-01T00:00:00Z", "why": "", "ticks": 0, "by": "x"})
         L.conductor_record(self.mine, "retirement", {"host": MAC, "reason": "x", "by": "conductor"})
@@ -306,8 +319,37 @@ class CommandTests(OutCase):
             self.assertIn("host map", said)
         self.assertEqual(len(self.mine.records(HOST)), before)
 
-    def test_with_no_copy_of_a_map_stop_works_as_before(self):
+    def test_with_no_copy_of_a_map_each_works_as_before(self):
+        with mock.patch("commands.gone.LedgerView.host_map", return_value=None):
+            for module, argv in self.COMMANDS:
+                if module is auto_implement:               # it goes on to start the host
+                    with self.assertRaisesRegex(AssertionError, "started"):
+                        self.run_it(module, *argv)
+                    continue
+                self.assertNotIn(gone.OFF_MAP, self.run_it(module, *argv)[1], module.__name__)
+
+    def test_a_map_that_cannot_be_read_puts_nobody_out(self):
+        broken = GitError(("show",), None, "no such ref")
+        for why in (broken, OSError("torn")):
+            with mock.patch("commands.gone.LedgerView.host_map", side_effect=why):
+                self.assertIsNone(gone.out_here(self.mine))
+
+    def test_a_retired_host_may_still_be_stopped(self):
+        self.retire()
+        self.view().refresh()
         self.assertEqual(self.run_it(stop)[0], 0)
+
+    def test_the_script_of_a_session_opens_a_host_that_is_off_the_map(self):
+        self.drop()
+        self.view().refresh()
+        self.assertEqual(H.opened(self.home)[1], 0)         # its tick ends it, with a record
+
+    def test_the_preflight_asks_whether_this_host_is_out(self):
+        self.view().refresh()
+        out = facts.inputs(self.home, HOST, "control").out
+        self.assertIsNone(out())
+        self.retire()
+        self.assertEqual(out(), gone.RETIRED)
 
     def test_auto_implement_of_a_retired_host_with_its_file_gives_4(self):
         self.retire()

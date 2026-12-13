@@ -11,8 +11,8 @@ from tests.test_work import HEAD, LINUX, MAC, NOW, WIN, WSL, ask, assigned, cell
 
 from commands import status as S
 from commands import views as V
+from commands.gone import retired
 from commands.view import Halt
-from fleet.judge import retired
 from fleet.verdicts import owes
 from ledger import lease as L
 from ledger.records import Record

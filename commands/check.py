@@ -8,10 +8,10 @@ import sys
 from pathlib import Path
 
 from commands import clones, connectors, identity, probes, protections, steps, toolchain
+from commands.gone import ENABLED_FILE, RETIRED, out_here
 from commands.identity import os_hostname
 from commands.steps import BLOCKED, REFUSED, Context, Result, found
 from effects.hook import settings
-from fleet.gone import ENABLED_FILE, RETIRED, out_here
 from ledger import gitcmd
 from ledger.store import Ledger
 from revival.units import Unit, left_out

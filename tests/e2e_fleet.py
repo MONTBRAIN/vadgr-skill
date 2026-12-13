@@ -16,10 +16,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from commands.gone import RETIRED, named_out  # noqa: E402
 from commands.register import heartbeat  # noqa: E402
 from commands.view import LedgerView  # noqa: E402
 from effects.authority import Authority, work_claim  # noqa: E402
-from fleet.gone import RETIRED, named_out  # noqa: E402
 from ledger import lease as L  # noqa: E402
 from ledger.records import Lease  # noqa: E402
 from ledger.store import Ledger  # noqa: E402
@@ -155,7 +155,11 @@ def main(evidence: Path) -> int:
 
         enabled = other / "enabled"
         out_now = until(lambda: not enabled.exists(), 60)
-        told = until(lambda: (State(other).read("alive") or {}).get("reason") == "this host is not enabled", 60)
+        theirs_now = State(other)                # a stand-in session does nothing by itself, so its next tick is run here
+        tick = w.run(str(SKILL / "supervisor" / "tick.py"), "begin", "--nonce", theirs_now.read_text("nonce"),
+                     "--token", theirs_now.read_text("main-token"), "--home", str(other))
+        told = until(lambda: (theirs_now.read("alive") or {}).get("reason") == "this host is not enabled", 60)
+        says = {k: (theirs_now.read("alive") or {}).get(k) for k in ("phase", "reason")}
         stops = [b for r in probe_of(LINUX) if r.kind == "stop" for b in [r.body]]
         starts = w.run(str(SKILL / "commands" / "auto_implement.py"), "--home", str(other))
         theirs_seen = LedgerView(other / "ledger", control_branch="control")
@@ -170,11 +174,14 @@ def main(evidence: Path) -> int:
         w.ledger.push()
         time.sleep(40)
         cleared = [r.body["state"] for r in probe_of(LINUX) if r.kind == "stop"]
-        cell("E2E-FL6 a retired host knows it, and comes back", "the retired host is no longer enabled, says why, starts no session and is refused "
-             "an effect; after an admission it keeps its file and its item, and the old request does not retire it again",
-             {"out": out_now, "told": told, "stops": stops, "auto-implement": starts, "refused": refused, "enabled_after": enabled.exists(),
+        cell("E2E-FL6 a retired host knows it, and comes back", "the retired host is no longer enabled and says why; its session leaves at the next tick, "
+             "no other one starts, and an effect is refused; after an admission it keeps its file and its item, and the old request "
+             "does not retire it again",
+             {"out": out_now, "tick": tick["out"], "told": told, "says": says, "stops": stops, "auto-implement": starts,
+              "refused": refused, "enabled_after": enabled.exists(),
               "stops_after": cleared, "retirement": mine("retirement", LINUX), "held": held("item-3")},
-             out_now and told and [b["reason"] for b in stops] == [RETIRED] and starts["exit"] == 4 and halted is None and refused == RETIRED
+             out_now and '"state": "end", "code": 4' in tick["out"] and told and [b["reason"] for b in stops] == [RETIRED]
+             and starts["exit"] == 4 and halted is None and refused == RETIRED
              and enabled.exists() and cleared == ["set", "cleared"] and len(mine("retirement", LINUX)) == 1 and held("item-3") == [(LINUX, 1)])
     finally:
         for named in (holder(other), w.holder()):

@@ -6,10 +6,10 @@ import re
 from datetime import datetime, timezone
 from typing import Callable
 
+from commands.gone import retired
 from commands.view import LedgerView
 from fleet import verdicts as V
 from fleet.beats import Unread
-from fleet.gone import retired
 from ledger import lease as L
 from ledger.records import Record
 from ledger.store import Ledger, LedgerUnreachable
@@ -58,7 +58,8 @@ class Judge:
         # This host's own from its clone, where a record holds before any push.
         me = self._ledger.host_id
         records = [r for r in self._view.all_records() if r.host != me] + self._ledger.records(me)
-        rows = (self._view.host_map() or {"hosts": []})["hosts"]
+        host_map = self._view.host_map()
+        rows = (host_map or {"hosts": []})["hosts"]
         gone = retired(records)
         hosts = [h["host_id"] for h in rows if h["host_id"] != me and h["host_id"] not in gone]
         owes = {host: V.owes(records, host) for host in hosts}
@@ -78,7 +79,7 @@ class Judge:
                     self._say(kind, host, newest(records, kind, host), False, now)
             # What was just closed is read before anybody is judged.
             records = [r for r in self._view.all_records() if r.host != me] + self._ledger.records(me)
-        if now is not None:
+        if now is not None and host_map is not None:
             # A host that is not judged has no death to come back to.
             for kind in _DATED:
                 for host in sorted({str(r.body.get("host")) for r in records if r.kind == kind and not r.opaque} - {*hosts, me}):

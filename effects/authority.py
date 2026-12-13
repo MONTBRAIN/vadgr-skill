@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from commands.gone import why_out
 from commands.view import LedgerView
 from effects.branches import ITERATION, archive_ref, design_branch, item_branch
 from effects.phone import PHONE
-from fleet.gone import why_out
 from ledger.records import Record
 from ledger.store import LedgerUnreachable
 from obligations.named import named

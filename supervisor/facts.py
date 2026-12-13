@@ -7,9 +7,9 @@ from pathlib import Path
 from typing import Callable
 
 from commands import probes
+from commands.gone import ENABLED_FILE, why_out
 from commands.probes import Probe, run_tool
 from commands.view import LedgerView
-from fleet.gone import ENABLED_FILE, why_out
 from ledger.records import Record
 from ledger.store import Ledger
 from supervisor.preflight import Inputs, read_model, read_quota

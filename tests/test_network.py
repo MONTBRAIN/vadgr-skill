@@ -70,7 +70,8 @@ class ScreenTests(unittest.TestCase):
     def test_a_retired_host_is_named_after_the_phone(self):
         gone = record("vadgr-win-01", "retirement", 60)
         gone.body.update({"host": "vadgr-macos-01", "reason": "x"})
-        out = lines(FakeView(records={"vadgr-win-01": [gone]}))
+        # The conductor that wrote it may have left the map since.
+        out = lines(FakeView(records={"vadgr-linux-09": [gone]}))
         self.assertEqual(out[-2:], ["phone m2 not run", "retired: macos-01"])
 
     def test_halt_comes_first(self):
