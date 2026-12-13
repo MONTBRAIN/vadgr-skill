@@ -3,7 +3,8 @@ A merged commit goes to one host and then to the others; one whose sessions neve
 taken by nobody; a pinned host stays; and when every session is broken, a fix recovers all three.
 
 The agent tool is a stand-in whose sessions run the real calls of a tick, from the skill clone of their
-host. The launcher of each host is fired by this driver, as its revival unit does. The dates are GitHub's.
+host. Whoever calls a tool ends all that the call started, so this driver starts each session, as the
+service of the real tool does. It also fires the launcher of each host, as the revival unit does. The dates are GitHub's.
 
     python tests/e2e_canary.py --evidence <dir>
 """
@@ -66,13 +67,15 @@ elif args[:2] == ["agents", "--json"]:
     print(json.dumps([r for r in rows if "--all" in args or not os.path.exists(ended(r["id"]))]))
 elif args[:1] == ["--bg"]:
     sid = f"{len(rows) + 0xa0b0c0d0:08x}"
-    more = {"creationflags": 0x08000200} if os.name == "nt" else {"start_new_session": True}
-    child = subprocess.Popen([sys.executable, "-B", os.path.abspath(__file__), "session", sid, *args[-1].split()[-2:]],
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **more)
-    rows.append({"id": sid, "cwd": os.getcwd(), "kind": "background", "sessionId": "u" + sid, "state": "working", "pid": child.pid,
+    rows.append({"id": sid, "cwd": os.getcwd(), "kind": "background", "sessionId": "u" + sid, "state": "working",
                  "prompt": args[-1]})
     json.dump(rows, open(book + ".part", "w"))
-    os.replace(book + ".part", book)
+    for _ in range(100):
+        try:
+            os.replace(book + ".part", book)
+            break
+        except PermissionError:              # a listing has it open
+            time.sleep(0.05)
     print("backgrounded - " + sid)
 elif args[:1] == ["stop"]:
     open(os.path.join(here, "stop-" + args[1]), "w").close()
@@ -112,13 +115,33 @@ class Host:
         why = why or copy_app(self.store.folder(w.one), self.home)
         if why is not None:
             raise RuntimeError(why)
-        self.fired = threading.Thread(target=self._fire, daemon=True)
+        self.threads = [threading.Thread(target=one, daemon=True) for one in (self._fire, self._serve)]
 
     def _fire(self) -> None:
         while not self.stop.is_set():
             subprocess.run([sys.executable, "-B", str(self.home / "revival" / "app" / "revival" / "launcher.py"), "--home", str(self.home)],
                            cwd=self.w.work, env=self.env, capture_output=True, stdin=subprocess.DEVNULL, timeout=300)
             self.stop.wait(_CADENCE_S)
+
+    def rows(self) -> list[dict]:
+        try:
+            return json.loads((self.bin / "sessions.json").read_text())
+        except (OSError, ValueError):
+            return []
+
+    def _serve(self) -> None:
+        begun: list[subprocess.Popen] = []
+        more = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+        while not self.stop.is_set():
+            for row in self.rows()[len(begun):]:
+                begun.append(subprocess.Popen([sys.executable, "-B", str(self.bin / "stand_in.py"), "session", row["id"], *row["prompt"].split()[-2:]],
+                                              cwd=row["cwd"], env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                              stderr=(self.bin / "session.log").open("ab"), **more))
+            self.stop.wait(0.2)
+        for row, child in zip(self.rows(), begun):
+            (self.bin / f"stop-{row['id']}").touch()
+        for child in begun:
+            child.wait(120)
 
     def look(self) -> None:
         named = holder(self.home)
@@ -141,8 +164,6 @@ class Host:
         self.look()
         for process in self.seen:
             machine.end(process, self.w.platform)
-        for row in json.loads((self.bin / "sessions.json").read_text()) if (self.bin / "sessions.json").exists() else []:
-            (self.bin / f"stop-{row['id']}").touch()
         return sum(p.alive(self.w.platform) for p in self.seen)
 
 
@@ -204,10 +225,11 @@ def main(evidence: Path) -> int:
             w.owner_writes("skill-pin", json.dumps({"schema": 1, "every": None, "hosts": {host: c} if host else {}}))
 
         for host in hosts:
-            host.fired.start()
+            for thread in host.threads:
+                thread.start()
         up = until(lambda: on(w.one, *hosts), 300)
         # The first commit is bound like any other: the canary already runs it.
-        first = until(lambda: canary(w.one) == [(LINUX, "passed")], 600)
+        first = until(lambda: canary(w.one) == [(LINUX, "passed")] and len(tested(w.one)) == 3, 600)
         cell("E2E-CN1 the commit that they run", "three hosts run one commit, each tested it once on its machine, and the one that the conductor "
              "chose says that it passed", {"up": up, "bound": bound(w.one), "canary": canary(w.one), "self-test": tested(w.one), **states()},
              up and first and bound(w.one) == [LINUX] and tested(w.one) == [(LINUX, "pass"), (MAC, "pass"), (HOST, "pass")])
@@ -216,7 +238,7 @@ def main(evidence: Path) -> int:
         counts = until(lambda: on(two, linux) and linux.state()["flag"], 400)
         while_it_counts = [win.copy(), mac.copy(), canary(two)]
         good = until(lambda: canary(two) == [(LINUX, "passed")], 400)
-        followed = until(lambda: on(two, *hosts), 400)
+        followed = until(lambda: on(two, *hosts) and len(tested(two)) == 3, 400)
         cell("E2E-CN2 a good commit", "one host takes it and counts its ticks while the others stay; it says that it passed, and then the others "
              "take it", {"counts": counts, "while_it_counts": while_it_counts, "bound": bound(two), "canary": canary(two),
                          "self-test": tested(two), **states()},
@@ -243,7 +265,6 @@ def main(evidence: Path) -> int:
         pin(None, None)
         all_three = until(lambda: on(three, *hosts), 400)
         (w.work / "sick").touch()
-        before = len(rows("judgement"))
         silent = until(lambda: not any((State(h.home).read("lease") or {}).get("holds") for h in hosts), 300)
         four = w.commit("four", lambda skill: (skill / "SICK").unlink())
         taken = until(lambda: (LINUX, "taken") in canary(four), 600)
@@ -252,15 +273,14 @@ def main(evidence: Path) -> int:
              "passed, and the others follow with no word of the owner",
              {"all_on_the_sick_one": all_three, "silent": silent, "bound": bound(four), "canary": canary(four), "installed": states()},
              all_three and silent and taken and fixed and canary(four)[:2] == [(LINUX, "taken"), (LINUX, "passed")] and bound(four) == [])
-        print("judgements", before, len(rows("judgement")), flush=True)
     finally:
         for host in hosts:
             host.stop.set()
         for host in hosts:
-            host.fired.join(60) if host.fired.ident else None
+            for thread in host.threads:
+                thread.join(150) if thread.ident else None
         left = sum(host.end() for host in hosts)
-        time.sleep(8)                        # a session sees its stop after the tick that it runs
-        logs = {f"{h.id}/{p.name}": p.read_text(errors="replace")[-800:] for h in hosts for p in (h.home / "logs").glob("*.log*")}
+        logs = {f"{h.id}/{p.name}": p.read_text(errors="replace")[-800:] for h in hosts for p in (*(h.home / "logs").glob("*.log*"), *h.bin.glob("*.log"))}
         left += w.end()
         result = {"run_id": run_id, "started": started, "finished": datetime.now(timezone.utc).isoformat(), "platform": w.platform,
                   "supervisors_left": left, "skill_commit": commit, "uncommitted_changes": dirty, "cells": cells, "logs": logs}
