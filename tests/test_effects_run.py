@@ -122,6 +122,8 @@ class AuthorityTests(HostCase):
         self.reviewed(why="0 findings")
         self.assertIsNone(self.why("submit-review", {**self.REVIEW, "findings": "0"}))          # the newest one counts
         self.assertIsNotNone(self.why("submit-review", self.REVIEW))
+        self.reviewed(why="0 findings", result="fail")
+        self.assertIsNotNone(self.why("submit-review", {**self.REVIEW, "findings": "0"}))       # it was no pass
 
     def test_an_escalation_is_an_issue_in_the_home_repository_and_nothing_else(self):
         good = {"repo": DOCS, "label": "vadgr-escalation", "title": "t", "body": "b"}
