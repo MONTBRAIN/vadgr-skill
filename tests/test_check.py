@@ -277,6 +277,12 @@ class CheckTests(CheckCase):
         ledger.append("setup", {"state": "waiting", "reason": "x"})
         self.only(9, "blocked", "waiting")
 
+    def test_a_retirement_that_this_clone_has(self):
+        self.admitted()
+        ledger = setup.Ledger(self.home / "ledger", "vadgr-win-01", self.url(DOCS), lock_path=self.home / "ledger.lock")
+        ledger.append("retirement", {"host": "vadgr-win-01", "reason": "x", "by": "owner"})
+        self.only(9, "blocked", "retired")
+
     def test_no_refusal_hides_a_later_fault(self):
         code, steps = self.check()
         self.assertEqual(code, 1)

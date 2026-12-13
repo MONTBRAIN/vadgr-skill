@@ -378,7 +378,7 @@ class SayEnabledTests(RemoteCase):
         for enabled, want in ((True, []), (False, [s]), (False, [s]), (True, [s, c]), (True, [s, c]), (False, [s, c, s])):
             self.assertIsNone(say_enabled(ledger, enabled, NOW))
             self.assertEqual(states(), want)
-        self.assertIsNotNone(held_stop(ledger.records("host-a"), "not-enabled", NOW))
+        self.assertEqual(held_stop(ledger.records("host-a"), "not-enabled", NOW)["reason"], "this host is not enabled")
         self.assertIsNone(held_stop(ledger.records("host-a"), "owner", NOW))
 
     def test_a_push_that_fails_is_told_and_the_record_is_kept(self):

@@ -91,6 +91,19 @@ class AdmissionTests(AdmissionCase):
         self.assertTrue(self.enabled())
         self.assertEqual(self.setup_states()[-1], "admitted")
 
+    def test_an_admission_answers_what_put_the_host_out(self):
+        self.admitted_by(PASS)
+        led = self.joined("vadgr-macos-01")
+        for kind in ("retire-request", "retirement"):
+            led.append(kind, {"host": "vadgr-win-01", "reason": "x"})
+        led.push()
+        named = sorted(r.id for r in led.records("vadgr-macos-01") if r.kind.startswith("retire"))
+        self.admitted_by(FAIL, "--readmit")
+        self.assertNotIn("answers", [r["body"] for r in self.record() if r["kind"] == "setup"][-1])
+        self.admitted_by(PASS, "--readmit")
+        self.assertEqual([r["body"] for r in self.record() if r["kind"] == "setup"][-1], {"state": "admitted", "reason": "", "answers": named})
+        self.assertTrue(self.enabled())
+
     def test_readmit_on_a_machine_that_is_now_refused_leaves_it_not_enabled(self):
         self.admitted_by(PASS)
         self.machine.github.scopes = "repo"
