@@ -649,6 +649,8 @@ class RunTests(HostCase):
     def test_with_no_home_repository_it_is_a_record_alone(self):
         P.escalate(self.mine, None, "", lambda: datetime.now(timezone.utc))("c", "w")
         self.assertEqual(len([r for r in self.mine.records(HOST) if r.kind == "escalation"]), 1)
+        with mock.patch.object(self.mine, "append", side_effect=OSError("no clone")), self.assertRaises(OSError):
+            P.escalate(self.mine, None, "", lambda: datetime.now(timezone.utc))("c", "w")
 
     def test_the_oracle_holds_only_with_the_lease_and_without_halt(self):
         view = LedgerView(self.home / "ledger", control_branch="control")

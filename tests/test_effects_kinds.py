@@ -237,7 +237,8 @@ class TextTests(KindCase):
     def test_a_quoted_marker_is_not_the_effect(self):
         # Somebody who quotes the comment repeats its marker inside a longer body.
         self.api.answers[f"repos/{REPO}/issues/7/comments?per_page=100&page=1"] = [
-            {"body": "> hello\n> \n> " + self.marker("comment") + "\n\nI agree"}]
+            {"body": "> hello\n> \n> " + self.marker("comment") + "\n\nI agree"}, {"body": "I agree\n\n> " + self.marker("comment")},
+            {"body": "hello\n\n" + self.marker("comment") + "\n\nand more"}]
         self.assertEqual(self.state("comment"), "absent")
 
     def test_the_marker_is_found_on_any_page(self):

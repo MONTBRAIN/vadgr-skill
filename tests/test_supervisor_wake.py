@@ -151,6 +151,9 @@ class WakeTests(unittest.TestCase):
         self.records += [given(item="cua-0-8-0"), state("ready", item="cua-0-8-0")]
         self.steps()
         self.assertEqual(len(self.calls), 1)
+        self.records += [state("implementing"), state("ready", NEXT)]          # one of the two has changed
+        self.steps()
+        self.assertEqual(len(self.calls), 2)
 
 
 if __name__ == "__main__":
