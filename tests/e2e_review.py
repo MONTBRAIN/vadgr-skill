@@ -165,7 +165,8 @@ def main(evidence: Path) -> int:
         ledger = Ledger(home / "ledger", HOST, remote.as_uri(), lock_path=home / "ledger.lock")
         ledger.create_or_join(Lease(HOST, 1, 0, 900))
         L.conductor_record(ledger, "assignment", {"item": ITEM, "host": HOST, "epoch": 1,
-                                                  "repos": ["MONTBRAIN/vadgr-docs", "MONTBRAIN/vadgr"]})
+                                                  "repos": ["MONTBRAIN/vadgr-docs", "MONTBRAIN/vadgr"], "phase": int(PHASE),
+                                                  "iteration": int(ITERATION), "repo": "MONTBRAIN/vadgr", "minor": MINOR})
         folder = home / "agent"
         (folder / ".claude").mkdir(parents=True)
         (folder / ".claude" / "settings.json").write_text(json.dumps(settings(sys.executable, SKILL, home)), encoding="utf-8")
@@ -198,8 +199,7 @@ def main(evidence: Path) -> int:
         def move(to: str, at: str) -> dict:
             return call("gates/items.py", "move", "--item", ITEM, "--to", to, "--head", at)
 
-        planned = call("gates/items.py", "plan", "--item", ITEM, "--epoch", "1", "--phase", PHASE, "--iteration", ITERATION, "--repo",
-                       "MONTBRAIN/vadgr", "--minor", MINOR)
+        planned = call("gates/items.py", "plan", "--item", ITEM, "--epoch", "1")
         path = f"design/phase-0-pre-alpha/vadgr/{MINOR}/lookup.md"
         day = f"{datetime.now(timezone.utc):%Y-%m-%d}"
         none = gate("design-documents")

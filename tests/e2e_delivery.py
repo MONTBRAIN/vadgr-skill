@@ -109,9 +109,9 @@ def main(evidence: Path) -> int:
             Entry("main", TOKEN, machine.boot_id(platform), supervisor.nonce, "t", process=machine.Process.me(platform)))
         supervisor.state.write_text("main-token", TOKEN)
         for item, repo, minor in (("shipped", PRODUCT, "0.4.12"), ("next", PRODUCT, "0.5.0"), ("skill", DOCS, "0.0.1")):
-            L.conductor_record(ledger, "assignment", {"item": item, "host": HOST, "epoch": 1, "repos": [repo]})
-            got = call("gates/items.py", "plan", "--item", item, "--epoch", "1", "--phase", PHASE, "--iteration", ITERATION, "--repo", repo,
-                       "--minor", minor)
+            L.conductor_record(ledger, "assignment", {"item": item, "host": HOST, "epoch": 1, "repos": [repo],
+                                                      "phase": int(PHASE), "iteration": int(ITERATION), "repo": repo, "minor": minor})
+            got = call("gates/items.py", "plan", "--item", item, "--epoch", "1")
             if got["exit"] != 0:
                 raise RuntimeError(str(got))
 

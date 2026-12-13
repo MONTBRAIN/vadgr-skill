@@ -214,7 +214,8 @@ def main(evidence: Path) -> int:
         git(control, "commit", "-q", "-m", "hosts")
         git(control, "push", "-q", (work / "remote.git").as_uri(), "control")
         host = Host(work, work.as_uri(), WIN)
-        L.conductor_record(host.ledger, "assignment", {"item": "item-1", "host": WIN, "epoch": 1, "repos": ["ORG/vadgr"]})
+        L.conductor_record(host.ledger, "assignment", {"item": "item-1", "host": WIN, "epoch": 1, "repos": ["ORG/vadgr"],
+                                                       "phase": int(PHASE), "iteration": int(ITERATION), "repo": "ORG/vadgr", "minor": MINOR})
         opened = host.call("supervisor/work.py", "open", "--repo", "vadgr", "--item", "item-1", "--epoch", "1", "--branch", "p")
         tree, key = Path(opened["path"]), opened["key"]
 
@@ -231,8 +232,7 @@ def main(evidence: Path) -> int:
             got = host.call("obligations/cells.py", name, "--key", key)
             return {k: got.get(k) for k in ("result", "why")}
 
-        host.call("gates/items.py", "plan", "--item", "item-1", "--epoch", "1", "--phase", PHASE, "--iteration", ITERATION, "--repo", "ORG/vadgr",
-                  "--minor", MINOR)
+        host.call("gates/items.py", "plan", "--item", "item-1", "--epoch", "1")
         first = change("feat: the probe", {"gate.txt": "one\n", f"E2E/{MINOR}/e2e.md": BOOK})
         owed = host.call("obligations/owed.py", "--key", key)
         early = gate("every-platform")

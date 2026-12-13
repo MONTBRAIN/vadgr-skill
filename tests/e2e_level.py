@@ -170,9 +170,9 @@ def main(evidence: Path) -> int:
 
         # LV2: the owner's gates read real pull requests: an item of the open iteration.
         phase, number = (name.split(".") + ["0", "0"])[:2]
-        L.conductor_record(ledger, "assignment", {"item": "skill", "host": HOST, "epoch": 1, "repos": [DOCS]})
-        planned = call("gates/items.py", "plan", "--item", "skill", "--epoch", "1", "--phase", phase, "--iteration", number,
-                       "--repo", DOCS, "--minor", "0.0.1")
+        L.conductor_record(ledger, "assignment", {"item": "skill", "host": HOST, "epoch": 1, "repos": [DOCS],
+                                                  "phase": int(phase), "iteration": int(number), "repo": DOCS, "minor": "0.0.1"})
+        planned = call("gates/items.py", "plan", "--item", "skill", "--epoch", "1")
         design = call("gates/delivery.py", "owner-design", "--item", "skill", "--head", SUBJECT_HEAD, "--pr", SUBJECT_PR)
         merge = call("gates/delivery.py", "owner-merge", "--item", "skill", "--head", SUBJECT_HEAD, "--pr", SUBJECT_PR)
         reviews = M.listed(Api(run_tool), f"repos/{DOCS}/pulls/{SUBJECT_PR}/reviews?")
