@@ -13,7 +13,7 @@ from typing import Callable
 from ledger import gitcmd
 from ledger.control import DEFAULT_CONSTANTS, ControlCopy, validate_hosts
 from ledger.records import Lease, Record, parse_lines
-from ledger.store import LEASE_FILE, REMOTE, LedgerUnreachable
+from ledger.store import LEASE_FILE, REMOTE, Ledger, LedgerUnreachable
 
 _LEDGER_REF = "refs/vadgr-view/ledger"
 _CONTROL_REF = "refs/vadgr-view/control"
@@ -149,6 +149,11 @@ class LedgerView:
         """Of every host that has a file, also one that left the host map."""
         names = self._git("ls-tree", "--name-only", _LEDGER_REF, "hosts/").stdout.split()
         return [r for name in names for r in self.records(name.partition("/")[2])]
+
+    def with_own(self, ledger: Ledger) -> list[Record]:
+        """Those of every host, and this host's own as its clone has them, so that one whose push
+        failed is there too."""
+        return [r for r in self.all_records() if r.host != ledger.host_id] + ledger.records(ledger.host_id)
 
     def records(self, host_id: str) -> list[Record]:
         text = self._show(_LEDGER_REF, f"hosts/{host_id}/records.jsonl")

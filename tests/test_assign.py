@@ -283,6 +283,7 @@ class StoppedTests(AssignCase):
         with mock.patch.object(type(self.mine), "push", lambda ledger: PushOutcome.PENDING):
             self.assertEqual(self.call()["state"], "refused")
         self.assertEqual(self.call()["state"], "stopped")
+        self.mine.push()
         self.assertEqual((len(self.issues), len(self.bodies("escalation")), len(self.judged())), (1, 1, 1))
 
     def test_a_clock_that_is_behind_makes_no_second_record(self):

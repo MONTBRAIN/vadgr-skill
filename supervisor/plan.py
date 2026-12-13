@@ -73,13 +73,13 @@ def astray(order: list[Iteration], facts: Facts, records: list[Record]) -> list[
     """Each item that somebody has, with its values, when no row has them any more, or when its minor
     was released and the item has not merged."""
     rows, found = {(it.phase, it.number): it.versions for it in order}, []
-    for item, bodies in sorted(_assignments(records).items()):
+    for item in sorted(_assignments(records)):
         has, there = values(records, item), current(records, item)
-        state = there.state if there is not None else ""
+        state = "" if there is None else there.from_ if there.state == "blocked" else there.state
         if has is None or state == "closed":
             continue
         name, minor = _name(has["repo"]), has["minor"]
         planned = minor in rows.get((has["phase"], has["iteration"]), {}).get(name, ())
         if not planned or ((name, minor) in facts.releases and state not in _MERGED):
-            found.append({"item": item, "host": bodies[-1].get("host"), **has})
+            found.append({"item": item, **has})
     return found
