@@ -11,8 +11,8 @@ value the decision carries.
                 release refused or unread, or a published release whose assets differ
 
 A difference between the decision and GitHub skips a write, since the next run decides from fresh
-reads. A write is proved by reading its object again, never by its own answer, and no write is
-tried twice in a run. A write whose outcome cannot be proved stops the run. A release step on a
+reads. A write is proved by reading its object again, never by its own answer, but for a dispatch:
+the run it starts is read by the next run. No write is tried twice in a run. A write whose outcome cannot be proved stops the run. A release step on a
 repository this run merged into is skipped, since its tip moved."""
 
 from __future__ import annotations
