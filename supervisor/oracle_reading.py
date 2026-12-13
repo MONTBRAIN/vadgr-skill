@@ -170,6 +170,21 @@ def _body(b: Brake) -> dict:
 RETRY_S = 300
 
 
+def in_background(work: Callable[[], Any]) -> Future:
+    """A daemon thread, so a stop or a handover never waits for a reading. A command it leaves
+    running writes the oracle's own refs or a temporary folder, and the next reading reads again."""
+    done: Future = Future()
+
+    def go() -> None:
+        try:
+            done.set_result(work())
+        except BaseException as exc:      # the step reports it
+            done.set_exception(exc)
+
+    threading.Thread(target=go, name="reading", daemon=True).start()
+    return done
+
+
 class Oracle:
     """The conductor's chore: a reading each interval while it holds the lease, run away from the
     supervisor's cycle, then each defect and each change of the brake recorded, and what is new
@@ -178,10 +193,10 @@ class Oracle:
     def __init__(self, *, record: Callable[[str, dict], None], records: Callable[[], list],
                  reading: Callable[[dict], Any], constants: Callable[[], dict], holds: Callable[[], bool],
                  raise_it: Callable[[str, str], None], monotonic: Callable[[], float], now: Callable[[], str],
-                 interval_s: float = INTERVAL_S, run: Callable[[Callable[[], Any]], Future] | None = None):
+                 interval_s: float = INTERVAL_S, run: Callable[[Callable[[], Any]], Future] = in_background):
         self._record, self._records, self._reading, self._constants = record, records, reading, constants
         self._holds, self._raise, self._monotonic, self._now, self.interval_s = holds, raise_it, monotonic, now, interval_s
-        self._run = run or self._background
+        self._run = run
         self._flight: Future | None = None
         self._started = 0.0
         self._due: float | None = None
@@ -189,21 +204,6 @@ class Oracle:
         self._untimed: set = set()
         self._first_seen: dict[tuple[str, str], str] = {}
         self._pending: list[tuple[str, str]] = []
-
-    @staticmethod
-    def _background(work: Callable[[], Any]) -> Future:
-        """A daemon thread, so a stop or a handover never waits for a reading; a git command it
-        leaves running writes only the oracle's own refs, and the next reading reads again."""
-        done: Future = Future()
-
-        def go() -> None:
-            try:
-                done.set_result(work())
-            except BaseException as exc:      # the step reports it
-                done.set_exception(exc)
-
-        threading.Thread(target=go, name="oracle-reading", daemon=True).start()
-        return done
 
     def step(self) -> str | None:
         """Why the reading failed, on the step that found it; None on every other."""

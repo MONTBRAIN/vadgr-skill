@@ -35,7 +35,7 @@ class PostTests(unittest.TestCase):
     def doc(self, v=PASS, **changes):
         return {"schema": 1, "repositories": {"vadgr": "ORG/vadgr"}, "repo": "ORG/vadgr", "head": HEAD,
                 "cause": "time" if v.verdict == "error" else None, "summary": dump(v), "reasons": [["diff", "a.py", "a private reason"]],
-                **changes}
+                "usd": 1.5, **changes}
 
     def main(self, doc, *answers, attempt="1", sha=None):
         stand = self.answering(*answers)
@@ -68,7 +68,8 @@ class PostTests(unittest.TestCase):
         cases = [(self.doc(), "0" * 64), (b"x", None), ([], None), (self.doc(schema=2), None), (self.doc(more=1), None),
                  (self.doc(summary="{}"), None), (self.doc(cause="time"), None), (self.doc(ERROR, cause=None), None),
                  (self.doc(ERROR, cause="a private cause"), None), (self.doc(repo="ORG/other"), None), (self.doc(head="main"), None),
-                 (self.doc(repositories=["ORG/vadgr"]), None), ({k: v for k, v in self.doc().items() if k != "reasons"}, None)]
+                 (self.doc(repositories=["ORG/vadgr"]), None), ({k: v for k, v in self.doc().items() if k != "reasons"}, None),
+                 ({k: v for k, v in self.doc().items() if k != "usd"}, None)]
         for doc, sha in cases:
             with self.subTest(doc=str(doc)[:80]):
                 self.assertEqual(self.main(doc, sha=sha), (1, []))

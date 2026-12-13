@@ -14,6 +14,7 @@ from unittest import mock
 from tests.control_support import ControlCase
 from tests.fake_agent import FakeAgent
 from tests.support import full_constants, git
+from tests.test_supervisor_hosted import Api as HostedApi
 
 from commands import auto_implement, host, launch, resume
 from commands.machine_lock import host_platform
@@ -31,6 +32,7 @@ from supervisor import pairs
 from supervisor import process as P
 from supervisor import ticks
 from supervisor.cycle import Cycle
+from supervisor.hosted import FILES
 from supervisor.loop import Supervisor, holder_alive
 from supervisor.preflight import Inputs
 from supervisor.starts import Starts
@@ -657,6 +659,32 @@ class RunTests(HostCase):
         self.assertEqual(len(seen), 2)
         self.assertIs(seen[0], seen[1])
         self.assertIsInstance(seen[0], oracle_reading.HostAnswers)
+
+    def test_the_watch_of_the_workflows_is_a_chore_that_records_and_tells(self):
+        api, raised = HostedApi(), []
+        api.answers["repos/ORG/docs"] = {"default_branch": "master"}
+        late = {"workflow_runs": [{"updated_at": "2026-12-13T08:00:00Z"}]}
+        api.answers[f"repos/ORG/docs/actions/workflows/{FILES[0]}/runs?status=success&branch=master&per_page=1"] = late
+        view = LedgerView(self.home / "ledger", control_branch="control")
+        view.refresh()
+        with mock.patch.object(P, "settings_of", lambda judging: {"docs": "ORG/docs"}):
+            chore = P.hosted_chore(self.home, api, self.mine, view, lambda: False, lambda: {"review_daily_cap": 40},
+                                   P._recorder(self.mine), lambda condition, why: raised.append(condition))
+            deadline = time.monotonic() + 30
+            while not raised and time.monotonic() < deadline:
+                self.assertIsNone(chore.step())
+                time.sleep(0.05)
+        self.assertEqual(raised, [f"workflow {FILES[0]}"])
+        self.assertEqual([r.body for r in self.mine.records(HOST) if r.kind == "hosted"], [{"stalled": {FILES[0]: "2026-12-13T08:00:00Z"}}])
+
+    def test_the_watch_steps_in_the_cycle(self):
+        stepped = threading.Event()
+
+        class Watch:
+            def step(self):
+                stepped.set()
+        with mock.patch.object(P, "hosted_chore", lambda *a: Watch()):
+            self.assertEqual(self.run_it(stepped.is_set), 0)
 
     def test_the_oracle_is_the_chore_named_oracle(self):
         made = {}

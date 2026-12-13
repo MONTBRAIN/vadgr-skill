@@ -13,6 +13,7 @@ from gates import delivery, mode
 from ledger.control import MODE
 from supervisor.worktrees import Registry
 from gates.items import REQUIRED
+from verify.checks import Finding
 
 OTHER = "c" * 40
 DOCS_REPO = "ORG/docs"
@@ -91,6 +92,16 @@ class CiTests(DeliveryCase):
             self.checks([("build", "completed", "success"), ("macos", "completed", end)])
             got = self.gate("ci")[1]
             self.assertEqual((got["result"], "macos" in got["why"]), ("refused", True), end)
+
+    def test_the_rule_is_the_one_of_the_verifying_workflow(self):
+        self.checks([("build", "completed", "success")])
+        for kind, want in (("refused", "refused"), ("wait", "error"), ("unread", "error")):
+            with mock.patch("verify.checks.ci_row", return_value=Finding("ci", kind, "its words")) as rule:
+                got = self.gate("ci")[1]
+            self.assertEqual((got["result"], "its words" in got["why"], rule.call_count), (want, True, 1), kind)
+        self.checks([("build", "completed", "failure")])
+        with mock.patch("verify.checks.ci_row", return_value=None):
+            self.assertEqual(self.result("ci"), "pass")
 
     def test_one_that_runs_is_judged_later(self):
         for status in ("queued", "in_progress", "waiting"):

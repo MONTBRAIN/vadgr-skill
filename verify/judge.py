@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -37,10 +38,19 @@ def answer(data: bytes, sha256: str, digest: str) -> tuple[str | None, str | Non
     return doc["cause"], doc["out"]
 
 
-def verdict_file(m: Manifest, outcome: Outcome) -> bytes:
-    """What the post job needs, and the reasons for the assignee."""
+def cost(out: str | None) -> float | None:
+    """What the tool says the call cost, also when its answer was no review."""
+    try:
+        usd = json.loads(out or "")["total_cost_usd"]
+        return usd if type(usd) in (int, float) and math.isfinite(usd) and usd >= 0 else None
+    except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
+        return None
+
+
+def verdict_file(m: Manifest, outcome: Outcome, usd: float | None) -> bytes:
+    """What the post job needs, the reasons for the assignee, and the cost for the hosts."""
     doc = {"schema": SCHEMA, "repositories": m.repositories, "repo": m.repo, "head": m.head, "cause": outcome.cause,
-           "summary": dump(outcome.verdict), "reasons": [list(r) for r in outcome.reasons]}
+           "summary": dump(outcome.verdict), "reasons": [list(r) for r in outcome.reasons], "usd": usd}
     return json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
 
 
@@ -62,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
     except OSError:
         cause, out = "none", None
     outcome = review.judge(m, args.manifest, cause, out)
-    data = verdict_file(m, outcome)
+    data = verdict_file(m, outcome, cost(out))
     args.out.write_bytes(data)
     print(f"{outcome.verdict.verdict}{f': {outcome.cause}' if outcome.cause else ''}", file=sys.stderr)
     print(f"verdict={hashlib.sha256(data).hexdigest()}")

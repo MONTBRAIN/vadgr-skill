@@ -87,7 +87,7 @@ class ReviewedCase(DeliveryCase):
     def verdict(self, run, reasons=(("diff", "src/x.txt", "It is wrong."),), **kw):
         """As the workflow writes it, with what a test puts in place of its parts."""
         of = SimpleNamespace(repositories={"vadgr": REPO, "docs": DOCS_REPO}, repo=REPO, head=self.head)
-        doc = json.loads(verdict_file(of, Outcome(read(summary()), None, tuple(reasons))))
+        doc = json.loads(verdict_file(of, Outcome(read(summary()), None, tuple(reasons)), None))
         self.files[str(run)] = json.dumps({**doc, **kw})
 
     def tool(self, args, timeout_s, cwd=None):

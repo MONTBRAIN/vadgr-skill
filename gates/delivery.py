@@ -46,6 +46,11 @@ def api_of() -> Any:
     return Api(run_tool)
 
 
+def download(docs: str, run: int, folder: Path) -> bool:
+    """The verdict artifact of a run, into a folder."""
+    return run_tool(["gh", "run", "download", str(run), "-R", docs, "-n", "verdict", "-D", str(folder)], _TIMEOUT_S).code == 0
+
+
 def fork_of(desk: Desk, repo: str) -> str:
     return branch_repo(tools(desk.home, run_tool), repo)
 
@@ -182,13 +187,9 @@ class Delivery:
         records, docs = self.desk.view.all_records(), settings_of(self.desk.view)["docs"]
         for said in fails:
             if not reviewed.copied(records, self.item.item, said):
-                why = reviewed.reasons(self.api, lambda run, folder: self._download(docs, run, folder), self.desk.home, docs, repo, said)
+                why = reviewed.reasons(self.api, lambda run, folder: download(docs, run, folder), self.desk.home, docs, repo, said)
                 self.desk.append(*(("finding", b) for b in reviewed.bodies(self.item.item, self.item.epoch, said, why)))
         return fails
-
-    @staticmethod
-    def _download(docs: str, run: int, folder: Path) -> bool:
-        return run_tool(["gh", "run", "download", str(run), "-R", docs, "-n", "verdict", "-D", str(folder)], _TIMEOUT_S).code == 0
 
     def _merge(self, clone: Path) -> str:
         pull = self.pull()

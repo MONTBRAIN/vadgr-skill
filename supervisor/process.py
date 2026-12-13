@@ -44,6 +44,7 @@ from supervisor.oracle_reading import HostAnswers, Oracle  # noqa: E402
 from supervisor.oracle_reading import read as oracle_read  # noqa: E402
 from fleet.watch import Watch  # noqa: E402
 from ledger import gitcmd  # noqa: E402
+from gates.delivery import download  # noqa: E402
 from gates.desk import Unjudged  # noqa: E402
 from gates.mode import settings_of  # noqa: E402
 from ledger.lease import HolderClock, LeaseObserver, conductor_record  # noqa: E402
@@ -61,6 +62,7 @@ from supervisor.config import CONFIG, Clone, Config, read_config, write_config  
 from supervisor.cycle import Cycle, Parts, say_enabled  # noqa: E402
 from supervisor.facts import inputs  # noqa: E402
 from supervisor.handover import ACK, REQUEST, Handover, Pin  # noqa: E402
+from supervisor.hosted import Hosted  # noqa: E402
 from supervisor.heartbeat import Heartbeat  # noqa: E402
 from supervisor.loop import CannotBeNamed, Supervisor  # noqa: E402
 from supervisor.machine import Process  # noqa: E402
@@ -207,6 +209,19 @@ def _start_copy(home: Path, store: PairStore, me: Process) -> Callable[[str, str
     return start
 
 
+def _mine_and_theirs(ledger: Ledger, judging: LedgerView) -> list:
+    """This host's own file as it is now, and the others as the cycle fetched them last."""
+    return [r for r in judging.all_records() if r.host != ledger.host_id] + ledger.records(ledger.host_id)
+
+
+def hosted_chore(home: Path, api, ledger: Ledger, judging: LedgerView, may_act: Callable[[], bool], constants: Callable[[], dict],
+                 record: Callable[[str, dict], None], raise_it: Callable[[str, str], None]) -> Hosted:
+    """The watch of the two scheduled workflows. Every host tells a stall, and the conductor alone the reviews."""
+    return Hosted(home, api, docs=lambda: settings_of(judging)["docs"], download=download,
+                  mine=lambda: ledger.records(ledger.host_id), records=lambda: _mine_and_theirs(ledger, judging), record=record,
+                  cap=lambda: constants()["review_daily_cap"], holds=may_act, raise_it=raise_it, monotonic=time.monotonic)
+
+
 def oracle_chore(home: Path, api, ledger: Ledger, judging: LedgerView, view: LedgerView, may_act: Callable[[], bool],
                  constants: Callable[[], dict], raise_it: Callable[[str, str], None]) -> Oracle:
     """The oracle of this host's clones, which acts only while this host holds the lease and HALT
@@ -221,22 +236,19 @@ def oracle_chore(home: Path, api, ledger: Ledger, judging: LedgerView, view: Led
             raise ValueError("GitHub's clock cannot be read")
         return when.strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    def mine_and_theirs() -> list:
-        return [r for r in judging.all_records() if r.host != ledger.host_id] + ledger.records(ledger.host_id)
-
     def records() -> list:
         try:
             judging.refresh()
         except LedgerUnreachable as exc:
             raise ValueError(f"the ledger cannot be read: {exc}") from exc
-        return mine_and_theirs()
+        return _mine_and_theirs(ledger, judging)
 
     def reading(first_seen: dict):
         try:
             settings = settings_of(judging)
         except Unjudged as exc:
             raise ValueError(str(exc)) from exc
-        return oracle_read(home, settings, answers, mine_and_theirs(), github_now(), first_seen)
+        return oracle_read(home, settings, answers, _mine_and_theirs(ledger, judging), github_now(), first_seen)
 
     return Oracle(record=lambda kind, body: conductor_record(ledger, kind, body), records=records, reading=reading,
                   constants=constants, holds=lambda: may_act() and view.halted() is None, raise_it=raise_it,
@@ -322,7 +334,7 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
                 escalate=raise_it,
                 chores={"stuck": stuck.step, "snapshots": snapshots, "lease": led.step, "spend": spend.step, "launcher": marker_chore(home, record, raise_it), "pin": pin.step, "children": children.step,
                         "unlock": unlock_chore(home, lambda: machine.git_running(platform)),
-                        "fleet": fleet.step, "relay": relay.step, "oracle": oracle.step, "bridge": bridge.step, "phone": phone, "phone-said": phone_says, "cannot": lambda: cannot.step(stamp.phase, ticked()),
+                        "fleet": fleet.step, "relay": relay.step, "oracle": oracle.step, "hosted": hosted.step, "bridge": bridge.step, "phone": phone, "phone-said": phone_says, "cannot": lambda: cannot.step(stamp.phase, ticked()),
                         "enabled": lambda: say_enabled(ledger, facts.enabled(), facts.now()),
                         "ledger": lambda: _pending(ledger)},
                 failed_limit=values["failed_start_limit"], grace_s=values["stale_limit_s"], now=facts.now,
@@ -386,6 +398,7 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
 
         raise_it = escalate(ledger, runner, config.home_repo, facts.now)     # one for every cycle: it knows what it recorded
         oracle = oracle_chore(home, api, ledger, judging, view, renewal.may_act, lambda: values, raise_it)
+        hosted = hosted_chore(home, api, ledger, judging, renewal.may_act, lambda: values, record, raise_it)
         beats = Heartbeat(beat, lambda: stamp.phase, values["heartbeat_period_s"])
         cycle = build(values)
         beats.start()

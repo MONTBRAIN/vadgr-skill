@@ -528,7 +528,7 @@ class DefaultRunTests(unittest.TestCase):
                         constants=lambda: {"oracle_events_freeze": 2, "evidence_soak_attended_s": SOAK}, holds=lambda: True,
                         raise_it=lambda condition, why: None, monotonic=lambda: 0.0, now=lambda: at(DAY))
         self.assertIsNone(oracle.step())
-        live = [t for t in threading.enumerate() if t.name.startswith("oracle")]
+        live = [t for t in threading.enumerate() if t.name == "reading"]
         self.assertTrue(live and all(t.daemon for t in live))
         gate.set()
         for _ in range(100):
