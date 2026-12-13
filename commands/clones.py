@@ -65,24 +65,28 @@ def discard(path: Path) -> None:
         pass
 
 
+def _fork(work: Work, repo: str) -> tuple[bool, str | None]:
+    """Whether the machine account's fork is there, and the reason it will not do."""
+    answer = work.api.get(f"repos/{work.machine_account}/{name_of(repo)}")
+    if answer.status == 404:
+        return False, None
+    body = answer.body if answer.status == 200 and isinstance(answer.body, dict) else None
+    if body is None:
+        return False, f"the fork of {repo} cannot be read"
+    parent = body.get("parent")
+    parent = parent.get("full_name") if isinstance(parent, dict) else None
+    if body.get("fork") is not True or not isinstance(parent, str) or parent.lower() != repo.lower():
+        return False, f"the machine account's {name_of(repo)} is not a fork of {repo}"
+    return True, None
+
+
+def fork_problem(work: Work, repo: str) -> str | None:
+    there, why = _fork(work, repo)
+    return why if there or why else f"the machine account has no fork of {repo}"
+
+
 def ensure_fork(work: Work, repo: str) -> str | None:
-    fork = f"{work.machine_account}/{name_of(repo)}"
-
-    def look() -> tuple[bool, str | None]:
-        """Whether it is there, and the reason it will not do."""
-        answer = work.api.get(f"repos/{fork}")
-        if answer.status == 404:
-            return False, None
-        body = answer.body if answer.status == 200 and isinstance(answer.body, dict) else None
-        if body is None:
-            return False, f"the fork of {repo} cannot be read"
-        parent = body.get("parent")
-        parent = parent.get("full_name") if isinstance(parent, dict) else None
-        if body.get("fork") is not True or not isinstance(parent, str) or parent.lower() != repo.lower():
-            return False, f"the machine account's {name_of(repo)} is not a fork of {repo}"
-        return True, None
-
-    there, why = look()
+    there, why = _fork(work, repo)
     if there or why:
         return why
     made = work.run(["gh", "repo", "fork", repo, "--clone=false"], _FORK_TIMEOUT_S)
@@ -90,7 +94,7 @@ def ensure_fork(work: Work, repo: str) -> str | None:
         return f"{repo} cannot be forked: {made.why}"
     waited, pause = 0.0, 2.0
     while waited <= _FORK_WAIT_S:
-        there, why = look()
+        there, why = _fork(work, repo)
         if there or why:
             return why
         work.sleep(pause)
@@ -109,16 +113,34 @@ def _force_to_disk(path: Path) -> None:
         gitcmd.run(path, "config", "--replace-all", key, value, timeout=_GIT_TIMEOUT_S)
 
 
+def _other(path: Path, origin: str, upstream: str | None) -> str | None:
+    """Why the folder that is there is not that clone."""
+    if not (path / ".git").exists():
+        return f"{path} is there and is not a repository"
+    for remote, url in (("origin", origin), ("upstream", upstream)):
+        if url is not None and _config(path, f"remote.{remote}.url") != url:
+            return f"{path} has another {remote}"
+    return None
+
+
+def clone_problem(path: Path, origin: str, upstream: str | None) -> str | None:
+    try:
+        if not path.exists():
+            return f"{path} is not there"
+        why = _other(path, origin, upstream)
+        unset = [key for key, value in SETTINGS.items() if _config(path, key) != value] if why is None else []
+        return f"{path} has another {', '.join(unset)} than setup gives it" if unset else why
+    except (gitcmd.GitError, OSError) as exc:
+        return f"{path.name} cannot be read: {exc}"
+
+
 def ensure_clone(path: Path, origin: str, upstream: str | None) -> str | None:
     try:
         if path.exists():
-            if not (path / ".git").exists():
-                return f"{path} is there and is not a repository"
-            for remote, url in (("origin", origin), ("upstream", upstream)):
-                if url is not None and _config(path, f"remote.{remote}.url") != url:
-                    return f"{path} has another {remote}"
-            _force_to_disk(path)
-            return None
+            why = _other(path, origin, upstream)
+            if why is None:
+                _force_to_disk(path)
+            return why
         path.parent.mkdir(parents=True, exist_ok=True)
         partial = path.with_name(path.name + ".partial")
         if partial.exists():
@@ -142,6 +164,16 @@ def throwaway(host_id: str) -> Path:
                        ("commit.gpgsign", "false"), ("core.autocrlf", "false")):
         gitcmd.run(path, "config", key, value, timeout=_GIT_TIMEOUT_S)
     return path
+
+
+def store_problem(work: Work) -> str | None:
+    """By a read alone."""
+    try:
+        gitcmd.run(Path(tempfile.gettempdir()), "ls-remote", work.url(work.settings["store"]), "refs/vadgr/none",
+                   timeout=_GIT_TIMEOUT_S)
+        return None
+    except (gitcmd.GitError, OSError) as exc:
+        return f"the snapshot store cannot be read: {' '.join(str(exc).split())}"
 
 
 def probe_store(work: Work) -> str | None:
