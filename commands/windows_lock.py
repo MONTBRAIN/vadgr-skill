@@ -78,9 +78,10 @@ def release(kept: subprocess.Popen) -> None:
     kept.stdout.close()
 
 
-def holder() -> str | None:
+def holder() -> str:
+    """The text of the holder file, empty when there is none."""
     try:
         call = subprocess.run(_command(_READ), input=f"{HOME}\n".encode("ascii"), capture_output=True, timeout=ANSWER_S)
     except (OSError, subprocess.TimeoutExpired):
-        return None
-    return call.stdout.decode("ascii", "replace") if call.returncode == 0 else None
+        return ""
+    return call.stdout.decode("ascii", "replace")

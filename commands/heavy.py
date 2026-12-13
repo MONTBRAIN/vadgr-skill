@@ -214,7 +214,7 @@ def take(home: Path, host: H.Host, platform: str, args: argparse.Namespace) -> d
             by = read_holder(home, platform)
             return {"state": "busy", "by": {"cell": by.cell if by is not None else ""}}
         if code is not None:
-            return {"state": "error", "why": f"the process that holds the lock ended with {code}"}
+            return {"state": "error", "why": f"the process that holds the lock ended with {code}: its reason is in logs/heavy.log"}
         time.sleep(_POLL_S)
     holder.kill()                    # or it could take the lock later, for a session that was told no
     return {"state": "error", "why": "the process that holds the lock gave no answer"}

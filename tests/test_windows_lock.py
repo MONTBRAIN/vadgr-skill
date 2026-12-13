@@ -101,6 +101,7 @@ class WindowsLockTests(unittest.TestCase):
         mine = self.lock()
         mine.acquire()
         with open(self.home / machine_lock.HOLDER_FILE, encoding="utf-8"):
+            self.assertEqual(read_holder(self.tmp, "wsl"), MINE)
             mine.release()
             handle = machine_lock.open_exclusive(self.home / machine_lock.LOCK_FILE, "windows")
         self.assertIsNotNone(handle)
@@ -125,11 +126,13 @@ class WindowsLockTests(unittest.TestCase):
 class AnswerTests(unittest.TestCase):
     """What the process of Windows may answer, with one that stands for it."""
 
-    def start(self, code: str):
+    def start(self, code: str, ended: bool = False):
         real, self.made = subprocess.Popen, []
 
         def popen(args, **kw):
             self.made.append(real([sys.executable, "-c", code], **kw))
+            if ended:
+                self.made[-1].wait(60)
             return self.made[-1]
         return mock.patch.object(windows_lock.subprocess, "Popen", popen)
 
@@ -147,15 +150,29 @@ class AnswerTests(unittest.TestCase):
                 windows_lock.take("{}")
             self.assertIsNotNone(self.made[0].poll(), code)
 
+    def test_one_that_ended_before_it_read_is_an_error(self):
+        with self.start("pass", ended=True), self.assertRaisesRegex(OSError, "no answer"):
+            windows_lock.take("{}")
+
+    def test_an_answer_in_time_stops_the_clock(self):
+        # Or the lock would end under its holder.
+        timers, real = [], windows_lock.threading.Timer
+        with self.start("print('held', flush=True); input()"), \
+                mock.patch.object(windows_lock.threading, "Timer", lambda *a: timers.append(real(*a)) or timers[-1]):
+            kept = windows_lock.take("{}")
+        self.assertTrue(timers[0].finished.is_set())
+        windows_lock.release(kept)
+
     def test_a_busy_answer_is_no_lock(self):
         with self.start("print('busy')"):
             self.assertIsNone(windows_lock.take("{}"))
         self.assertIsNotNone(self.made[0].poll())
 
     def test_one_that_does_not_end_is_ended_by_the_release(self):
-        with self.start("print('held', flush=True); import time; time.sleep(300)"), mock.patch.object(windows_lock, "ANSWER_S", 0.5):
+        with self.start("print('held', flush=True); import time; time.sleep(300)"):
             kept = windows_lock.take("{}")
-            self.assertTrue(windows_lock.held(kept))
+        self.assertTrue(windows_lock.held(kept))
+        with mock.patch.object(windows_lock, "ANSWER_S", 0.5):
             windows_lock.release(kept)
         self.assertFalse(windows_lock.held(kept))
 

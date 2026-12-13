@@ -17,6 +17,7 @@ from gates import repo
 from gates.items import REQUIRED
 
 TOKEN = "a" * 32
+LOCK_PLATFORM = "windows" if os.name == "nt" else "linux"
 
 
 class StyleJudgeTests(unittest.TestCase):
@@ -80,6 +81,10 @@ class GateCase(WorkCase):
         patch.start()
         self.addCleanup(patch.stop)
         patch = mock.patch.object(repo, "cell_platform", lambda: self.platform)
+        patch.start()
+        self.addCleanup(patch.stop)
+        # On a WSL host the lock would be the real one of its Windows.
+        patch = mock.patch("commands.machine_lock.host_platform", lambda: LOCK_PLATFORM)
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -431,7 +436,6 @@ class CellTests(GateCase):
     def test_the_cells_run_under_the_machine_lock_and_a_held_one_is_a_refusal(self):
         # Two gates at once would check out and clean the one judged tree under each other.
         from commands.machine_lock import Holder, MachineLock, read_holder
-        lock_platform = "windows" if os.name == "nt" else "linux"
         held = []
         real = self.run_cell
 
@@ -441,12 +445,11 @@ class CellTests(GateCase):
             return real(cell, tree, log, env, head=head, home=home)
 
         self.work()
-        with mock.patch("commands.machine_lock.host_platform", lambda: lock_platform), \
-                mock.patch.object(repo, "run_cell", run_cell):
+        with mock.patch.object(repo, "run_cell", run_cell):
             self.assertEqual(self.gate("lint")[1]["result"], "pass")
             self.assertEqual(held, ["gates"])
             other = Holder(host_id="h", session="s", cell="install", started_at="2026-12-04T00:00:00Z", pid=os.getpid())
-            with MachineLock(self.home, other, platform=lock_platform):
+            with MachineLock(self.home, other, platform=LOCK_PLATFORM):
                 got = self.gate("lint")[1]
             self.assertEqual(got["result"], "error")
             self.assertIn("install", got["why"])

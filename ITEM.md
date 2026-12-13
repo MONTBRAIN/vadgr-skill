@@ -138,8 +138,9 @@ is his.
 An install, an uninstall, a snapshot or a visual cell runs only under the machine lock:
 `PY SKILL/commands/heavy.py take --cell <id> --duration <s>`, then the cell, then `heavy.py release`. A
 visual cell, which captures the screen or drives the mouse or the keyboard, adds `--screen` to the
-take, on every platform. Only `held` lets the cell run, and only `free` lets it have a result.
-The duration is the longest that the cell can take: some hours past it the hold is void.
+take, on every platform; a WSL host has no such cell and is refused. Only `held` lets the cell run, and
+only `free` lets it have a result. The duration is the longest that the cell can take: some hours past
+it the hold is void.
 
 - `busy`: another cell runs on this machine. Do other work, and take again later.
 - `blocked`: its `why` says what is missing, such as the screen while another account uses the

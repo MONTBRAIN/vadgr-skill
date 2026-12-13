@@ -94,7 +94,7 @@ class TakeTests(HeavyCase):
         got = self.take()
         self.assertEqual((got["exit"], got["state"], got["cell"]), (0, "held", "H01"))
         self.assertFalse(self.free())
-        self.assertEqual(read_holder(self.home).cell, "H01")
+        self.assertEqual(read_holder(self.home, NATIVE).cell, "H01")
         self.assertEqual(self.call("check")["state"], "held")
         got = self.call("release")
         self.assertEqual((got["exit"], got["state"], got["cell"]), (0, "free", "H01"))
@@ -307,7 +307,7 @@ class HoldTests(HeavyCase):
         self.assertEqual(self.asked, 0)
 
     def test_a_lock_that_ends_under_a_hold_voids_it_for_good(self):
-        for answers in ([True, False, False, False], [True, True, True, False]):
+        for answers in ([True, False, False, False], [True, True, True, False], [True, False, True, True]):
             State(self.home).remove(heavy.request_of(heavy.key_of(MAIN)))
             asked = iter(answers)
             with mock.patch.object(MachineLock, "held", lambda lock: next(asked)):

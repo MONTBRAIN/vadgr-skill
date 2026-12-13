@@ -165,14 +165,14 @@ class AdmissionTests(AdmissionCase):
         held = []
 
         def admit(work, platform, products):
-            holder = read_holder(self.home)
+            holder = read_holder(self.home, LOCK_PLATFORM)
             held.append((holder.host_id, holder.cell) if holder else None)
             return PASS
 
         self.admit = admit
         self.run_setup()
         self.assertEqual(held, [("vadgr-win-01", "setup")])
-        self.assertIsNone(read_holder(self.home))
+        self.assertIsNone(read_holder(self.home, LOCK_PLATFORM))
 
     def test_the_tools_are_installed_under_the_machine_lock(self):
         self.machine.machine = Machine(absent=["node"])
@@ -181,7 +181,7 @@ class AdmissionTests(AdmissionCase):
 
         def machine(args, timeout_s):
             if args in node:
-                holder = read_holder(self.home)
+                holder = read_holder(self.home, LOCK_PLATFORM)
                 held.append(holder.cell if holder else None)
             return real(args, timeout_s)
 

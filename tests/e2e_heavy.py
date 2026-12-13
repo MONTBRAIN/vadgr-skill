@@ -219,14 +219,17 @@ def main(evidence: Path) -> int:
                  said == "holds" and got.get("state") == "busy" and got.get("by") == {"cell": "HV-W"} and later.get("state") == "held"
                  and end.get("state") == "free")
 
-            got, keepers = take(main_session, "HV-10"), windows(_KEEPERS).split()
-            if len(keepers) == 1:            # the one of this hold and no other
+            before = windows(_KEEPERS).split()
+            got = take(main_session, "HV-10")
+            keepers = [pid for pid in windows(_KEEPERS).split() if pid not in before]
+            # Only the process that this very hold started is ended.
+            if got.get("state") == "held" and before == [] and len(keepers) == 1:
                 subprocess.run(["taskkill.exe", "/F", "/PID", keepers[0]], capture_output=True, timeout=60)
             void = w.until(lambda: heavy("check", main_session).get("state") == "void", 30)
             end = heavy("release", main_session)
             cell("E2E-HV10 the process of Windows is killed", "the hold is void within seconds, and so is the release",
-                 {"take": got, "keepers": len(keepers), "void": void, "release": end, "lock_free": free()},
-                 got.get("state") == "held" and len(keepers) == 1 and void and end.get("state") == "void" and end.get("exit") == 1 and free())
+                 {"take": got, "keepers_before": len(before), "keepers": len(keepers), "void": void, "release": end, "lock_free": free()},
+                 got.get("state") == "held" and before == [] and len(keepers) == 1 and void and end.get("state") == "void" and end.get("exit") == 1 and free())
         else:
             here = on_the_console()
             visual = take(main_session, "HV-6", "--screen")

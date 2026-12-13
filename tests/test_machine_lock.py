@@ -76,10 +76,10 @@ class MachineLockTests(LockCase):
         p, _ = self.held_by_process()
         p.kill()
         p.wait(timeout=20)
-        self.assertEqual(read_holder(self.home).host_id, "vadgr-other-01")
+        self.assertEqual(read_holder(self.home, PLATFORM).host_id, "vadgr-other-01")
         mine = self.lock()
         self.assertTrue(mine.acquire(timeout_s=20))
-        self.assertEqual(read_holder(self.home).host_id, "vadgr-win-01")
+        self.assertEqual(read_holder(self.home, PLATFORM).host_id, "vadgr-win-01")
         mine.release()
 
     def test_a_child_of_a_killed_holder_does_not_keep_the_lock(self):
@@ -98,10 +98,10 @@ class MachineLockTests(LockCase):
 
     def test_holder_file_names_the_holder_only_while_held(self):
         mine = self.lock()
-        self.assertIsNone(read_holder(self.home))
+        self.assertIsNone(read_holder(self.home, PLATFORM))
         with mine:
-            self.assertEqual(read_holder(self.home), holder("vadgr-win-01"))
-        self.assertIsNone(read_holder(self.home))
+            self.assertEqual(read_holder(self.home, PLATFORM), holder("vadgr-win-01"))
+        self.assertIsNone(read_holder(self.home, PLATFORM))
 
     def test_timeout_returns_false(self):
         self.held_by_process()
@@ -109,7 +109,7 @@ class MachineLockTests(LockCase):
         start = time.monotonic()
         self.assertFalse(mine.acquire(timeout_s=0.2))
         self.assertLess(time.monotonic() - start, 10)
-        self.assertEqual(read_holder(self.home).host_id, "vadgr-other-01")
+        self.assertEqual(read_holder(self.home, PLATFORM).host_id, "vadgr-other-01")
         with self.assertRaises(RuntimeError):
             mine.release()
 
@@ -155,7 +155,7 @@ class MachineLockTests(LockCase):
         for text in ("", "not json", "[]", '{"host_id": "x"}', '{"host_id": 1, "session": "s", "cell": "c", '
                      '"started_at": "t", "pid": 1}'):
             (self.home / "machine.holder").write_text(text, encoding="utf-8")
-            self.assertIsNone(read_holder(self.home), text)
+            self.assertIsNone(read_holder(self.home, PLATFORM), text)
 
     def test_the_home_is_created(self):
         home = self.home / "new" / "home"

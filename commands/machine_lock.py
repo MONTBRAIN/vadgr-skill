@@ -45,7 +45,7 @@ class Holder:
 def read_holder(home: Path, platform: str | None = None) -> Holder | None:
     try:
         if (platform or host_platform()) == "wsl":
-            text = windows_lock.holder() or ""
+            text = windows_lock.holder()
         else:
             text = (Path(home) / HOLDER_FILE).read_text(encoding="utf-8")
         obj = json.loads(text)
