@@ -68,6 +68,12 @@ class AstrayTests(unittest.TestCase):
         self.assertEqual(self.of(one, order=(ROW, it(9, 2, vadgr=["1.0.1"]))), ["patch-vadgr-1.0.1"])
         self.assertEqual(self.of(one, order=(ROW, it(9, 2, vadgr_mobile=["1.0.1"]))), [])
 
+    def test_a_patch_of_a_product_that_was_not_read_keeps_the_mark_that_it_had(self):
+        one, merged = gave("patch-vadgr-1.0.1", minor="1.0.1"), at("patch-vadgr-1.0.1", "merged", minor="1.0.1")
+        for records, marked, want in (([one], {"patch-vadgr-1.0.1"}, 1), ([one], set(), 0), ([one, merged], {"patch-vadgr-1.0.1"}, 0)):
+            self.assertEqual(len(P.astray([ROW], facts(), records, {}, marked)), want)
+        self.assertEqual(P.astray([ROW], facts(), [one], {"o/vadgr": ("v1.0.0",)}, {"patch-vadgr-1.0.1"}), [])
+
     def test_a_patch_that_has_merged_is_not(self):
         for state, astray in (("ready", True), ("merged", False), ("released", False), ("closed", False)):
             self.assertEqual(self.of(gave("patch-vadgr-1.0.1", minor="1.0.1"), at("patch-vadgr-1.0.1", state, minor="1.0.1"), tags=("v1.0.1",)),
@@ -196,6 +202,14 @@ class FixTests(unittest.TestCase):
                 Record("o", HERE, "finding", "2027-01-01T00:00:00Z", {"item": "patch-2", "finding": "d"}, opaque=True)]
         self.assertEqual(P.in_hand(rows, {"patch-1"}), {"b": "patch-2"})
         self.assertEqual(P.in_hand(rows, set()), {"a": "patch-1", "b": "patch-1"})
+
+    def test_a_finding_that_was_open_at_the_merge_is_in_no_hand(self):
+        item = "patch-vadgr-1.0.1"
+        named = Record("f", HERE, "finding", "2027-01-01T00:00:00Z", {"item": item, "finding": "a"})
+        closed = Record("c", HERE, "closure", "2027-01-01T00:00:00Z", {"item": item, "finding": "a"})
+        for state, held in (("ready", True), ("merged", False), ("released", False), ("closed", False)):
+            rows = [gave(item, minor="1.0.1"), at(item, state, minor="1.0.1"), named]
+            self.assertEqual((P.in_hand(rows, set()), P.in_hand([*rows, closed], set())), ({"a": item} if held else {}, {"a": item}), state)
 
 
 if __name__ == "__main__":

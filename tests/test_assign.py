@@ -370,16 +370,61 @@ class PatchTests(PatchCase):
             return self.shipped[repo]
         return mock.patch.object(assign, "shipped", read)
 
-    def test_one_that_cannot_be_read_twice_in_a_row_is_told_once(self):
+    def after(self, seconds):
+        return mock.patch.object(assign, "monotonic", lambda: 1000.0 + seconds)
+
+    def test_one_that_cannot_be_read_for_an_hour_is_told_once(self):
         with self.without("ORG/vadgr"):
-            self.call(how="--check")
+            for seconds in (0, 5, 3599):
+                with self.after(seconds):
+                    self.lease(holds=True, mono=1000.0 + seconds)
+                    self.call(how="--check")
             self.assertEqual(self.issues, [])
-            for _ in range(2):
-                self.call(how="--check")
+            for seconds in (3600, 3700):
+                with self.after(seconds):
+                    self.lease(holds=True, mono=1000.0 + seconds)
+                    self.call(how="--check")
         self.assertEqual(self.issues, [("issue", f"{HOST}: product-unread")])
         self.assertIn("ORG/vadgr: 502", self.bodies("escalation")[-1]["why"])
+        self.lease(holds=True)
         self.call(how="--check")
         self.assertEqual([b["hash"] == "" for b in self.bodies("judgement", "product-unread") if b["told"]], [False, True])
+
+    def test_one_reading_between_begins_the_hour_again(self):
+        for seconds, repos in ((0, ["ORG/vadgr"]), (3000, []), (3700, ["ORG/vadgr"]), (7000, ["ORG/vadgr"])):
+            with self.after(seconds), self.without(*repos):
+                self.lease(holds=True, mono=1000.0 + seconds)
+                self.call(how="--check")
+        self.assertEqual(self.issues, [])
+
+    def test_the_hour_of_another_boot_or_of_another_shape_is_none(self):
+        for there in ({"boot": "other", "mono": 1.0, "unread": {"ORG/vadgr": -9000.0}}, {"mono": 1.0, "unread": ["ORG/vadgr"]},
+                      {"mono": 1.0, "unread": {"ORG/vadgr": "x"}}):
+            State(self.home).write(assign.P.READ, {"schema": 1, "boot": M.boot_id(host_platform()), **there})
+            with self.without("ORG/vadgr"):
+                self.call(how="--check")
+            self.assertEqual(self.issues, [], there)
+
+    def test_an_unread_product_hides_nothing_of_another(self):
+        self.ship({"number": 5, "merged_at": "2027-01-01T00:00:00Z"})
+        self.call(how="--check")
+        self.ship({"number": 6, "merged_at": "2027-01-01T00:00:00Z"}, repo="ORG/vadgr-mobile")
+        with self.without("ORG/vadgr"):
+            self.call(how="--check")
+        self.assertEqual([b["late"] for b in self.bodies("judgement", "release-waits") if b["told"]],
+                         [["ORG/vadgr#5"], ["ORG/vadgr#5", "ORG/vadgr-mobile#6"]])
+        self.call(how="--check")
+        self.assertEqual(len(self.issues), 2)
+
+    def test_an_astray_patch_keeps_its_mark_while_its_product_cannot_be_read(self):
+        self.call()
+        self.ship(tags=("v1.0.0", "v1.0.1"))
+        self.assertEqual(self.call(how="--check")["astray"], [PATCH])
+        with self.without("ORG/vadgr"):
+            self.assertEqual(self.call(how="--check")["astray"], [PATCH])
+        self.assertEqual(self.issues, [("issue", f"{HOST}: plan-astray")])
+        self.ship()
+        self.assertEqual(self.call(how="--check")["astray"], [])
 
     def test_what_was_told_of_a_product_holds_while_it_cannot_be_read(self):
         self.defect("revert-a", f"revert:{B}")
@@ -391,10 +436,21 @@ class PatchTests(PatchCase):
         self.call(how="--check")
         self.assertEqual((self.bodies("judgement", "release-waits"), self.issues), (before, [("issue", f"{HOST}: release-waits")]))
 
-    def test_a_defect_that_cannot_be_read_is_named_and_hides_no_other(self):
+    def test_a_defect_that_cannot_be_read_is_told_once_and_hides_no_other(self):
         L.conductor_record(self.mine, "defect", {"key": "torn", "repo": "vadgr", "sources": "x"})
-        got = self.call()
-        self.assertEqual((got["finding"], len(got["unread-defects"])), ("revert-a", 1))
+        self.assertEqual(self.call()["finding"], "revert-a")
+        self.call()
+        self.assertEqual(self.issues, [("issue", f"{HOST}: defect-unread")])
+        (torn,) = [r.id for r in self.mine.records(HOST) if r.kind == "defect" and r.body["key"] == "torn"]
+        self.assertIn(torn, self.bodies("escalation")[-1]["why"])
+
+    def test_one_that_merged_with_its_finding_open_is_given_again(self):
+        self.call()
+        self.mine.append("item", {"item": PATCH, "epoch": 1, "state": "merged", "head": "", "from": "", "why": "", **VALUES})
+        self.ship(tags=("v1.0.0", "v1.0.1"))
+        self.assertEqual(self.call(how="--check")["defects"], ["revert-a"])
+        self.mine.append("closure", {"item": PATCH, "finding": "revert-a", "by": "commit", "commit": A})
+        self.assertNotIn("defects", self.call(how="--check"))
 
 
 class RequestTests(PatchCase):
