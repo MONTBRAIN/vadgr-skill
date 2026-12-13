@@ -342,6 +342,14 @@ class PatchReleaseTests(ReleaseCase):
         self.assertEqual((self.release(d)["step"], "the plan names v0.6.1" in self.release(d)["state"]), ("none", True), self.release(d))
         self.assertNotIn("the release of", " ".join(f[2] for f in self.findings(d, VADGR, 5)))
 
+    def test_one_that_has_its_tag_is_finished_whatever_the_plan_names_since(self):
+        self.patch()
+        self.tag("v0.6.1")
+        self.keep(self.w.docs, "main")
+        self.w.on(self.w.docs, "main", {"PLANS.md": PLAN.replace("| 2 | `0.7.0` |", "| 2 | `0.6.1`, `0.7.0` |")}, parents=[self.w.docs.tip()])
+        entry = self.release(self.decided())
+        self.assertEqual((entry["version"], "the plan names" in entry["state"]), ("v0.6.1", False), entry)
+
     def test_one_under_a_later_merge_holds_nothing(self):
         self.patch()
         self.merged_tip(by={"login": OWNER, "type": "User"}, ref="vadgr-win-01/x")

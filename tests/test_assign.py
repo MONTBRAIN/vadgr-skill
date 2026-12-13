@@ -290,6 +290,12 @@ class PatchTests(PatchCase):
         self.assertEqual(self.call()["state"], "added")
         self.assertEqual((self.items(), self.named()), ([PATCH], [(PATCH, "revert-a")]))
 
+    def test_an_assignment_that_was_not_pushed_gives_no_finding(self):
+        real = L.conductor_record
+        with mock.patch.object(L, "conductor_record", lambda ledger, kind, body: PushOutcome.PENDING if kind == "assignment" else real(ledger, kind, body)):
+            self.assertIn("the ledger push is", self.call()["why"])
+        self.assertEqual((self.items(), self.named()), ([], []))
+
     def test_a_version_of_the_plan_has_the_fix(self):
         self.order = [FIRST, it(9, 2, vadgr=["1.0.1"])]
         got = self.call()

@@ -149,10 +149,11 @@ class DefectTests(unittest.TestCase):
             self.assertFalse(self.asks(source, after=[A]), source)
 
     def test_the_newest_record_of_each_and_the_oldest_defect_first(self):
-        got, _ = P.defects([defect("new", at="2027-01-03T00:00:00Z"), defect("old", sources=["x"], lease=(2, 1)), defect("old", sources=["y"], lease=(1, 9)),
+        got, bad = P.defects([defect("new", at="2027-01-03T00:00:00Z"), defect("old", sources=["x"], lease=(10, 1)), defect("old", sources=["y"], lease=(9, 9)),
                          defect("old", repo="vadgr-mobile", at="2027-01-02T00:00:00Z"),
                          Record("o", HERE, "defect", "2027-01-01T00:00:00Z", {"key": "z"}, opaque=True)])
         self.assertEqual([(d.key, d.repo, d.sources) for d in got], [("old", "vadgr", ("x",)), ("old", "vadgr-mobile", ()), ("new", "vadgr", ())])
+        self.assertEqual(bad, [])                                     # of a schema that is not known: the judge tells that one
 
     def test_one_that_cannot_be_read_is_named_and_hides_no_other(self):
         for key, bad in (("sources", "x"), ("sources", [5]), ("kinds", None), ("at", 5), ("repo", None)):
@@ -170,7 +171,8 @@ class FixTests(unittest.TestCase):
         self.assertEqual(self.of(), P.Fix("patch-vadgr-1.1.1", 1, {"phase": 9, "iteration": 1, "repo": "o/vadgr", "minor": "1.1.1"}))
 
     def test_one_that_is_there(self):
-        self.assertEqual(self.of(gave("patch-vadgr-1.1.1", minor="1.1.1", epoch=3)), P.Fix("patch-vadgr-1.1.1", 3, None))
+        held = [gave("patch-vadgr-1.1.1", minor="1.1.1", epoch=n) for n in (1, 3)]
+        self.assertEqual(self.of(*held), P.Fix("patch-vadgr-1.1.1", 3, None))
         self.assertIn("cannot be read", self.of(gave("patch-vadgr-1.1.1", minor="1.1.1", opaque=True)))
 
     def test_one_that_is_ready_takes_no_more(self):
