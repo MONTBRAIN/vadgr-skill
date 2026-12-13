@@ -116,6 +116,28 @@ def works(records: list[Record], now: datetime) -> tuple[list[Work], list[str]]:
     return sorted(found, key=lambda w: (-w.iteration, w.state != "blocked", w.item)), _once(bad)
 
 
+def _closed(records: list[Record]) -> set[str | None]:
+    return {_item_of(r) for r in records if r.kind == "item" and not r.opaque and r.body.get("state") == "closed"}
+
+
+def _assignments(records: list[Record]) -> list[str]:
+    """Those that cannot be read and may be the newest of an open item: its holder is then not sure."""
+    newest_of: dict[str | None, int] = {}
+    odd, bad, closed = [], [], _closed(records)
+    for r in records:
+        name, epoch = _item_of(r), r.body.get("epoch")
+        if r.kind != "assignment":
+            continue
+        if name is None:
+            bad.append(f"{short(str(r.host))} assignment unreadable")
+        elif r.opaque or type(epoch) is not int or not isinstance(r.body.get("host"), str):
+            odd.append((name, epoch))
+        else:
+            newest_of[name] = max(epoch, newest_of.get(name, epoch))
+    return bad + [f"{name} assignment unreadable" for name, epoch in odd
+                  if name not in closed and (type(epoch) is not int or epoch >= newest_of.get(name, epoch))]
+
+
 def _readable(records: list[Record]) -> tuple[list[Record], list[str], set[str]]:
     """The records that the readers of the asks can take, what is not among them, and the items
     whose results cannot be counted."""
@@ -124,20 +146,21 @@ def _readable(records: list[Record]) -> tuple[list[Record], list[str], set[str]]
         name, said = _item_of(r), _SAID.get(r.kind)
         if r.kind in _ASKS and _raises(lambda: whole(r)):
             bad.append(f"owes: {short(str(r.host))} unreadable")
-        elif r.kind == "assignment" and (r.opaque or name is None or type(r.body.get("epoch")) is not int
-                                         or not isinstance(r.body.get("host"), str)):
-            bad.append(f"{short(str(r.host)) if name is None else name} assignment unreadable")
-            kept.append(r)               # the readers know that it takes the item from its older holder
         elif said is not None and name is None:
             bad.append(f"{short(str(r.host))} {said} unreadable")
         else:
             kept.append(r)
-    of = by_item([r for r in kept if r.kind in _SAID])
-    for item in _once([_item_of(r) for r in records if r.kind == "cell" and _item_of(r) is not None]):
+    bad += _assignments(records)
+    results: dict[str, list[Record]] = {}
+    for r in kept:
+        if r.kind == "cell":
+            results.setdefault(_item_of(r), []).append(r)
+    for item, rows in results.items():
         # Any platform asks the reader to read every result of that item.
-        if _raises(lambda: cells.last_proved(of(item), item, "")):
+        if _raises(lambda: cells.last_proved(rows, item, "")):
             uncounted.add(item)
             bad.append(f"{item} cells unreadable")
+    of = by_item([r for r in kept if r.kind in _FINDINGS])
     for item in _once([_item_of(r) for r in kept if r.kind in _FINDINGS]):
         if _raises(lambda: findings(of(item), item)):
             bad.append(f"{item} findings unreadable")
@@ -179,7 +202,7 @@ def word(records: list[Record], host: str, holder: str | None, now: datetime, co
 
 def blocked_cells(records: list[Record]) -> list[BlockedCell]:
     """Each cell that the newest result of its part says is blocked, of the items still open."""
-    closed = {_item_of(r) for r in records if r.kind == "item" and not r.opaque and r.body.get("state") == "closed"}
+    closed = _closed(records)
     newest_of: dict[tuple, dict] = {}
     for r in in_order([r for r in records if r.kind == "cell" and not r.opaque]):
         key = tuple(r.body.get(k) for k in ("item", "platform", "part"))

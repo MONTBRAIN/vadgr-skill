@@ -138,6 +138,21 @@ class OwedTests(unittest.TestCase):
             found, bad = self.of(odd, ask(), assigned("i2"), item("i2"), ask(name="i2"), ask(LINUX, (), "wsl-archive", "linux"))
             self.assertEqual(([(o.item, o.what) for o in found], bad), ([("i1", "wsl-archive"), ("i2", "cells")], ["i1 cells unreadable"]), odd)
 
+    def test_the_results_of_another_item_are_still_counted(self):
+        for odd in (cell(opaque=True), rec("cell", {"item": "i1"}, MAC)):
+            found, bad = self.of(odd, ask(), assigned("i2"), item("i2"), ask(name="i2", parts=("A", "B")), cell(name="i2"))
+            self.assertEqual(([(o.item, o.left, o.of) for o in found], bad), ([("i2", 3, 6)], ["i1 cells unreadable"]), odd)
+
+    def test_an_assignment_that_cannot_be_read_is_said_while_it_may_be_the_newest(self):
+        for odd, said in (({"epoch": 1, "host": 5}, False), ({"epoch": 2, "host": 5}, True), ({"epoch": 3, "host": 5}, True),
+                          ({"host": MAC}, True)):
+            self.assertEqual(self.of(assigned(epoch=2), rec("assignment", {"item": "i1", **odd}))[1],
+                             ["i1 assignment unreadable"] if said else [], odd)
+        for epoch, said in ((1, False), (3, True)):
+            bad = self.of(assigned(epoch=2), rec("assignment", {"item": "i1", "epoch": epoch, "host": MAC}, opaque=True))[1]
+            self.assertEqual(bad, ["i1 assignment unreadable"] if said else [], epoch)
+        self.assertEqual(self.of(item("i1", "closed"), rec("assignment", {"item": "i1", "epoch": 9, "host": 5}))[1], [])
+
     def test_a_cell_or_a_finding_that_names_no_item_names_its_host(self):
         rows, bad = self.counts(rec("cell", {}, MAC, opaque=True), rec("finding", {}, LINUX, opaque=True), ask())
         self.assertEqual((rows, bad), ([(MAC, "macos", "cells", 3, 3)], ["macos-01 cells unreadable", "linux-01 findings unreadable"]))
