@@ -9,10 +9,12 @@ from tests.test_effects_run import HOST, OTHER, PLATFORM, REPO, RunCase
 from tests.test_supervisor_cycle import CycleCase
 
 from commands.probes import Call
+from commands.view import LedgerView
 from effects.authority import work_claim
 from effects.kinds import key
 from ledger import lease as L
 from ledger.control import DEFAULT_CONSTANTS
+from ledger.gitcmd import GitError
 from ledger.lease import HolderClock, LeaseObserver
 from ledger.records import Lease
 from supervisor import exits, lead, tick, ticks
@@ -383,6 +385,44 @@ class ChargeTests(TickCase):
         self.assertEqual(len(self.worked()), 1)
         self.call("begin")
         self.assertEqual([r.body["from"] for r in self.mine.records(HOST) if r.kind == "item" and r.body["state"] == "blocked"], ["implementing"])
+
+    def test_a_session_killed_between_the_charge_and_the_mark_charges_once(self):
+        self.call("begin")
+        self.step()
+        self.mono += 600
+        with mock.patch.object(tick, "_set_mark", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.call("finish")
+        self.mono += 5
+        self.call("begin")
+        self.assertEqual(self.worked(), [("item-1", 3, 600)])
+        self.step()
+        self.mono += 30
+        self.call("finish")
+        self.assertEqual(self.worked(), [("item-1", 3, 600), ("item-1", 3, 30)])
+
+    def test_a_tick_that_began_with_no_record_of_this_host(self):
+        self.call("begin")
+        self.state.write("tick-mark", {**self.state.read("tick-mark"), "newest": None})
+        self.mono += 60
+        self.call("finish")
+        self.assertEqual(self.worked(), [("item-1", 3, 30), ("item-2", 1, 30)])
+
+    def test_the_ledger_is_read_once_for_every_item(self):
+        read = []
+        with mock.patch.object(LedgerView, "with_own", lambda view, ledger, real=LedgerView.with_own: read.append(1) or real(view, ledger)):
+            self.call("begin")
+            few = len(read)
+            for n in range(3, 9):
+                self.assign(item=f"item-{n}", epoch=1)
+                self.item(f"item-{n}", 1)
+            self.mine.push()
+            self.call("begin")
+        self.assertEqual(len(read), 2 * few)
+
+    def test_a_limit_that_cannot_be_read_ends_no_tick(self):
+        for exc in (tick.Refused("no"), ValueError("no"), OSError("no"), GitError(("fetch",), None, "no")):
+            with mock.patch.object(tick, "Items", side_effect=exc):
+                self.assertEqual(self.call("begin")[1]["state"], "go")
 
     def test_begin_blocks_nothing_that_this_host_has_not_planned(self):
         self.mine.append("worked", {"item": "item-1", "epoch": 3, "seconds": 10**6})

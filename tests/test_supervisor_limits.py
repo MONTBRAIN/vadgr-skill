@@ -219,6 +219,15 @@ class StateTests(unittest.TestCase):
         self.assertIn("implementing", life.again().over(item_attempts_per_state=1))
 
 
+class OddTests(unittest.TestCase):
+    def test_an_assignment_of_an_odd_shape_gives_nobody_a_second(self):
+        life = Life().worked(86400)
+        for body in ({"epoch": [1]}, {"host": [WIN]}, {"epoch": None, "host": None}):
+            life.rows.append(rec("assignment", {"item": "i1", "epoch": 1, "host": WIN, "repos": [], **body}))
+        self.assertEqual(life.over(), "")
+        self.assertIn("item_working_clock_s", life.worked(1).over())
+
+
 class ChangedTests(unittest.TestCase):
     def test_what_a_host_brought_about_and_nothing_else(self):
         life = Life()
@@ -231,6 +240,8 @@ class ChangedTests(unittest.TestCase):
             seen.add(limits.changed(life.rows))
         seen.add(limits.changed(life.to("implementing").rows))
         self.assertEqual(len(seen), 5)
+        life.rows.append(rec("closure", {"item": "i1", "finding": "f2", "fix": "x"}))
+        self.assertNotIn(limits.changed(life.rows), seen)
         now = limits.changed(life.rows)
         life.rows += [replace(row, id=f"again{n}") for n, row in enumerate(done)]
         life.to("blocked", from_="implementing").to("implementing")
