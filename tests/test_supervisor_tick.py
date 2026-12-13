@@ -333,6 +333,12 @@ class ChargeTests(TickCase):
             self.call("declare", "--kind", "own-build", "--item", "item-2", "--seconds", "900")
         self.assertEqual(self.worked(), [("item-2", 1, 600)])
 
+    def test_a_declaration_for_the_item_of_another_host_takes_no_part(self):
+        for _ in self.tick():
+            self.step()
+            self.call("declare", "--kind", "own-build", "--item", "item-9", "--seconds", "900")
+        self.assertEqual(self.worked(), [("item-1", 3, 600)])
+
     def test_a_snapshot_of_the_wait_before_it(self):
         self.mine.append("snapshot", {"key": "vadgr/item-1/vadgr/b/3", "slot": 0, "commit": "c", "parent": "p", "left_out": []})
         self.assertEqual(self.does(), [("item-1", 3, 600)])
@@ -433,6 +439,7 @@ class ChargeTests(TickCase):
         self.mine.append("worked", {"item": "item-1", "epoch": 3, "seconds": 10**6})
         self.assign(epoch=4)
         self.assertEqual(self.call("begin")[1]["blocked"], [])
+        self.assertNotIn("blocked", [r.body["state"] for r in self.mine.records(HOST) if r.kind == "item"])
 
     def test_a_mark_of_an_odd_shape_charges_nothing(self):
         for odd in ({"schema": 2}, {"mono": "x"}, {"names": 5}, {"doing": {"item": 5}}, {"newest": 5}, {"open": 1}):

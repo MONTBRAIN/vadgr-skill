@@ -92,11 +92,12 @@ class EntryTests(unittest.TestCase):
             self.assertEqual([e.state for e in limits.entries(rows, "i1")], [e.state for e in want])
 
     def test_the_first_return_after_a_takeover_at_a_later_state_is_free(self):
-        for state, from_ in (("proving", ""), ("gated", ""), ("blocked", "proving")):
+        for state, from_ in (("proving", ""), ("gated", ""), ("ready", ""), ("blocked", "proving")):
             life = Life()
             if state == "gated":
-                life = Life()
                 life.rows.pop()             # it got as far as gated
+            elif state == "ready":
+                life.to("ready")
             life.epoch, life.host = 2, LINUX
             life.rows.append(assigned(epoch=2, host=LINUX))
             life.to(state, from_=from_).again()
@@ -108,6 +109,13 @@ class EntryTests(unittest.TestCase):
         life = Life()
         del life.rows[-2:]
         life.taken(LINUX, "implementing").to("gated", "proving")
+        self.assertEqual(life.over(item_attempts_per_state=1), "")
+        self.assertIn("implementing", life.again().over(item_attempts_per_state=1))
+
+    def test_after_a_takeover_before_any_code_the_first_entry_counts(self):
+        life = Life()
+        del life.rows[-3:]
+        life.taken(LINUX, "designed").again()
         self.assertEqual(life.over(item_attempts_per_state=1), "")
         self.assertIn("implementing", life.again().over(item_attempts_per_state=1))
 
@@ -164,6 +172,14 @@ class RoundTests(unittest.TestCase):
         life = Life().owed("same").ran(at=head(77), qualified="same").again()
         self.assertEqual(life.over(item_attempts_per_state=1), "")
 
+    def test_the_newest_request_on_a_head_says_what_was_judged(self):
+        life = Life().owed("old").owed("new").ran(qualified="new").again()
+        self.assertEqual(life.over(item_attempts_per_state=1), "")
+
+    def test_a_return_that_a_takeover_asks_for_is_no_round(self):
+        life = Life().taken(LINUX, "proving").owed().ran().again()
+        self.assertEqual(life.over(item_attempts_per_state=1, cross_platform_fix_rounds=0), "")
+
     def test_with_no_obligation_the_lap_is_the_items(self):
         for row in (None, {"host": LINUX}, {"opaque": True}):
             life = Life().owed()
@@ -194,6 +210,7 @@ class HoursTests(unittest.TestCase):
             life.rows.append(rec("worked", {"item": "i1", "epoch": 1, "seconds": 9, **body}))
         life.rows.append(rec("worked", {"item": "i1", "epoch": 1, "seconds": 9}, opaque=True))
         self.assertEqual(life.over(), "")
+        self.assertIn("item_working_clock_s", life.worked(1).over())      # and none of them gives time back
 
 
 class StateTests(unittest.TestCase):
@@ -253,6 +270,8 @@ class ChangedTests(unittest.TestCase):
         rows = [rec("gate", gate)]
         for more in ({"result": "pass"}, {"head": head(2)}, {"gate": "lint"}, {"item": "i2"}):
             self.assertNotEqual(limits.changed(rows), limits.changed([*rows, rec("gate", {**gate, **more})]), more)
+        failed = [cell(host=WIN, platform="windows", result="fail")]
+        self.assertNotEqual(limits.changed(failed), limits.changed([*failed, cell(host=WIN, platform="windows")]))
 
 
 if __name__ == "__main__":
