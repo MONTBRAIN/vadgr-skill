@@ -35,6 +35,7 @@ REMOTE = "https://github.com/MONTBRAIN/vadgr-docs.git"
 ABSENT = REMOTE.replace("vadgr-docs", "vadgr-docs-does-not-exist")
 WIN, WSL = "vadgr-win-01", "vadgr-wsl-01"
 DISTRO = "Ubuntu-24.04"
+TAIL = 2                     # the ceiling and the lessons, under the hosts
 GH_CREDENTIAL = ["env", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=credential.helper",
                  "GIT_CONFIG_VALUE_0=!gh auth git-credential"]
 
@@ -192,10 +193,10 @@ class Run:
         pushed.append(other.push())
         assert all(p is PushOutcome.PUSHED for p in pushed), pushed
         got = self.both()
-        shape = [r"win-01   admitted \d+[sm] m1 \[C\]", r"wsl-01   waiting \d+[sm] m1 no archive",
+        shape = [r"win-01   \[C\] idle \d+[sm] m1", r"wsl-01   waiting \d+[sm] m1 no archive",
                  r"linux-01 not set up - m1", r"macos-01 not set up - m2"]
         self.cell("E2E-S6 one line per host", "both hosts print the four host lines, the conductor marked",
-                  got, all(v["exit"] == 0 and len(v["lines"]) == 4
+                  got, all(v["exit"] == 0 and len(v["lines"]) == 4 + TAIL
                            and all(re.fullmatch(s, l) for s, l in zip(shape, v["lines"])) for v in got.values()))
 
         self.owner("HALT", "", "e2e halt reason")
@@ -213,18 +214,18 @@ class Run:
         self.cell("E2E-S8 conductor change", "after a claim the mark moves to the new conductor",
                   {"claim": claimed.value, "status": moved},
                   claimed is L.ClaimOutcome.CLAIMED and all(
-                      len(v["lines"]) == 4 and "[C]" not in v["lines"][0] and "[C]" in v["lines"][1] for v in moved.values()))
+                      len(v["lines"]) == 4 + TAIL and "[C]" not in v["lines"][0] and "[C]" in v["lines"][1] for v in moved.values()))
 
         self.owner("hosts.json", "{", "a bad commit")
         bad = self.both()
         self.cell("E2E-S9 bad host map", "one bad commit leaves the last valid map in force", bad,
-                  all(v["exit"] == 0 and len(v["lines"]) == 4 for v in bad.values()))
+                  all(v["exit"] == 0 and len(v["lines"]) == 4 + TAIL for v in bad.values()))
 
         self.set_remote(ABSENT)
         away = self.both()
         self.cell("E2E-S10 unreadable ledger", "a remote that refuses exits 7 and shows the last state with its age",
                   away, all(v["exit"] == 7 and re.fullmatch(r"LEDGER UNREADABLE, state from \d+[sm] ago", v["lines"][0])
-                            and len(v["lines"]) == 5 for v in away.values()))
+                            and len(v["lines"]) == 5 + TAIL for v in away.values()))
         wide = [l for group in (before, got, halted, cleared, moved, bad, away) for v in group.values()
                 for l in v["lines"] if len(l) > 40]
         self.cell("E2E-S11 phone screen", "no line of any screen above is longer than 40 columns", {"too_wide": wide},

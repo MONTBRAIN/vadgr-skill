@@ -22,9 +22,9 @@ def findings(records: list[Record], item: str) -> list[Record]:
 
 
 def closures(records: list[Record], item: str) -> dict[str, dict]:
-    hosts = {r.body.get("host") for r in records if r.kind == "assignment" and not r.opaque and r.body.get("item") == item}
-    return {r.body.get("finding"): r.body for r in records
-            if r.kind == "closure" and not r.opaque and r.body.get("item") == item and r.host in hosts}
+    hosts = [r.body.get("host") for r in records if r.kind == "assignment" and not r.opaque and r.body.get("item") == item]
+    return {r.body["finding"]: r.body for r in records if r.kind == "closure" and not r.opaque and r.body.get("item") == item
+            and r.host in hosts and isinstance(r.body.get("finding"), str)}
 
 
 def still_open(records: list[Record], item: str) -> list[str]:

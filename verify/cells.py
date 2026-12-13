@@ -48,7 +48,7 @@ def _newest(records: list[Record], item: str) -> tuple[int | None, str | None]:
     found = [r.body for r in records if r.kind == "assignment" and not r.opaque and r.body.get("item") == item
              and type(r.body.get("epoch")) is int]
     newest = max((b["epoch"] for b in found), default=None)
-    hosts = {b.get("host") for b in found if b["epoch"] == newest}
+    hosts = {b["host"] if isinstance(b.get("host"), str) else None for b in found if b["epoch"] == newest}
     return newest, hosts.pop() if len(hosts) == 1 else None
 
 
@@ -67,8 +67,8 @@ def _whole_archive(b: dict, qualified: str) -> bool:
 def archive(records: list[Record], item: str, qualified: str) -> Record | None:
     """The newest WSL archive of that head, of a host that the holder asked to build it."""
     epoch, who = _newest(records, item)
-    builders = {r.body.get("host") for r in records if r.kind == "obligation" and not r.opaque and r.host == who
-                and r.body.get("epoch") == epoch
+    builders = {r.body["host"] for r in records if r.kind == "obligation" and not r.opaque and r.host == who
+                and r.body.get("epoch") == epoch and isinstance(r.body.get("host"), str)
                 and r.body.get("what") == "wsl-archive" and r.body.get("item") == item and r.body.get("qualified") == qualified}
     found = in_order([r for r in records if r.kind == "archive" and not r.opaque and r.host in builders
                       and r.body.get("item") == item and r.body.get("qualified") == qualified and _whole_archive(r.body, qualified)])

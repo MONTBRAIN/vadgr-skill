@@ -4,8 +4,11 @@ and the treatment of a ledger that cannot be read."""
 from __future__ import annotations
 
 import argparse
+import json
 import sys
+import textwrap
 import unicodedata
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -27,6 +30,21 @@ def ascii_only(text: str) -> str:
 
 def fit(lines: list[str], width: int) -> list[str]:
     return [ascii_only(line)[:width] for line in lines]
+
+
+def fitted(name: str, rest: str, width: int = WIDTH) -> str:
+    """The name is cut and never what is said of it."""
+    return f"{ascii_only(name)[:max(1, width - len(rest) - 1)]} {rest}"
+
+
+def finite(facts: dict) -> str:
+    """One line of JSON. A record can hold a number that JSON does not know."""
+    return json.dumps(json.loads(json.dumps(facts), parse_constant=lambda _: None))
+
+
+def wrap(text: str, width: int = WIDTH) -> list[str]:
+    """All of it, for a view of one thing."""
+    return textwrap.wrap(ascii_only(" ".join(text.split())), width) or [""]
 
 
 def ago(age_s: int) -> str:
@@ -72,10 +90,19 @@ def cut(lines: list[str], room: int, noun: str) -> list[str]:
     return lines[:room - 1] + [f"+{len(lines) - (room - 1)} {noun}"]
 
 
-def run_command(prog: str, argv: list[str], show: Callable[[LedgerView, int], tuple[list[str], bool]]) -> int:
-    """`show` returns the lines that fit a height, and whether a valid host map
-    was there."""
+@dataclass(frozen=True)
+class Answer:
+    lines: list[str]
+    facts: dict                  # the same, uncut, for --json
+    code: int = 0
+
+
+def run_command(prog: str, argv: list[str], show: Callable[[LedgerView, int, argparse.Namespace], Answer],
+                options: Callable[[argparse.ArgumentParser], None]) -> int:
+    """`show` answers with the lines that fit a height."""
     parser = argparse.ArgumentParser(prog=prog)
+    options(parser)
+    parser.add_argument("--json", action="store_true")
     parser.add_argument("--clone", required=True, type=Path)
     parser.add_argument("--ledger-branch", default="ledger")
     parser.add_argument("--control-branch", default="control")
@@ -89,12 +116,15 @@ def run_command(prog: str, argv: list[str], show: Callable[[LedgerView, int], tu
         print(ascii_only(str(exc)), file=sys.stderr)
         at = view.fetched_at()
         if at is None:
-            print("LEDGER UNREADABLE, never fetched")
+            print(json.dumps({"ledger": "unreadable", "fetched_at": None}) if args.json else "LEDGER UNREADABLE, never fetched")
             return 7
         label = [f"LEDGER UNREADABLE, state from {ago(max(0, int((view.now() - at).total_seconds())))} ago"]
         height -= 1
-    lines, has_map = show(view, height)
-    print("\n".join(label + lines))
-    if label:
-        return 7
-    return 0 if has_map else 1
+    answer = show(view, height, args)
+    if args.json:
+        # One object, so the label is a fact in it. json writes ASCII alone.
+        at = view.fetched_at()
+        print(finite({"ledger": "unreadable" if label else "read", "fetched_at": at and at.isoformat(), **answer.facts}))
+    else:
+        print("\n".join(label + answer.lines))
+    return 7 if label else answer.code

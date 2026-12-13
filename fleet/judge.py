@@ -25,7 +25,7 @@ def newest(records: list[Record], kind: str, host: str) -> dict | None:
 
 
 def retired(records: list[Record]) -> set[str]:
-    return {r.body.get("host") for r in records if r.kind == "retirement" and not r.opaque}
+    return {r.body["host"] for r in records if r.kind == "retirement" and not r.opaque and isinstance(r.body.get("host"), str)}
 
 
 def since(body: dict | None, now: datetime | None) -> float | None:

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -143,13 +143,13 @@ def render(network: Network, width: int = screen.WIDTH, height: int = screen.HEI
     return screen.fit(head + body + tail + foreign, width)
 
 
-def _show(view, height: int) -> tuple[list[str], bool]:
+def _show(view, height: int, _) -> screen.Answer:
     network = gather(view, probes.run_tool, probes.phone)
-    return render(network, height=height), network.machines is not None
+    return screen.Answer(render(network, height=height), asdict(network), 0 if network.machines is not None else 1)
 
 
 def main(argv: list[str]) -> int:
-    return screen.run_command("/vadgr network", argv, _show)
+    return screen.run_command("/vadgr network", argv, _show, lambda parser: None)
 
 
 if __name__ == "__main__":

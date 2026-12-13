@@ -8,7 +8,7 @@ from fleet.watch import Seen
 from gates.findings import still_open
 from gates.items import current
 from ledger.records import Record
-from obligations.named import named
+from obligations.named import by_item, named
 from verify import cells
 
 # A record of one of these moved work. A heartbeat, a spend or an escalation did not.
@@ -67,9 +67,9 @@ def _mine(records: list[Record], host: str) -> list[tuple[str, int]]:
 
 def _left(records: list[Record], host: str) -> list[dict]:
     """What that host was asked for and can do now."""
-    found = [a.body for a in named(records, host) if a.left]
+    found, of = [a.body for a in named(records, host) if a.left], by_item(records)
     return [b for b in found if not (b["what"] == "cells" and b["platform"] == "wsl"
-                                     and cells.archive(records, b["item"], b["qualified"]) is None)]
+                                     and cells.archive(of(b["item"]), b["item"], b["qualified"]) is None)]
 
 
 def owes(records: list[Record], host: str) -> bool:
@@ -79,16 +79,18 @@ def owes(records: list[Record], host: str) -> bool:
     try:
         if _left(records, host):
             return True
+        of = by_item(records)
         for item, _ in _mine(records, host):
-            if still_open(records, item):
+            its = of(item)
+            if still_open(its, item):
                 return True
-            now = current(records, item)
+            now = current(its, item)
             if now is None or now.state in _WORKING:
                 return True
             if now.state == "proving":
-                hosts = {r.body.get("host") for r in records if r.kind in ("obligation", "request") and not r.opaque
-                         and r.body.get("item") == item} - {host, None}
-                if not any(b["item"] == item for other in hosts for b in _left(records, other)):
+                hosts = {r.body["host"] for r in its if r.kind in ("obligation", "request") and not r.opaque
+                         and isinstance(r.body.get("host"), str)} - {host}
+                if not any(b["item"] == item for other in sorted(hosts) for b in _left(records, other)):
                     return True
         return False
     except (ValueError, KeyError):
