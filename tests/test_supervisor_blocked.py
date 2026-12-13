@@ -105,6 +105,10 @@ class BlockedTests(unittest.TestCase):
             with self.subTest(odd.body):
                 self.assertEqual(len(self.rows(*good, odd)), 4)
 
+    def test_a_result_with_no_blocked_cell_is_no_blocked_part(self):
+        for cells in (mixed(A1="pass"), {"A1": 5}, {}):
+            self.assertEqual(B.parts([assigned(), item(), ask(), cell("A", "blocked", rows=cells)]), {}, cells)
+
     def test_the_oldest_look_is_first(self):
         found = self.rows(assigned(), stuck(age_s=60), assigned("i2"), item("i2", "blocked", age_s=900), assigned("i3"), item("i3", "blocked", age_s=300))
         self.assertEqual([r[0] for r in found], ["i2", "i3", "i1"])
@@ -119,7 +123,7 @@ class DueTests(unittest.TestCase):
         self.assertEqual([self.due(s) for s in (0, 3599, 3600, 9000)], [False, False, True, True])
 
     def test_a_clock_that_went_back_and_a_time_that_cannot_be_read(self):
-        self.assertEqual((self.due(-1), self.due(0, at="soon"), self.due(0, at=None)), (True, True, True))
+        self.assertEqual([self.due(-1), *(self.due(0, at=at) for at in ("soon", None, "9999-12-31T23:59:59Z"))], [True] * 4)
 
     def test_a_look_after_the_clock_went_back_is_the_newest(self):
         records = [assigned(), stuck(age_s=-9000), look("later", age_s=10)]

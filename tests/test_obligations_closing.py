@@ -214,7 +214,7 @@ class TickTests(HandoffCase):
         self.request()
         view = LedgerView(self.mac.home / "ledger")
         view.refresh()
-        got = tick.asked(view, MAC)
+        got = tick.asked(view.all_records(), MAC)
         self.assertEqual({(r["what"], r["item"]) for r in got}, {("cells", "item-1"), ("code-review", "item-1")})
         self.assertEqual({r["id"] for r in got}, {r["id"] for r in self.mac.open()})
 
@@ -223,7 +223,7 @@ class TickTests(HandoffCase):
         self.mine.push()
         view = LedgerView(self.mac.home / "ledger")
         view.refresh()
-        self.assertEqual(tick.asked(view, MAC), [{"what": "unreadable", "why": "a request to a host cannot be read"}])
+        self.assertEqual(tick.asked(view.all_records(), MAC), [{"what": "unreadable", "why": "a request to a host cannot be read"}])
 
 
 if __name__ == "__main__":

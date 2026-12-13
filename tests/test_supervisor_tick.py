@@ -186,6 +186,17 @@ class BeginTests(TickCase):
         self.mine.append("look", {"item": "item-1", "epoch": 3, "cell": "", "found": "still none", "owner": "phone"})
         self.assertEqual(self.call("begin")[1]["blocked"], [])
 
+    def test_a_part_that_it_blocked_is_no_next_action(self):
+        qualified, me = "q" * 64, self.mine.host_id
+        self.mine.append("obligation", {"item": "item-1", "epoch": 3, "head": "a" * 40, "qualified": qualified, "what": "cells", "host": me,
+                                        "platform": "windows", "parts": ["A", "B"], "repo": REPO, "branch": "b", "why": "w"})
+        self.mine.push()
+        self.assertEqual([(a["left"], a["blocked"]) for a in self.call("begin")[1]["asked"]], [(["A", "B"], [])])
+        self.mine.append("cell", {"item": "item-1", "epoch": 3, "platform": "windows", "head": "a" * 40, "qualified": qualified, "part": "A",
+                                  "cells": {"A1": {"result": "blocked", "observed": "no phone", "evidence": []}}, "result": "blocked",
+                                  "artifact": "", "definitions": {"A1": "d"}})          # its push can have failed
+        self.assertEqual([(a["left"], a["blocked"]) for a in self.call("begin")[1]["asked"]], [(["B"], ["A"])])
+
     def test_a_request_to_retry_makes_no_look_come_sooner(self):
         self.blocked_since(60)
         self.mine.append("retry-requested", {"target": "item-1"})

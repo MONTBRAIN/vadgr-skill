@@ -104,6 +104,13 @@ class LookTests(ItemCase):
         self.assertEqual(self.looks()[0]["found"], "no telefono ? " + "x" * 106)
         self.assertEqual(self.look(found=" \n ")[1]["result"], "refused")
 
+    def test_an_item_of_another_host_is_planned_first(self):
+        self.assign(epoch=4)
+        self.assertEqual(self.look()[1]["result"], "refused")
+        self.assertEqual(self.looks(), [])
+        self.assertEqual((self.plan(epoch="4")[0], self.look()[0]), (0, 0))
+        self.assertEqual(self.looks()[0]["epoch"], 4)
+
     def test_another_hosts_item(self):
         self.assign(epoch=4, host=OTHER)
         self.assertEqual(self.look()[1]["result"], "refused")

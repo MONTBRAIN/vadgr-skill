@@ -162,6 +162,11 @@ class RetryTests(HostCase):
             self.assertEqual((code, out[1::2]), (6, ["i1 A1 is blocked: red", "i2 A1 waits for you, phone: no phone"]))
             self.assertEqual(self.run_it(retry, "i1")[0], 0)
 
+    def test_one_of_a_retired_host_waits_for_nobody(self):
+        self.blocked(found="no phone", owner="phone")
+        with mock.patch.object(retry, "retired", lambda records: {HOST}):
+            self.assertEqual(self.run_it(retry, "item-1"), (0, ["asked", "item-1 is not blocked"]))
+
     def test_the_text_of_a_record_is_printed_as_ascii(self):
         self.blocked(found="no \x1b[31mphone", owner="phone")
         self.assertIn("no ?[31mphone", self.run_it(retry, "item-1")[1][1])

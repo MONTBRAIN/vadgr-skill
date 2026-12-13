@@ -133,6 +133,15 @@ class OwesTests(unittest.TestCase):
         self.assertTrue(self.owes(self.assigned(), self.item("implementing"), own, self.result(HOST, platform="windows"),
                                   self.result(HOST, "B", "windows", n=1)))
 
+    def test_the_holder_owes_a_part_that_it_did_not_run_though_another_host_was_asked_for_it(self):
+        second = "vadgr-win-02"
+        rows = self.assigned(), self.item("gated"), self.obligation(second, platform="windows", parts=("A", "B")), self.result(HOST, platform="windows")
+        self.assertTrue(self.owes(*rows))
+        self.assertFalse(self.owes(*rows, self.result(HOST, "B", "windows", n=1)))
+        self.assertFalse(self.owes(*rows, self.result(HOST, "B", "windows", "pass", n=1)))
+        # What the holder blocked is still there for the host that was asked: it can have what is missing.
+        self.assertTrue(self.owes(*rows, self.result(HOST, "B", "windows", n=1), host=second))
+
     def test_after_a_hand_over_the_new_host_owes_what_the_old_one_blocked(self):
         asked = self.obligation(MAC)
         moved = rec("judgement", {"what": "reassign", "id": name_of(asked), "host": "vadgr-macos-02", "item": "item-1", "lease": [1, 1]})
