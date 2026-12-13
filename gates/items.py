@@ -119,9 +119,10 @@ class Items:
                 other = self._machine(r.host)
                 if other is None or other == mine:
                     continue
+            if gate in BY_FABLE and b.get("result") == "pass" and not MODEL.fullmatch(str(b.get("model"))):
+                continue
             # A pass that read a record of his mode holds while that record stands.
             stale = "mode" in b and b["mode"] != digest(self.view.control_text(MODE))
-            stale = stale or gate in BY_FABLE and b.get("result") == "pass" and not MODEL.fullmatch(str(b.get("model")))
             newest[r.host] = "stale" if stale else b.get("result")
         return bool(newest) and all(result == "pass" for result in newest.values())
 

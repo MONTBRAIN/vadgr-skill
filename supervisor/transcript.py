@@ -12,9 +12,8 @@ from supervisor.state import State
 _BY_THE_TOOL = "<synthetic>"         # a row that the agent tool wrote itself, as after an error
 
 
-def _model(line: str) -> str | None:
+def _model(row: dict) -> str | None:
     """None for a row that is no answer. One that names no model is an error."""
-    row = json.loads(line)
     if row["type"] != "assistant":
         return None
     name = row["message"]["model"]
@@ -33,14 +32,15 @@ def models(home: Path, session: str) -> list[str] | None:
         return None
     found = set()
     try:
-        with open(path, encoding="utf-8", newline="\n") as lines:
+        with open(path, "rb") as lines:
             for line in lines:
                 try:
-                    found.add(_model(line))
-                except json.JSONDecodeError:
-                    if line.endswith("\n"):
+                    row = json.loads(line.decode("utf-8"))
+                except ValueError:
+                    if line.endswith(b"\n"):
                         raise
-                    # The end of the session cut this last one.
+                    continue            # the end of the session cut this last one
+                found.add(_model(row))
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return None
     return sorted(found - {None, _BY_THE_TOOL})
