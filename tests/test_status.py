@@ -8,6 +8,7 @@ from tests.control_support import VERSION_ONE, ControlCase, host, host_map
 
 from commands import status as S
 from commands.view import Halt
+from ledger.control import DEFAULT_CONSTANTS
 from ledger.records import Lease, Record
 
 NOW = datetime(2026, 11, 30, 12, 0, 0, tzinfo=timezone.utc)
@@ -43,6 +44,9 @@ class FakeView:
 
     def now(self):
         return NOW
+
+    def constants(self):
+        return DEFAULT_CONSTANTS
 
     def control_text(self, path):
         return self._texts.get(path)
@@ -136,7 +140,7 @@ class HostLineTests(unittest.TestCase):
             "vadgr-linux-01": [record("vadgr-linux-01", "setup", 7200, {"state": "not a host", "reason": "no FUSE"})],
         }))
         self.assertEqual(out, [
-            "win-01   admitted 2m m1 [C]",
+            "win-01   [C] idle 2m m1",
             "wsl-01   waiting 40s m1 no archive",
             "linux-01 not a host 2h m1 no FUSE",
             "macos-01 not set up - m2",
@@ -149,12 +153,12 @@ class HostLineTests(unittest.TestCase):
             record("vadgr-win-01", "setup", 10, {"state": "not a host", "reason": "old"}),
             record("vadgr-win-01", "setup", 900, {"state": "admitted"}),
         ]}))
-        self.assertEqual(out[0], "win-01   admitted 15m m1 [C]")
+        self.assertEqual(out[0], "win-01   [C] idle 15m m1")
 
     def test_an_unknown_setup_state_is_not_shown_as_admitted(self):
         for body in ({}, {"state": "Admitted"}, {"state": 1}, {"state": ["admitted"]}):
             out = lines(FakeView(records={"vadgr-win-01": [record("vadgr-win-01", "setup", 10, body)]}))
-            self.assertEqual(out[0], "win-01   unknown 10s m1 [C]", body)
+            self.assertEqual(out[0], "win-01   [C] unknown 10s m1", body)
 
     def test_the_newest_lines_of_the_fleet_for_the_owner_are_shown(self):
         def told(lines, lease, host="vadgr-win-01"):
@@ -186,19 +190,19 @@ class HostLineTests(unittest.TestCase):
         opaque = Record.from_line(json.dumps({"schema": 9, "kind": "setup", "host": "vadgr-win-01",
                                               "id": "x", "at": "2026-11-30T11:00:00Z", "body": {"state": "admitted"}}))
         out = lines(FakeView(records={"vadgr-win-01": [opaque]}))
-        self.assertEqual(out[0], "win-01   not set up 1h m1 [C]")
+        self.assertEqual(out[0], "win-01   [C] not set up 1h m1")
 
     def test_ages(self):
         for seconds, want in ((0, "0s"), (59, "59s"), (60, "1m"), (3599, "59m"), (3600, "1h"),
                               (86399, "23h"), (86400, "1d"), (86400 * 400, "400d"), (-500, "0s")):
             out = lines(FakeView(records={"vadgr-win-01": [record("vadgr-win-01", "event", seconds)]}))
-            self.assertEqual(out[0], f"win-01   not set up {want} m1 [C]")
+            self.assertEqual(out[0], f"win-01   [C] not set up {want} m1")
 
     def test_an_unreadable_time_is_not_an_age(self):
         for at in ("yesterday", "2026-11-30T11:00:00", ""):
             rec = Record(id="x", host="vadgr-win-01", kind="event", at=at, body={})
             out = lines(FakeView(records={"vadgr-win-01": [rec]}))
-            self.assertEqual(out[0], "win-01   not set up ? m1 [C]", at)
+            self.assertEqual(out[0], "win-01   [C] not set up ? m1", at)
 
     def test_status_marks_the_conductor(self):
         out = lines(FakeView(holder="vadgr-macos-01"))
@@ -279,7 +283,7 @@ class CommandTests(ControlCase):
         a.push()
         code, out = self.run_main(self.any_clone())
         self.assertEqual(code, 0)
-        self.assertRegex(out[0], r"^win-01   admitted \d+s m1 \[C\]$")
+        self.assertRegex(out[0], r"^win-01   \[C\] idle \d+s m1$")
         self.assertEqual(out[4:], ["ceiling L4, brake -", "lessons open: 0"])
 
     def test_running_it_twice_is_identical_in_effect(self):
