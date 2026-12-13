@@ -12,6 +12,7 @@ from ledger.lease import place as lease_place
 from ledger.records import Record
 from verify import cells
 from verify.parts import PLATFORMS
+from verify.verdict import MODEL
 
 _HEAD = re.compile(r"\A[0-9a-f]{40}\Z")
 _PLACE = re.compile(r"\A[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\Z")
@@ -101,7 +102,8 @@ def _left(records: list[Record], me: str, r: Record) -> list[str]:
     answer = {"wsl-archive": "archive", "closing": "closing", "code-review": "gate"}.get(b["what"])
     for one in mine:
         # A review answers the request of its own epoch: after a takeover it is asked again.
-        if one.kind == answer and (one.body.get("head") == b["head"] and one.body.get("epoch") == b["epoch"] if answer == "gate"
+        if one.kind == answer and (one.body.get("head") == b["head"] and one.body.get("epoch") == b["epoch"]
+                                   and MODEL.fullmatch(str(one.body.get("model"))) if answer == "gate"
                                    else one.body.get("qualified") == b["qualified"]) and one.body.get("gate") in (None, b["what"]):
             return []
     return [b["what"]]

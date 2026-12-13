@@ -2,6 +2,7 @@ import json
 import unittest
 from unittest import mock
 
+from tests import support
 from tests.test_effects_run import HOST, REPO
 from tests.test_obligations_handoff import MAC, WSL, HandoffCase, Other
 
@@ -91,7 +92,12 @@ class PassTests(ClosingCase):
                    {"answers": {}}, {"result": "fail", "ran": {"A1": "pass"}}, {"result": "fail", "ran": {}},
                    {"result": "fail", "ran": {"A1": "maybe"}}):
             self.assertEqual(self.passed(**kw)[1]["result"], "again", kw)
+            support.discard(State(self.home).path("reviews-again"))           # each one is the first
         self.assertEqual(self.closings(), [])
+
+    def test_each_slot_has_its_own_tries(self):
+        for slot, want in ((1, "again"), (1, "again"), (2, "again"), (1, "blocked"), (2, "again"), (2, "blocked")):
+            self.assertEqual(self.passed(slot, result="ok")[1]["result"], want, slot)
 
     def test_what_looked_odd_is_kept(self):
         self.passed()

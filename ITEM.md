@@ -37,7 +37,7 @@ for `iteration`, `pairing`, `design-documents` and `research-date`.
 <commit>`, or with `--reply <text>` when nothing needs to change. `design-review` passes for
 one head: a fix is reviewed again. A review runs on Fable. On `again`, ask once more. On
 `blocked`, which is also the third that is no review of that head, move the item to `blocked`
-with its `why`.
+with its `why`. `ask` itself answers `blocked` then, and takes one more a day later.
 
 Then push your design working branch. Give that commit also to the design branch, which `--pull
 design` answers as `pull_branch`, and open the design pull request from it. Its head owner is
