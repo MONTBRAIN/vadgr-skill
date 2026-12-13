@@ -300,14 +300,16 @@ class StoppedTests(AssignCase):
     def test_what_another_conductor_told_is_not_told_again(self):
         self.order = []
         self.call()
-        mine = self.bodies("judgement", "plan-stopped")[0]
-        self.setUp()
-        self.order = []
-        there = self.joined(OTHER)
-        L.claim(there, 1)
-        L.conductor_record(there, "judgement", mine)
-        L.claim(self.mine, 2)
-        self.assertEqual((self.call()["state"], self.issues), ("stopped", []))
+        untold, told = self.bodies("judgement", "plan-stopped")
+        for body, issues in ((told, []), (untold, [("issue", f"{HOST}: plan-stopped")])):
+            self.setUp()
+            self.order = []
+            there = self.joined(OTHER)
+            L.claim(there, 1)
+            L.conductor_record(there, "judgement", body)
+            L.claim(self.mine, 2)
+            self.assertEqual((self.call()["state"], self.issues), ("stopped", issues))
+            self.assertEqual(self.bodies("escalation"), [])
 
 
 class AstrayTests(AssignCase):

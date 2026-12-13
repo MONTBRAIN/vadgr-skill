@@ -127,7 +127,8 @@ def reclone(home: Path, host_id: str, config: Config) -> Callable[[Path], str | 
 
 def escalate(ledger: Ledger, runner: Runner | None, home_repo: str, now, recorded: set[str] = frozenset(),
              reading: str = "") -> Callable[[str, str], None]:
-    """`reading` tells two issues of one condition and one day apart."""
+    """`reading` tells two issues of one condition and one day apart, since an issue is found again
+    by its text."""
     untold = set(recorded)        # recorded, with no issue yet: a caller tries again each minute
 
     def write(condition: str, why: str) -> None:

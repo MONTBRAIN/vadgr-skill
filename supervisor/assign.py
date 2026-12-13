@@ -45,32 +45,38 @@ def _refused(why: str) -> dict:
 class _Teller:
     """One escalation for each thing that is wrong with the plan, by whoever conducts."""
 
-    def __init__(self, args, host: H.Host, config, records: list[Record], now):
-        self._args, self._host, self._config, self._records, self._now = args, host, config, records, now
+    def __init__(self, args, host: H.Host, config, view: LedgerView, now):
+        self._args, self._ledger, self._view, self._now = args, host.ledger, view, now
+        self._repo, self._runner = config.home_repo, lambda: runner_of(args.home, host, config, args.nonce, args.token)
         self.untold = ""              # why an issue was not made
 
-    def say(self, what: str, why: str, read: object, **more) -> None:
-        """`why` is empty when nothing is wrong, and `read` is what that was read from."""
-        newest, key = P.told(self._records, what), digest(json.dumps(read, sort_keys=True)) if why else ""
-        if (newest.body.get("hash") if newest is not None else "") == key:
-            return
-        if why:
-            # With no judgement after it, its issue was not made. The record says which one it
-            # followed, so no two clocks are compared.
-            after, ledger = newest.id if newest is not None else "", self._host.ledger
-            if not any(r.kind == "escalation" and not r.opaque
-                       and (r.body.get("condition"), r.body.get("why"), r.body.get("after")) == (what, why, after) for r in self._records):
-                ledger.append("escalation", {"condition": what, "why": why, "after": after})
-                ledger.push()
-            runner = runner_of(self._args.home, self._host, self._config, self._args.nonce, self._args.token)
-            try:
-                escalate(ledger, runner, self._config.home_repo, lambda: self._now, {what}, key[:8])(what, why)
-            except RuntimeError as exc:
-                self.untold = str(exc)
-                return
-        outcome = L.conductor_record(self._host.ledger, "judgement", {"what": what, "hash": key, **more})
+    def _newest(self, what: str) -> Record | None:
+        return P.told(self._view.with_own(self._ledger), what)
+
+    def _judge(self, body: dict) -> None:
+        outcome = L.conductor_record(self._ledger, "judgement", body)
         if outcome is not PushOutcome.PUSHED:
             raise OSError(f"the ledger push is {outcome.value}")
+
+    def say(self, what: str, why: str, read: object, **more) -> None:
+        """`why` is empty when nothing is wrong, and `read` is what that was read from. What was
+        read is recorded first, so that it counts though no issue can be made."""
+        body = {"what": what, "hash": digest(json.dumps(read, sort_keys=True)) if why else "", **more}
+        with self._ledger.lock:
+            newest = self._newest(what)
+            if (newest.body.get("hash") if newest is not None else "") != body["hash"]:
+                if why:
+                    self._ledger.append("escalation", {"condition": what, "why": why})
+                self._judge({**body, "told": not why})
+                newest = self._newest(what)
+        if not why or newest.body.get("told") is True:
+            return
+        try:
+            escalate(self._ledger, self._runner(), self._repo, lambda: self._now, {what}, newest.id[-8:])(what, why)
+        except RuntimeError as exc:
+            self.untold = str(exc)
+            return
+        self._judge({**body, "told": True})
 
 
 def assign(args, host: H.Host, config) -> dict:
@@ -94,7 +100,7 @@ def assign(args, host: H.Host, config) -> dict:
     if why is not None:
         return _refused(f"{to} takes no minor: {why}")
     settings, found = settings_of(view), current(args.home, view, api, now.strftime("%Y-%m-%dT%H:%M:%SZ"))
-    it, teller = found.open, _Teller(args, host, config, records, now)
+    it, teller = found.open, _Teller(args, host, config, view, now)
     astray = P.astray(found.order, found.facts, records)
     names = [a["item"] for a in astray]
     teller.say("plan-astray", f"the plan no longer has {', '.join(names)}" if names else "", astray, items=names)
@@ -102,8 +108,7 @@ def assign(args, host: H.Host, config) -> dict:
     why = "every iteration of the plan is released" if it is None else \
         f"iteration {it.name} names {', '.join(missing)}, and the settings have no such product" if missing else ""
     teller.say("plan-stopped", why, [[(i.name, i.versions) for i in found.order], settings["products"]])
-    if not teller.untold:
-        State(args.home).write(P.READ, {"schema": 1, "boot": boot_id(platform), "mono": monotonic()})
+    State(args.home).write(P.READ, {"schema": 1, "boot": boot_id(platform), "mono": monotonic()})
     said = {"astray": names, **({"issue": teller.untold} if teller.untold else {})}
     if why:
         return {"state": "stopped", "why": why, **said}
