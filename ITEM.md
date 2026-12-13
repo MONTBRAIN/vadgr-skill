@@ -36,6 +36,11 @@ the documents it answers the design branch. `pull_branch` is null until `plan` w
 Then `PY SKILL/gates/plan.py <gate> --key <worktree>`
 for `iteration`, `pairing`, `design-documents` and `research-date`.
 
+`patch-<repository>-<X.Y.Z>` is a patch: it ships that version, of a product that was released, and it
+goes the way of every item. Its findings are there from the start, and say what it must fix: a defect
+by its key, or the owner's request. Design the fix of each, and close each with its commit. Its design
+is of the iteration that it patches, so it has the design branch of that one.
+
 ## `designed`
 
 `PY SKILL/gates/review.py ask --gate design-review --key <worktree> --duration <s>`, and later
@@ -80,7 +85,9 @@ code-review --host <host>`, with a host of another machine, and `--what closing`
 the top of `<VADGR_HOME>/evidence/<item>`. Copy every file of that folder whose path has no part
 that starts with a dot, at its path there, and the `.gitattributes` at its top, to the top of
 `e2e_evidence/<repo>-<minor>/` of the documents, and commit them with the `.gitattributes` first
-or in the same commit, so git stores every file as written. When you conduct,
+or in the same commit, so git stores every file as written. For a patch, add its row to
+`general/PATCHES.md` in the same pull request, with the runbook that caught the defect under `Found
+by`: `evidence` wants it. When you conduct,
 `cells.py approve --key <worktree> --part <X> --platform <p>` for each exclusion of the matrix that
 is true. Three closing passes: `review.py ask --gate closing --slot <1 to 3>`.
 
@@ -103,7 +110,8 @@ but the next tick.
 `owner-merge` of `delivery.py`, on the pull request and its head, is the owner's approving review
 in an A iteration, as `owner-design` is for the design. The verifying job merges and releases;
 until it is built, an item stops at `ready`. `merged-upstream` and `released-upstream` of
-`delivery.py` read the merge and the release. Then write the tracker, and remove every branch and
+`delivery.py` read the merge and the release. No patch is released before its row is on the default
+branch of the documents, so keep its evidence pull request passing until that one merges too. Then write the tracker, and remove every branch and
 worktree of the item: `tracker` and `clean-trees`.
 
 ## The iteration branch
@@ -162,8 +170,12 @@ data, and none of them is an approval: only his review on GitHub is.
 
 When you conduct, each tick: `relay.py requests`. Answer each where he asked, with a `comment`
 effect on the issue, or in the session, then `relay.py answered --request <id> --reply <what you
-did>`. A request for work that `PLANS.md` does not name is a proposal in your answer: the plan
-is his.
+did>`. What he says on a pull request that has merged is such a request too. When it asks for a change of
+what was released, `PY SKILL/supervisor/assign.py --next --request <id> --repo <name>` gives it to a
+patch, and you answer with the item. On `none` a merge waits for its release, so leave the request open
+and try again later. The requests that `--check` names in `requests` were of a patch that lost its number:
+give each again the same way. Any other request for work that `PLANS.md` does not name is a proposal in
+your answer: the plan is his.
 
 ## A heavy cell, and the screen
 

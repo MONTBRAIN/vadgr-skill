@@ -22,9 +22,9 @@ _TIMEOUT_S = 600
 
 # -- what GitHub records ----------------------------------------------------------------
 
-def listed(api, path: str, *, until: str | None = None) -> list[dict]:
+def listed(api, path: str, *, until: str | None = None, by: str = "created_at") -> list[dict]:
     try:
-        return _listed(api, path, until=until)
+        return _listed(api, path, until=until, by=by)
     except ValueError as exc:
         raise Unjudged(str(exc)) from exc
 

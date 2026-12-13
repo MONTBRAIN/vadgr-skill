@@ -21,6 +21,7 @@ from gates.items import Item, current  # noqa: E402
 from gates.repo import Context  # noqa: E402
 from ledger import gitcmd  # noqa: E402
 from ledger.records import Record  # noqa: E402
+from oracle.plans import iterations, patch_named, patched  # noqa: E402
 
 _SECTIONS = ("Purpose", "Research basis", "Interfaces", "File layout", "Data flow", "Key decisions", "Test plan")
 _STANDS_IN = re.compile(r"\bTBD\b|\bto be (confirmed|decided|determined)\b|^#+\s*open questions?\b", re.IGNORECASE | re.MULTILINE)
@@ -54,6 +55,8 @@ def _sections(text: str) -> dict[str, str]:
 # -- the gates ------------------------------------------------------------------------
 
 def _iteration(c: Context, item: Item, records: list[Record]) -> str:
+    if patch_named(item.item) is not None:
+        return "a patch: no row of the plan names it"
     judge = "scripts/check_iteration.py"
     hit = repo.changes_its_judge(c.changed(), repo.judged_by(c.tree, judge)) if c.head != c.base else None
     if hit is not None:
@@ -79,14 +82,20 @@ def _pairing(c: Context, item: Item, records: list[Record]) -> str:
     text = path.read_text(encoding="utf-8") if path.exists() else ""
     if _TABLE not in text:
         raise Refused("PLANS.md has no pairing table")
+    minor, patch = item.minor, patch_named(item.item)
+    if patch is not None:                   # the table names the version that it patches
+        of = patched(iterations(text), *patch)
+        if of is None:
+            raise Refused(f"no row of the plan has a version below {patch[1]} on its line")
+        minor = of[1]
     table = re.split(r"^#{1,3} ", text.split(_TABLE, 1)[1], flags=re.MULTILINE)[0]
     for line in table.splitlines():
         cells = [part.strip() for part in line.strip().strip("|").split("|")]
-        if line.startswith("|") and f"`{item.minor}`" in cells[0]:
+        if line.startswith("|") and f"`{minor}`" in cells[0]:
             if len(cells) < 2 or not cells[1]:
-                raise Refused(f"the pairing table's row of {item.minor} names no backing")
+                raise Refused(f"the pairing table's row of {minor} names no backing")
             return cells[1]
-    raise Refused(f"the pairing table has no row of {item.minor}")
+    raise Refused(f"the pairing table has no row of {minor}")
 
 
 def _design(c: Context, item: Item, records: list[Record]) -> str:

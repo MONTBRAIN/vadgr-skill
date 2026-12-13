@@ -409,8 +409,8 @@ class WaitingReleaseTests(AssignCase):
         for _ in range(2):
             self.assertNotEqual(self.call(how="--check")["state"], "refused")
         self.assertEqual(self.issues, [("issue", f"{HOST}: release-waits")])
-        self.assertIn("ORG/vadgr#5", self.texts[0])
-        self.assertNotIn("#6", self.texts[0])
+        (one,) = self.bodies("escalation")
+        self.assertEqual(("ORG/vadgr#5" in one["why"], "#6" in one["why"]), (True, False))
 
     def test_the_release_ends_it(self):
         self.wait((5, "2027-01-01T00:00:00Z"))

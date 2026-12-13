@@ -28,6 +28,7 @@ from gates import reviewed  # noqa: E402
 from gates.mode import approval, current, digest, listed, settings_of  # noqa: E402
 from ledger.control import MODE, mode_of  # noqa: E402
 from ledger import gitcmd  # noqa: E402
+from oracle.plans import patch_named  # noqa: E402
 from supervisor.worktrees import Registry  # noqa: E402
 from verify import checks  # noqa: E402
 from verify.facts import Facts  # noqa: E402
@@ -238,18 +239,22 @@ class Delivery:
     def _iteration(self) -> str:
         return f"{self.item.phase}.{self.item.iteration}"
 
-    def _b_iteration(self) -> str | None:
-        """Why his approval is not needed in a B iteration; None in an A iteration."""
+    def _b_iteration(self, merge: bool = False) -> str | None:
+        """Why his approval is not needed in a B iteration; None in an A iteration. The merge of a
+        patch is in the open iteration, whatever the one is that it patches, and in A when none is open."""
         record = self.desk.view.control_text(MODE)
         self.found = current(self.desk.home, self.desk.view, self.api, now_text())
         modes = self.found.modes
         if self._iteration() not in modes:
             raise Refused(f"PLANS.md at the tip of the documents has no iteration {self._iteration()}")
-        if modes[self._iteration()] == "A":
+        self.judged = self._iteration()
+        if merge and patch_named(self.item.item) is not None:
+            self.judged = self.found.open.name if self.found.open is not None else None
+        if modes.get(self.judged) != "B":
             return None
         # A pass of a B iteration holds only while the record of his mode that it read stands.
         self.more = {"mode": digest(record)}
-        return f"a B iteration: {self._iteration()} needs no approval of the owner"
+        return f"a B iteration: {self.judged} needs no approval of the owner"
 
     def _approved(self, repo: str, pull: dict, branch: str) -> str:
         if pull.get("state") != "open" and pull.get("merged") is not True:
@@ -258,7 +263,7 @@ class Delivery:
             raise Refused(f"#{self.number} is not on {branch}, its branch of iteration {self._iteration()}")
         merged, record = pull.get("merged_at"), mode_of(self.desk.view.control_text(MODE))
         if pull.get("merged") is True and record.mode == "A" and isinstance(merged, str) and merged < str(record.since) \
-                and self.found.schedule.get(self._iteration()) == "B":
+                and self.found.schedule.get(self.judged) == "B":
             # His mode A asks his approval of what is not merged yet; this merged before it, in an
             # iteration that the schedule made B.
             return f"#{self.number} merged before his mode A of {record.since}, in a B iteration"
@@ -278,7 +283,7 @@ class Delivery:
         return self._approved(docs, self.pull(docs), design_branch(self.item.phase, self.item.iteration))
 
     def owner_merge(self) -> str:
-        why = self._b_iteration()
+        why = self._b_iteration(merge=True)
         if why is not None:
             return why
         return self._approved(self.item.repo, self.pull(), item_branch(self.item.phase, self.item.iteration, self.item.item))
