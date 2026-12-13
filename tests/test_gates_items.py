@@ -325,6 +325,53 @@ class MoveTests(ItemCase):
             self.assertEqual(self.move("designed")[1]["result"], "refused")
 
 
+class LimitTests(ItemCase):
+    def setUp(self):
+        super().setUp()
+        self.most(1)
+        self.plan()
+        for a, b in (("planned", "designed"), ("designed", "implementing"), ("implementing", "gated")):
+            self.gates(a, b)
+            self.assertEqual(self.move(b)[0], 0, b)
+
+    def most(self, n):
+        self.owner_writes("constants.json", json.dumps({**support.full_constants(), "item_attempts_per_state": n}), "x")
+
+    def looks(self):
+        return [r.body["owner"] for r in self.mine.records(HOST) if r.kind == "look"]
+
+    def test_an_entry_over_the_limit_blocks_the_item_in_the_state_that_it_entered(self):
+        code, got = self.move("implementing", why="a test is red")
+        self.assertEqual((code, got["result"]), (1, "refused"))
+        self.assertIn("item_attempts_per_state = 1", got["why"])
+        now = self.state()
+        self.assertEqual((now["state"], now["from"], now["head"], now["why"]), ("blocked", "implementing", HEAD, got["why"]))
+        self.assertEqual(self.looks(), ["change"])
+        self.assertIn("look", {r.kind for r in self.remote_records(HOST)})
+
+    def test_the_way_back_is_closed_until_the_owner_raises_the_constant(self):
+        self.move("implementing", why="a test is red")
+        before = len([r for r in self.mine.records(HOST) if r.kind == "item"])
+        self.assertEqual(self.move("implementing")[1]["result"], "refused")
+        self.assertEqual((self.looks(), len([r for r in self.mine.records(HOST) if r.kind == "item"])), (["change"] * 2, before))
+        self.most(2)
+        self.assertEqual(self.move("implementing")[0], 0)
+        self.assertEqual(self.state()["state"], "implementing")
+
+    def test_an_item_that_was_blocked_for_another_reason_is_the_owners_then(self):
+        self.move("blocked", why="no phone")
+        self.call("look", "--item", "item-1", "--found", "still none", "--owner", "phone")
+        self.assertEqual(self.move("implementing", why="a test is red")[1]["result"], "refused")
+        self.assertEqual(self.looks(), ["phone", "change"])
+        self.assertEqual((self.state()["state"], self.state()["from"]), ("blocked", "gated"))
+        self.assertEqual(self.move("gated")[0], 0)                 # that is no entry
+
+    def test_work_that_is_not_on_the_remote_counts(self):
+        self.most(5)
+        self.mine.append("worked", {"item": "item-1", "epoch": 3, "seconds": 86401})
+        self.assertIn("item_working_clock_s", self.move("implementing", why="a test is red")[1]["why"])
+
+
 class AnotherTests(ItemCase):
     """A review that the author's own host wrote is not a review."""
 

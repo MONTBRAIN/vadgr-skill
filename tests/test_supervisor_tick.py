@@ -19,6 +19,7 @@ from supervisor import exits, lead, tick, ticks
 from supervisor import machine as M
 from supervisor.alive import Phase
 from supervisor.handover import REQUEST
+from supervisor.sessions import Entry
 from supervisor.plan import READ
 from supervisor.renewal import Renewal
 from supervisor.state import State
@@ -72,6 +73,11 @@ class TickCase(RunCase):
 
     def ticks(self):
         return ticks.read(self.state, TOKEN)
+
+    def next_session(self):
+        """The main session ended and the supervisor started another one."""
+        self.sessions._add(Entry("main", "c" * 32, M.boot_id(PLATFORM), self.nonce, "t", id="1", process=M.Process.me(PLATFORM)))
+        self.state.write_text("main-token", "c" * 32)
 
 
 class BeginTests(TickCase):
@@ -273,6 +279,125 @@ class LeaseTests(TickCase):
         self.assertNotIn("plan_due", self.call("begin")[1])
 
 
+class ChargeTests(TickCase):
+    """What a tick was for is charged to it."""
+
+    def setUp(self):
+        super().setUp()
+        self.assign(item="item-2", epoch=1)
+        for name, epoch in (("item-1", 3), ("item-2", 1)):
+            self.item(name, epoch)
+        self.mine.push()
+        self.call("begin")
+        self.call("finish")                   # what was recorded before it is charged to nobody here
+
+    def item(self, name, epoch, state="implementing", **more):
+        self.mine.append("item", {"item": name, "epoch": epoch, "state": state, "head": "", "from": "", "why": "", "phase": 0,
+                                  "iteration": 14, "repo": REPO, "minor": "0.9.9", **more})
+
+    def step(self, name="item-1", kind="step", **more):
+        self.mine.append(kind, {"item": name, "epoch": 3, "step": "red", "note": "n", **more})
+
+    def worked(self):
+        return [(r.body["item"], r.body["epoch"], r.body["seconds"]) for r in self.mine.records(HOST) if r.kind == "worked"]
+
+    def tick(self, seconds=600, **kw):
+        """One tick, and what was done in it."""
+        self.call("begin", **kw)
+        yield
+        self.mono += seconds
+        self.call("finish", "--busy", **kw)
+
+    def does(self, *kinds, seconds=600):
+        for _ in self.tick(seconds):
+            for name, kind in kinds:
+                self.step(name, kind)
+        return self.worked()
+
+    def test_what_it_recorded(self):
+        self.assertEqual(self.does(("item-1", "step"), ("item-1", "gate")), [("item-1", 3, 600)])
+        self.assertEqual(self.does(("item-1", "step"), seconds=70), [("item-1", 3, 600), ("item-1", 3, 70)])
+
+    def test_nothing_for_a_tick_that_did_nothing_and_for_a_look(self):
+        self.assertEqual(self.does(), [])
+        self.assertEqual(self.does(("item-1", "look"), ("item-1", "retry-requested")), [])
+
+    def test_in_equal_parts_and_not_for_the_item_of_another_host(self):
+        self.assertEqual(self.does(("item-1", "step"), ("item-2", "step")), [("item-1", 3, 300), ("item-2", 1, 300)])
+        self.assertEqual(self.does(("item-1", "step"), ("item-9", "cell"))[2:], [("item-1", 3, 300)])
+
+    def test_what_it_declared(self):
+        for _ in self.tick():
+            self.call("declare", "--kind", "own-build", "--item", "item-2", "--seconds", "900")
+        self.assertEqual(self.worked(), [("item-2", 1, 600)])
+
+    def test_a_snapshot_of_the_wait_before_it(self):
+        self.mine.append("snapshot", {"key": "vadgr/item-1/vadgr/b/3", "slot": 0, "commit": "c", "parent": "p", "left_out": []})
+        self.assertEqual(self.does(), [("item-1", 3, 600)])
+        self.assertEqual(self.does(), [("item-1", 3, 600)])
+
+    def test_an_item_that_it_blocked_at_its_end(self):
+        for _ in self.tick():
+            self.item("item-1", 3, "blocked", **{"from": "implementing"})
+        self.assertEqual(self.worked(), [("item-1", 3, 600)])
+
+    def test_nothing_over_a_restart_of_the_machine(self):
+        self.call("begin")
+        self.step()
+        with mock.patch.object(tick, "boot_id", lambda _: "another"):
+            self.mono = 5.0
+            self.call("begin")
+            self.assertEqual(self.worked(), [])
+            self.mono += 30
+            self.call("finish")
+        self.assertEqual(self.worked(), [("item-1", 3, 30)])
+
+    def test_a_tick_that_declared_and_was_cut_off(self):
+        self.call("begin")
+        self.call("declare", "--kind", "own-build", "--item", "item-1", "--seconds", "40000")
+        self.mono += 90000
+        self.next_session()
+        self.call("begin", token="c" * 32)
+        want = 40000 + DEFAULT_CONSTANTS["supervisor_restart_past_declared_s"]
+        self.assertEqual(self.worked(), [("item-1", 3, want)])
+        self.mono += 60
+        self.call("finish", token="c" * 32)
+        self.assertEqual(self.worked(), [("item-1", 3, want)])
+
+    def test_a_tick_that_recorded_and_was_cut_off(self):
+        longest = DEFAULT_CONSTANTS["stuck_threshold_s"] + DEFAULT_CONSTANTS["supervisor_restart_past_stuck_s"]
+        for gone, want in ((50, 50), (longest + 9000, longest)):
+            self.call("begin")
+            self.step()
+            self.mono += gone
+            self.call("begin")
+            self.assertEqual(self.worked()[-1], ("item-1", 3, want))
+
+    def test_begin_blocks_an_item_that_is_over_and_charges_nothing_for_it(self):
+        self.mine.append("worked", {"item": "item-1", "epoch": 3, "seconds": DEFAULT_CONSTANTS["item_working_clock_s"] + 1})
+        row, = self.call("begin")[1]["blocked"]
+        self.assertEqual((row["item"], row["owner"], row["due"]), ("item-1", "change", False))
+        self.assertIn("item_working_clock_s", row["why"])
+        self.mono += 60
+        self.call("finish")
+        self.assertEqual(len(self.worked()), 1)
+        self.call("begin")
+        self.assertEqual([r.body["from"] for r in self.mine.records(HOST) if r.kind == "item" and r.body["state"] == "blocked"], ["implementing"])
+
+    def test_begin_blocks_nothing_that_this_host_has_not_planned(self):
+        self.mine.append("worked", {"item": "item-1", "epoch": 3, "seconds": 10**6})
+        self.assign(epoch=4)
+        self.assertEqual(self.call("begin")[1]["blocked"], [])
+
+    def test_a_mark_of_an_odd_shape_charges_nothing(self):
+        for odd in ({"schema": 2}, {"mono": "x"}, {"names": 5}, {"doing": {"item": 5}}, {"newest": 5}, {"open": 1}):
+            self.call("begin")
+            self.state.write("tick-mark", {**self.state.read("tick-mark"), **odd})
+            self.mono += 60
+            self.call("finish")
+            self.assertEqual(self.worked(), [], odd)
+
+
 class FinishTests(TickCase):
     def test_a_tick_is_counted_and_the_session_waits(self):
         code, got = self.call("finish")
@@ -325,6 +450,22 @@ class FinishTests(TickCase):
         self.assertEqual(self.ticks().doing, ticks.Doing("own-build", "item-1", self.mono, self.mono + 600))
         self.call("finish")
         self.assertIsNone(self.ticks().doing)
+
+    def test_a_second_declaration_needs_something_new(self):
+        self.mine.append("gate", {"item": "item-1", "epoch": 3, "gate": "suites", "head": "a" * 40, "result": "fail", "why": ""})
+        said = ("--kind", "own-build", "--item", "item-1", "--seconds", "600")
+        self.assertEqual(self.call("declare", *said), (0, {"state": "declared"}))
+        self.mine.append("gate", {"item": "item-1", "epoch": 3, "gate": "suites", "head": "a" * 40, "result": "fail", "why": "again"})
+        self.mono += 50
+        code, got = self.call("declare", *said)
+        self.assertEqual((code, got["state"], self.ticks().doing.until), (1, "refused", 1600.0))
+        self.call("finish")
+        self.assertEqual(self.call("declare", *said)[1]["state"], "refused")
+        self.assertIsNone(self.ticks().doing)
+        self.next_session()
+        self.assertEqual(self.call("declare", *said, token="c" * 32)[1]["state"], "refused")
+        self.mine.append("gate", {"item": "item-1", "epoch": 3, "gate": "suites", "head": "b" * 40, "result": "fail", "why": ""})
+        self.assertEqual(self.call("declare", *said, token="c" * 32)[1]["state"], "declared")
 
     def test_a_declaration_has_bounds_and_kinds(self):
         for argv in (("--kind", "wait", "--item", "i", "--seconds", "60"), ("--kind", "own-build", "--item", "i", "--seconds", "0"),

@@ -49,6 +49,11 @@ class SkillFileTests(unittest.TestCase):
         for flag in set(re.findall(r"(--[a-z][a-z-]+)", self.text)):
             self.assertIn(flag, helps)
 
+    def test_it_says_what_a_refused_declaration_is(self):
+        text = " ".join(self.text.split())
+        self.assertIn("On `refused`", text)
+        self.assertIn("150 minutes", text)
+
     def test_what_is_blocked_is_run_again_only_when_it_is_due(self):
         self.assertIn("in `blocked` that is `due`", " ".join(self.text.split()))
 
@@ -82,6 +87,11 @@ class ItemFileTests(unittest.TestCase):
         r = subprocess.run([sys.executable, "-B", str(SKILL / script), *words, "--help"], capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, (script, words))
         return r.stdout
+
+    def test_it_says_what_a_limit_is(self):
+        text = " ".join(self.text.split())
+        for name in ("item_attempts_per_state", "cross_platform_fix_rounds", "item_working_clock_s"):
+            self.assertIn(name, text)
 
     def test_the_skill_file_sends_a_session_to_it(self):
         self.assertIn("SKILL/ITEM.md", (SKILL / "SKILL.md").read_text(encoding="utf-8"))
