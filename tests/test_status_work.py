@@ -159,10 +159,10 @@ class SharingTests(unittest.TestCase):
 class OddRecordTests(unittest.TestCase):
     """The ledger only grows, so a record that stops a reader would stop it for good."""
 
-    GOOD = [*admitted(), assigned(), item(), ask()]
+    GOOD = [*admitted(), assigned(), item(), ask(), ask(WSL, platform="wsl")]
     ODD = [rec("assignment", {"item": "i1", "epoch": 1, "host": ["x"]}), rec("assignment", {"item": "i1", "epoch": 2, "host": 5}),
            rec("closure", {"item": "i1", "finding": ["f"]}), rec("judgement", {"what": "reassign", "id": ["z"], "host": MAC}),
-           rec("retirement", {"host": ["x"]}), rec("obligation", {"item": "i1", "host": ["x"]}),
+           ask(["x"], (), "wsl-archive", "linux"), rec("retirement", {"host": ["x"]}), rec("obligation", {"item": "i1", "host": ["x"]}),
            ask(LINUX, (), "code-review", ["x"], kind="request"), rec("gate", {"item": "i1", "epoch": 1, "head": HEAD, "gate": ["g"], "result": "fail"}),
            rec("item", {"item": ["x"], "state": "closed"}), rec("finding", {"item": ["x"]}), rec("cell", {"item": ["x"]}),
            rec("spend", {"day": "2026-12-01", "usd": float("nan"), "ceiling": float("inf")})]
@@ -183,7 +183,8 @@ class OddRecordTests(unittest.TestCase):
 
     def test_the_judge_reads_past_them_too(self):
         for odd in self.ODD:
-            self.assertIn(owes([*self.GOOD, odd], MAC), (True, False), odd)
+            for host in (MAC, WSL):
+                self.assertIn(owes([*self.GOOD, odd], host), (True, False), odd)
             self.assertIsInstance(retired([*self.GOOD, odd]), set)
 
     def test_one_that_names_no_item_is_with_the_host_that_wrote_it(self):
@@ -295,6 +296,8 @@ class NameTests(ViewCase):
         self.assertEqual(out[-2:], ["i1 cells unreadable", "i1 findings unreadable"])
         out = self.answer("i1", assigned(), item(), rec("assignment", {"item": "i1", "epoch": 2}, opaque=True)).lines
         self.assertEqual(out[-1], "i1 assignment unreadable")
+        out = self.answer("i1", assigned(), item(), rec("finding", {}, LINUX, opaque=True)).lines
+        self.assertEqual(out[-1], "i1 findings unreadable")
 
     def test_both_and_neither(self):
         both = self.answer("win-01", assigned("win-01"), item("win-01"))
