@@ -21,6 +21,7 @@ from oracle import answers as A
 from oracle.brake import Brake, brake
 from oracle.read import PATCH_LOG, Inputs, Reading, compute
 from oracle.signals import Repo, Signal, number
+from verify.records import in_order
 
 _TIMEOUT_S = 600
 _DOCS_REF = "refs/vadgr-work/plans"
@@ -124,11 +125,9 @@ def regressions(records: list[Record], releases: dict[tuple[str, str], str]) -> 
                 released[item.item] = item
     results: dict[str, dict[tuple[str, str], tuple[str, str]]] = {}
     for name in released:
-        # The oldest first by when each was written, as verify/cells.py reads them: records of
-        # several hosts come in no order of time.
         rows = [r for r in records if r.kind == "cell" and not r.opaque and r.body.get("item") == name
                 and isinstance(r.body.get("cells"), dict) and isinstance(r.body.get("definitions"), dict)]
-        cells = [r.body for r in sorted(rows, key=lambda r: r.at or "")]
+        cells = [r.body for r in in_order(rows)]
         if not cells:
             continue
         tree = cells[-1].get("qualified")

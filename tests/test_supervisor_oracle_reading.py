@@ -138,6 +138,12 @@ class RegressionTests(unittest.TestCase):
             "definitions": {"A1": "d1"}})
         self.assertEqual(R.regressions([*rows, older], self.RELEASES), [])
 
+    def test_a_clock_that_goes_back_makes_no_result_of_a_host_older(self):
+        again = Record("h1-9", "h1", "cell", "2026-12-04T00:00:00Z", {
+            "item": "b", "platform": "linux", "head": "b" * 40, "qualified": "qb", "cells": {"A1": {"result": "pass"}},
+            "definitions": {"A1": "d1"}})
+        self.assertEqual(R.regressions([*self.records(), again], self.RELEASES), [])
+
     def test_a_result_that_cannot_be_read_is_left_out(self):
         broken = [("cell", {"item": "b", "platform": "linux", "head": "b" * 40, "qualified": "qb", "cells": {"A2": "pass"},
                             "definitions": {}}),

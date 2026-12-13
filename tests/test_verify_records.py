@@ -104,6 +104,21 @@ class NewestTests(unittest.TestCase):
         self.assertIsNone(R.newest([unread]))
 
 
+class InOrderTests(unittest.TestCase):
+    def order(self, *rows):
+        return "".join(r.id for r in R.in_order([Record(i, host, "cell", at, {}) for i, host, at in rows]))
+
+    def test_a_host_keeps_the_order_of_its_file_when_its_clock_goes_back(self):
+        self.assertEqual(self.order(("a", HOST, "T5"), ("b", HOST, "T4"), ("c", HOST, "T5"), ("d", HOST, None)), "abcd")
+
+    def test_the_time_orders_the_records_of_two_hosts(self):
+        self.assertEqual(self.order(("a", HOST, "T2"), ("b", HOST, "T4"), ("c", OTHER, "T1"), ("d", OTHER, "T3")), "cadb")
+
+    def test_a_record_before_a_step_back_takes_the_time_after_it(self):
+        # A clock that was far ahead and was set right leaves its host the newest of nothing.
+        self.assertEqual(self.order(("a", HOST, "T9"), ("b", HOST, "T2"), ("c", OTHER, "T3"), ("d", HOST, "T4")), "abcd")
+
+
 class MachineTests(unittest.TestCase):
     def test_the_machine_is_the_one_of_the_design(self):
         self.assertEqual(STATES, ("planned", "designed", "implementing", "gated", "proving", "ready", "merged", "released", "closed",
