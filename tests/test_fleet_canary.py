@@ -150,6 +150,13 @@ class BinderTests(SkillCase):
         self.bind()
         self.assertEqual(len(self.bound()), 1)
 
+    def test_one_that_passed_is_bound_no_more_when_its_host_is_gone(self):
+        self.bind()
+        self.canary(LINUX, self.merge, "passed")
+        self.verdicts = of(linux="dead")
+        self.bind()
+        self.assertEqual(len(self.bound()), 1)
+
     def test_another_host_after_one_that_marked_the_last_bad(self):
         self.bind()
         self.canary(LINUX, self.merge, "bad", why="x")
