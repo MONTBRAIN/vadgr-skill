@@ -81,6 +81,14 @@ class GuardTests(unittest.TestCase):
         self.assertIn("asks GitHub each time, never a Recorder", doc)
 
 
+class AttemptTests(unittest.TestCase):
+    def test_only_the_first_attempt_is_one(self):
+        self.assertIs(G.first_attempt({"GITHUB_RUN_ATTEMPT": "1"}), True)
+        for env in ({}, {"GITHUB_RUN_ATTEMPT": "2"}, {"GITHUB_RUN_ATTEMPT": ""}, {"GITHUB_RUN_ATTEMPT": "01"}, {"GITHUB_RUN_ATTEMPT": 1}):
+            with self.subTest(env=env):
+                self.assertIs(G.first_attempt(env), False)
+
+
 class MovedTests(unittest.TestCase):
     def test_the_fetch_job_uses_the_guards_own_three_objects(self):
         for name in ("default_branch", "head", "first_attempt_at_tip"):
