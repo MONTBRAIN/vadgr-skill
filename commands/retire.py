@@ -40,7 +40,7 @@ def main(argv: list[str]) -> int:
         print("already retired")
         return H.OK
     body = {"host": args.host, "reason": reason}
-    if body not in [r.body for r in host.ledger.records(host.host_id) if r.kind == "retire-request"]:
+    if body not in [r.body for r in host.ledger.records(host.host_id) if r.kind == "retire-request" and not r.opaque]:
         code = host.add("retire-request", body)
     print(f"asked: the conductor retires {args.host}" if code == H.OK else "asked here; the ledger cannot be reached")
     return code

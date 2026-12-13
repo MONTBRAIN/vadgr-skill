@@ -40,7 +40,7 @@ def register(ledger: Ledger, state: str, reason: str, steps: list[dict]) -> str 
     if state not in STATES:
         raise ValueError(f"{state} is not a setup state")
     wanted = {"setup-steps": {"steps": steps}, "setup": {"state": state, "reason": reason}}
-    latest = {r.kind: r.body for r in ledger.records(ledger.host_id)}
+    latest = {r.kind: r.body for r in ledger.records(ledger.host_id) if not r.opaque}
     for kind, body in wanted.items():
         if latest.get(kind) != body:
             ledger.append(kind, body)

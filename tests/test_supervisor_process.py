@@ -599,6 +599,25 @@ class RunTests(HostCase):
         with self.assertRaises(RuntimeError):
             P.escalate(self.mine, Runner(), "ORG/docs", lambda: datetime.now(timezone.utc))("c", "w")
 
+    def test_an_issue_tried_again_is_no_second_record(self):
+        states = ["refused", "refused", "done", "done"]
+
+        class Runner:
+            def perform(self, *a):
+                return Result(states.pop(0), "HALT", "k")
+
+        def whys():
+            return [r.body["why"] for r in self.mine.records(HOST) if r.kind == "escalation"]
+        write = P.escalate(self.mine, Runner(), "ORG/docs", lambda: datetime.now(timezone.utc))
+        with mock.patch.object(self.mine, "append", side_effect=OSError("no clone")), self.assertRaises(RuntimeError):
+            write("c", "never written")
+        with self.assertRaises(RuntimeError):
+            write("c", "61 s")
+        write("c", "121 s")
+        self.assertEqual(whys(), ["61 s"])
+        write("c", "it came back")
+        self.assertEqual(whys(), ["61 s", "it came back"])
+
     def test_with_no_home_repository_it_is_a_record_alone(self):
         P.escalate(self.mine, None, "", lambda: datetime.now(timezone.utc))("c", "w")
         self.assertEqual(len([r for r in self.mine.records(HOST) if r.kind == "escalation"]), 1)

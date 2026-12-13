@@ -157,5 +157,6 @@ class Hand:
 
     def _no_host(self, one: Asked, records: list[Record]) -> None:
         body = {"what": "no-host", "platform": one.body["platform"], "item": one.body["item"]}
-        if body not in [{k: v for k, v in r.body.items() if k != "lease"} for r in records if r.kind == "judgement"]:
+        if body not in [{k: v for k, v in r.body.items() if k != "lease"} for r in records
+                        if r.kind == "judgement" and not r.opaque]:
             L.conductor_record(self._ledger, "judgement", body)
