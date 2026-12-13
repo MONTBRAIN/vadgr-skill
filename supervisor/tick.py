@@ -94,8 +94,8 @@ def _assignments(s: Session, view: LedgerView) -> list[dict]:
             if b.get("host") == s.host.host_id]
 
 
-def _held(s: Session, view: LedgerView) -> dict[str, int]:
-    return {one["item"]: one["epoch"] for one in _assignments(s, view)}
+def _held(assignments: list[dict]) -> dict[str, int]:
+    return {one["item"]: one["epoch"] for one in assignments}
 
 
 def asked(records: list[Record], host_id: str) -> list[dict]:
@@ -175,7 +175,7 @@ def _charge(s: Session, view: LedgerView, cut_off: bool) -> list[str]:
         if doing is not None:
             most = max(most, doing["until"] - mark["mono"] + s.constants["supervisor_restart_past_declared_s"])
         spent = min(spent, most)
-    held = _held(s, view)
+    held = _held(_assignments(s, view))
     names = set(names) | ({doing["item"]} if doing is not None and doing["item"] in held else set())
     for name in sorted(names & set(held)):
         if int(spent / len(names)) > 0:
@@ -189,10 +189,10 @@ def _set_mark(s: Session, names: list[str], is_open: bool) -> None:
                          "doing": None, "open": is_open})
 
 
-def _limit(s: Session, view: LedgerView) -> None:
+def _limit(s: Session, assignments: list[dict]) -> None:
     """Blocks each item that is over a limit. What cannot be blocked now is tried at the next tick."""
     try:
-        Items(s.home, s.host, s.config).limited(_held(s, view))
+        Items(s.home, s.host, s.config).limited(_held(assignments))
     except (Refused, ValueError, GitError, OSError):
         return
 
@@ -219,7 +219,7 @@ def begin(s: Session) -> dict:
         got["claimed"] = L.claim(s.host.ledger, claimable).value
     view = LedgerView(s.host.ledger.clone, control_branch=s.config.control_branch)
     got["assignments"], names = _assignments(s, view), _charge(s, view, cut_off=True)
-    _limit(s, view)
+    _limit(s, got["assignments"])
     _set_mark(s, names, is_open=True)
     records = view.with_own(s.host.ledger)          # with one of its own whose push failed
     got["asked"] = asked(records, s.host.host_id)

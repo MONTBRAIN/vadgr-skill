@@ -424,6 +424,11 @@ class ChargeTests(TickCase):
             with mock.patch.object(tick, "Items", side_effect=exc):
                 self.assertEqual(self.call("begin")[1]["state"], "go")
 
+    def test_an_item_that_cannot_be_read_keeps_no_other_from_its_limit(self):
+        self.mine.append("item", {"item": "item-1", "epoch": 3, "state": 5})
+        self.mine.append("worked", {"item": "item-2", "epoch": 1, "seconds": 10**6})
+        self.assertEqual([row["item"] for row in self.call("begin")[1]["blocked"]], ["item-2"])
+
     def test_begin_blocks_nothing_that_this_host_has_not_planned(self):
         self.mine.append("worked", {"item": "item-1", "epoch": 3, "seconds": 10**6})
         self.assign(epoch=4)
