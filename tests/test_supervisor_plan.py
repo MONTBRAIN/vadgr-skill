@@ -76,13 +76,19 @@ class AstrayTests(unittest.TestCase):
             self.assertEqual(self.of(gave("vadgr-1.0.0"), at("vadgr-1.0.0", state), released=done), ["vadgr-1.0.0"] if astray else [], state)
         self.assertEqual(self.of(gave("vadgr-1.0.0"), released=done), ["vadgr-1.0.0"])
 
+    def test_one_that_was_blocked_after_its_merge_is_not_astray_when_it_is_released(self):
+        for before, astray in (("merged", []), ("ready", ["vadgr-1.0.0"])):
+            stuck = at("vadgr-1.0.0", "blocked")
+            stuck.body["from"] = before
+            self.assertEqual(self.of(gave("vadgr-1.0.0"), stuck, released=[("vadgr", "1.0.0")]), astray, before)
+
     def test_a_closed_one_is_never_astray(self):
         self.assertEqual(self.of(gave("vadgr-1.0.9", minor="1.0.9"), at("vadgr-1.0.9", "closed", minor="1.0.9")), [])
 
     def test_one_whose_newest_assignment_lost_the_values_is_read_by_the_one_that_has_them(self):
         lost = gave("vadgr-1.0.0", THERE, 2, phase=None, iteration=None, repo="o/vadgr", minor=None)
         (got,) = P.astray([it(9, 1, vadgr=["2.0.0"])], facts(), [gave("vadgr-1.0.0"), lost])
-        self.assertEqual(got, {"item": "vadgr-1.0.0", "host": THERE, "phase": 9, "iteration": 1, "repo": "o/vadgr", "minor": "1.0.0"})
+        self.assertEqual(got, {"item": "vadgr-1.0.0", "phase": 9, "iteration": 1, "repo": "o/vadgr", "minor": "1.0.0"})
 
     def test_one_that_never_had_them_is_not_judged(self):
         self.assertEqual(self.of(gave("item-1", phase=None, iteration=None, minor=None)), [])

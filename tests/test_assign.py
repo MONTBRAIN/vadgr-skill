@@ -15,6 +15,7 @@ from effects.runner import Result
 from gates.desk import Unjudged
 from gates.mode import Now
 from ledger import lease as L
+from ledger.store import PushOutcome
 from supervisor import assign, machine as M, plan as P
 from supervisor.state import State
 from verify.control import RECORDED
@@ -31,7 +32,7 @@ class AssignCase(TokenCase):
     def setUp(self):
         super().setUp()
         self.entry()
-        self.order, self.released, self.unread, self.issues, self.made = [FIRST, SECOND], set(), "", [], "done"
+        self.order, self.released, self.unread, self.issues, self.texts, self.made = [FIRST, SECOND], set(), "", [], [], "done"
         self.lease(holds=True)
         self.admit(self.mine)
         self.set_products()
@@ -39,6 +40,7 @@ class AssignCase(TokenCase):
         class Runner:
             def perform(_, kind, fields, reason, claim):
                 self.issues.append((kind, fields["title"]))
+                self.texts.append(fields["body"])
                 return Result(self.made, "no network", "k")
 
         def current(home, view, api, now):
@@ -123,6 +125,33 @@ class NextTests(AssignCase):
         L.claim(self.joined(OTHER), 1)
         self.assertEqual(self.call()["state"], "refused")
         self.assertEqual(self.bodies("assignment"), [])
+
+    def unpushed(self):
+        """Nothing that this host writes gets out."""
+        return mock.patch.object(type(self.mine), "push", lambda ledger: PushOutcome.PENDING)
+
+    def test_what_was_not_pushed_is_given_to_nobody_else(self):
+        self.admit(self.joined(OTHER))
+        with self.unpushed():
+            self.assertIn("pending", self.call()["why"])
+        got = self.call("--host", OTHER)
+        self.assertEqual((got["item"], got["host"]), ("vadgr-1.1.0", OTHER))
+        self.assertEqual([(b["item"], b["host"]) for b in self.bodies("assignment")], [("vadgr-1.0.0", HOST), ("vadgr-1.1.0", OTHER)])
+
+    def test_it_is_chosen_and_written_under_one_lock(self):
+        hosts, held, opened, minors = [], [], assign.H.opened, P.minors
+
+        def looked(*a):
+            held.append(hosts[-1].ledger.lock._depth)
+            return minors(*a)
+
+        def opening(home):
+            host, code = opened(home)
+            hosts.append(host)
+            return host, code
+        with mock.patch.object(assign.H, "opened", opening), mock.patch.object(assign.P, "minors", looked):
+            self.assertEqual(self.call()["state"], "assigned")
+        self.assertEqual(held, [1])
 
     def test_an_unreachable_ledger_assigns_nothing(self):
         self.remote.rename(self.tmp / "away.git")
@@ -236,15 +265,36 @@ class StoppedTests(AssignCase):
         self.released, self.order = {("vadgr", "1.0.0"), ("vadgr", "1.1.0")}, [FIRST]
         self.call()
         self.assertEqual((len(self.issues), len(set(self.judged()))), (3, 3))
+        # An issue is found again by its text, so another reading on the same day has another one.
+        self.assertEqual(len(set(self.texts)), 3)
 
     def test_an_issue_that_was_not_made_is_tried_again_with_no_second_record(self):
         self.order, self.made = [], "refused"
         for _ in range(2):
             self.assertEqual(self.call()["issue"], "no network")
-        self.assertEqual((len(self.issues), len(self.bodies("escalation")), self.judged()), (2, 1, []))
+        self.assertEqual((len(self.issues), len(set(self.texts)), len(self.bodies("escalation")), self.judged()), (2, 1, 1, []))
+        self.assertIsNone(State(self.home).read(P.READ))          # so `begin` still asks for the reading
         self.made = "done"
         self.assertNotIn("issue", self.call())
         self.assertEqual((len(self.bodies("escalation")), len(self.judged())), (1, 1))
+
+    def test_a_telling_that_was_not_pushed_is_not_told_again(self):
+        self.order = []
+        with mock.patch.object(type(self.mine), "push", lambda ledger: PushOutcome.PENDING):
+            self.assertEqual(self.call()["state"], "refused")
+        self.assertEqual(self.call()["state"], "stopped")
+        self.assertEqual((len(self.issues), len(self.bodies("escalation")), len(self.judged())), (1, 1, 1))
+
+    def test_a_clock_that_is_behind_makes_no_second_record(self):
+        there = self.joined(OTHER)
+        L.claim(there, 1)
+        with mock.patch("verify.records._utc_now", lambda: "2030-01-01T00:00:00Z"):
+            L.conductor_record(there, "judgement", {"what": "plan-stopped", "hash": "another"})
+        L.claim(self.mine, 2)
+        self.order, self.made = [], "refused"
+        for _ in range(2):
+            self.call()
+        self.assertEqual(len(self.bodies("escalation")), 1)
 
     def test_what_another_conductor_told_is_not_told_again(self):
         self.order = []
@@ -282,6 +332,12 @@ class AstrayTests(AssignCase):
         self.order = self.renamed
         self.call()
         self.assertEqual((len(self.issues), len(self.judged())), (2, 3))
+
+    def test_a_hand_over_of_it_is_no_new_telling(self):
+        self.call()
+        L.conductor_record(self.mine, "assignment", {"item": "vadgr-1.0.0", "host": OTHER, "epoch": 2, "repos": []})
+        self.call()
+        self.assertEqual((len(self.issues), len(self.judged())), (1, 1))
 
     def test_the_tick_marks_it_for_its_holder_until_the_row_is_back(self):
         from supervisor import tick
