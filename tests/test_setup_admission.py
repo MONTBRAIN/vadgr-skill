@@ -12,6 +12,7 @@ from tests.test_toolchain import Machine
 
 from commands import setup
 from commands.admission import Outcome
+from ledger.store import LedgerUnreachable
 
 PASS = [Outcome("a", "pass", "", "h1", 3, 12), Outcome("b", "pass", "", "h1", 1, 0)]
 FAIL = [PASS[0], Outcome("b", "fail", "exit 1", "h1", 1, 0)]
@@ -105,12 +106,12 @@ class AdmissionTests(AdmissionCase):
         self.assertEqual([r["body"] for r in self.record() if r["kind"] == "setup"][-1], {"state": "admitted", "reason": "", "answers": named})
         self.assertTrue(self.enabled())
 
-    def test_it_answers_what_was_written_while_the_test_ran(self):
+    def test_it_answers_what_the_conductor_wrote_while_the_test_ran(self):
         led = setup.Ledger(self.tmp / "mac", "vadgr-macos-01", self.url(DOCS))
 
         def during(work, platform, products):
             led.create_or_join(None)
-            retirement(led, "vadgr-win-01")
+            retirement(led, "vadgr-win-01", by="conductor")
             led.push()
             return PASS
         self.admit = during
@@ -118,6 +119,31 @@ class AdmissionTests(AdmissionCase):
         named = [r.id for r in led.records("vadgr-macos-01") if r.kind == "retirement"]
         last = [r["body"] for r in self.record() if r["kind"] == "setup"][-1]
         self.assertEqual((last["state"], last.get("answers"), len(named)), ("admitted", named, 1))
+
+    def test_the_owners_word_while_the_test_ran_holds(self):
+        """It was typed after the owner asked for this admission, so it is the newer one."""
+        self.admitted_by(PASS)
+        led = setup.Ledger(self.tmp / "mac", "vadgr-macos-01", self.url(DOCS))
+        led.create_or_join(None)
+        led.append("retire-request", {"host": "vadgr-win-01", "reason": "before"})
+        led.push()
+        before = [r.id for r in led.records("vadgr-macos-01") if r.kind == "retire-request"]
+
+        def during(work, platform, products):
+            led.append("retire-request", {"host": "vadgr-win-01", "reason": "now"})
+            retirement(led, "vadgr-win-01", by="owner")
+            led.push()
+            return PASS
+        self.admit = during
+        self.run_setup("--readmit")
+        last = [r["body"] for r in self.record() if r["kind"] == "setup"][-1]
+        self.assertEqual((last["state"], last.get("answers")), ("admitted", before))
+
+    def test_a_ledger_that_cannot_be_read_before_the_test_runs_no_cell(self):
+        with mock.patch.object(setup, "_asked", side_effect=LedgerUnreachable("no network")):
+            code, _ = self.admitted_by(PASS)
+        self.assertEqual((code == 0, self.calls, self.enabled()), (False, [], False))
+        self.assertIn("no network", self.reasons(10)[0])
 
     def test_a_plain_run_on_a_retired_host_tests_it_again(self):
         for now, enabled in ((FAIL, False), (PASS, True)):
