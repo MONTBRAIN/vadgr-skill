@@ -213,8 +213,8 @@ class _Fixes:
         return {str(r.body.get("request")): r.body for r in self._records if r.kind == relay.REQUEST and not r.opaque}
 
     def given_up(self) -> list[str]:
-        """The requests that only an item with no number has."""
-        return sorted(name for name in self._requests() if name not in self._held and name in P.in_hand(self._records, set()))
+        """The requests that were given, and that no item has now: it lost its number, or it merged with them open."""
+        return sorted(set(self._requests()) & P.given(self._records) - set(self._held))
 
     def request(self, name: str, repo: str) -> dict:
         asked, full = self._requests().get(name), self._by_name.get(repo)
