@@ -84,13 +84,13 @@ def _item(view, status, name: str) -> Answer:
         return _answer(status, [f"{name} unreadable"], {"item": {"item": name, "unreadable": True}})
     if w is None:
         return _answer(status, [name, "assigned and not planned yet"], {"item": {"item": name, "state": None}})
-    gates, owed = _gates(records, w), [o for o in status.owed if o.item == name]
+    gates, owed, said = _gates(records, w), [o for o in status.owed if o.item == name], []
     try:
         left = set(still_open(records, name))
         found = [r.body for r in findings(records, name) if r.body["finding"] in left]
     except ValueError:
-        found = []
-    unread = [line for line in status.unreadable_owed if line.startswith(f"{name} ")]
+        found, said = [], [f"{name} findings unreadable"]
+    unread = list(dict.fromkeys([line for line in status.unreadable_owed if line.startswith(f"{name} ")] + said))
     held = f"held by {screen.short(w.host)}, epoch {w.epoch}" if w.host else f"held by nobody, epoch {w.epoch}"
     lines = [name, item_line(w), *([w.why] if w.why else []), f"iter {w.iteration}", held, *([f"head {w.head[:12]}"] if w.head else []),
              *(f"gate {g['gate']} {g['result']}: {g['why']}" for g in gates),
