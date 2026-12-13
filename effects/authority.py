@@ -58,7 +58,16 @@ class Authority:
         if (fields["repo"], fields["head"], fields["host"], fields["gate"]) != (
                 found[0]["repo"], found[0]["head"], self._host, found[0]["what"]):
             return "that is not the review that this host was asked for"
-        return None
+        return self._reviewed(fields, found[0]["item"])
+
+    def _reviewed(self, fields: dict, item: str) -> str | None:
+        """What a pull request is told of a review is what this host recorded of it."""
+        mine = [r.body for r in self._view.records(self._host) if r.kind == "gate" and not r.opaque
+                and (r.body.get("item"), r.body.get("gate"), r.body.get("head")) == (item, fields["gate"], fields["head"])]
+        if mine and (mine[-1].get("result"), mine[-1].get("why"), mine[-1].get("model")) == (
+                "pass", f"{fields['findings']} findings", fields["model"]):
+            return None
+        return "this host has no record of that review with that count of findings and that model"
 
     def _assignment(self, kind: str, fields: dict, item: Any, epoch: Any) -> str | None:
         newest: list[dict] = []
@@ -86,7 +95,7 @@ class Authority:
             return f"{branch} is not a branch of this host"
         if fields.get("host", self._host) != self._host:
             return "a review is in the name of its own host"
-        return None
+        return self._reviewed(fields, item) if kind == "submit-review" else None
 
     def _iteration_branch(self, kind: str, fields: dict, item: str, epoch: int) -> str | None:
         """None when the branch is the one the item's record names, in a repository of its assignment,

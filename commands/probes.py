@@ -160,7 +160,7 @@ def fable(run: Run, empty: str | None = None) -> Probe:
     obj = _object(call.out) or {}
     used = obj.get("modelUsage")
     if call.code != 0 or obj.get("is_error") is not False or not isinstance(used, dict):
-        return Probe("fail", "the model service gave no answer")
+        return Probe("fail", "this login gets no answer from Fable")
     if len(used) != 1 or not MODEL.fullmatch(next(iter(used))):
         return Probe("fail", "this login cannot use Fable")
     return Probe("pass", "")

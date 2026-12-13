@@ -177,7 +177,7 @@ class AgentTests(unittest.TestCase):
 
 
 class FableTests(unittest.TestCase):
-    NO, OFF = "the model service gave no answer", "this login cannot use Fable"
+    NO, OFF = "this login gets no answer from Fable", "this login cannot use Fable"
 
     def test_exactly_one_fable_model_passes(self):
         for used, why in (({"claude-fable-5-2": {}}, ""), ({"claude-opus-5-5": {}}, self.OFF), ({}, self.OFF),

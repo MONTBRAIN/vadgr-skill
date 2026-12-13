@@ -490,8 +490,9 @@ class StatusScreenTests(unittest.TestCase):
         self.assertGreater(shown.index("review item-1 #7 error: time"), next(n for n, line in enumerate(shown) if line.startswith("win-01")))
 
     def test_many_leave_room_for_the_hosts(self):
-        bare, shown = self.shown(0), self.shown(9)
+        shown = self.shown(9)
         reviews = [line for line in shown if "review" in line]
         self.assertEqual(reviews, ["review item-1 #7 error: time", "review item-2 #7 error: time", "+7 reviews"])
-        # The records give their host an age, so only the names of the other lines are compared.
-        self.assertEqual([line.split()[0] for line in shown if line not in reviews], [line.split()[0] for line in bare])
+        # Nine items are open too, so the hosts are one line for each machine, and none is cut.
+        self.assertEqual([line.split()[0] for line in shown if " admitted, " in line], ["m1", "m2"])
+        self.assertLessEqual(len(shown), 15)

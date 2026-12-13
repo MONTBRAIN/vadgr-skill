@@ -59,8 +59,13 @@ class Children:
         return "; ".join(left) or None
 
     def _over(self, entry: Entry, state: str) -> None:
-        # It is over, so its transcript is whole. One that was never listed did nothing to read.
-        by = [] if entry.session_id is None else models(self._home, entry.session_id)
+        # Only now is its transcript whole. Whatever is wrong with that, the child is over.
+        by = None
+        if entry.kind == "review":
+            try:
+                by = [] if entry.session_id is None else models(self._home, entry.session_id)
+            except MemoryError:         # one line can be of any length
+                pass
         self._state.write(f"{OUTCOMES}/{entry.token}", {"schema": 1, "state": state, "models": by})
         self._sessions.close(entry)
         self._since.pop(entry.token, None)
