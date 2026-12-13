@@ -44,13 +44,18 @@ def head(ask: Callable, full: str, branch: str) -> str:
     return sha
 
 
+def first_attempt(env: Mapping[str, str]) -> bool:
+    """Whether this is the run's first attempt: the half of the check that asks GitHub nothing."""
+    return env.get("GITHUB_RUN_ATTEMPT") == "1"
+
+
 def first_attempt_at_tip(env: Mapping[str, str], ask: Callable[[str], Any]) -> bool:
     """Whether this is the run's first attempt and its commit is the documents' default-branch tip.
     The fetch job calls it first, and the act job's guard before each write. Not the first attempt
     asks nothing. The guard must give it an `ask` that asks GitHub each time, never a Recorder: a
     Recorder answers a path it has asked from memory, so a tip that moved after the fetch would
     still read as the tip."""
-    if env.get("GITHUB_RUN_ATTEMPT") != "1":
+    if not first_attempt(env):
         return False
     docs, sha = env.get("GITHUB_REPOSITORY"), env.get("GITHUB_SHA")
     if type(docs) is not str or not api.REPOSITORY.fullmatch(docs):

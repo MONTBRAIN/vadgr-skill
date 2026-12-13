@@ -115,12 +115,13 @@ def _ok(answer: Any, path: str) -> Any:
     return answer.body
 
 
-class _Job:
+class Job:
     def __init__(self, rec: Recorder, docs: str):
         self.rec, self.docs = rec, docs
         self.branch: dict[str, str] = {docs: default_branch(rec.ask, docs)}
         self.tip: dict[str, str] = {docs: head(rec.ask, docs, self.branch[docs])}
         self.got: set[tuple[str, str]] = set()        # (repository, blob id) of every blob read
+        self.pulls: list[pulls.Pull] = []
 
     # -- trees ----------------------------------------------------------------------------------
 
@@ -175,6 +176,7 @@ class _Job:
         if problems or found is None or reasons:
             raise ValueError("the owner's files refuse: " + "; ".join(problems + reasons))
         self.constants, self.settings, self.machine = constants, found, hosts["machine_account"]
+        self.owner_files = files
         self.names = {full: name for name, full in constants["repositories"].items()}
 
     def repositories(self) -> None:
@@ -196,12 +198,13 @@ class _Job:
     # -- the pull requests ----------------------------------------------------------------------
 
     def considered(self) -> list[tuple[str, int, str]]:
-        found = []
+        self.pulls = []
         for full in (self.docs, self.skill, *self.products):
             base = self.branch[full]
             rows = self.rec.listed(f"repos/{full}/pulls?state=open&base={base}&sort=created&direction=asc&")
-            found += [(full, number, head) for number, head, _ in pulls.considered(rows, self.machine, base)]
-        return found
+            self.pulls += [pulls.Pull(full, number, head, ref, len(self.pulls) + n)
+                           for n, (number, head, ref) in enumerate(pulls.considered(rows, self.machine, base))]
+        return [(p.repo, p.number, p.head) for p in self.pulls]
 
     def cut(self, path: str, field: str | None = None) -> None:
         """Pages of a list to a short page; past page 20 a list read by a field, of check runs or of
@@ -349,7 +352,7 @@ def fetch(env: Mapping[str, str], store: Path, now: str, get: Callable = api.get
     if not _RUN_ID.fullmatch(env.get("GITHUB_RUN_ID") or ""):
         raise ValueError("GITHUB_RUN_ID is not a whole number")
     docs = env["GITHUB_REPOSITORY"]
-    job = _Job(rec, docs)
+    job = Job(rec, docs)
     job.control()
     job.repositories()
     job.ledger()
