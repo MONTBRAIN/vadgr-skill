@@ -11,9 +11,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from commands import host as H  # noqa: E402
+from commands.gone import retired  # noqa: E402
 from commands.screen import ago, ascii_only  # noqa: E402
 from commands.view import LedgerView  # noqa: E402
-from fleet.gone import retired  # noqa: E402
 from ledger.store import LedgerUnreachable  # noqa: E402
 from supervisor.blocked import blocked, next_look  # noqa: E402
 from supervisor.config import read_config  # noqa: E402

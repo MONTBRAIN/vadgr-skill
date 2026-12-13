@@ -105,6 +105,21 @@ class AdmissionTests(AdmissionCase):
         self.assertEqual([r["body"] for r in self.record() if r["kind"] == "setup"][-1], {"state": "admitted", "reason": "", "answers": named})
         self.assertTrue(self.enabled())
 
+    def test_a_plain_run_on_a_retired_host_tests_it_again(self):
+        for now, enabled in ((FAIL, False), (PASS, True)):
+            with self.subTest(enabled=enabled):
+                self.admitted_by(PASS, "--readmit")
+                led = setup.Ledger(self.tmp / f"mac-{enabled}", "vadgr-macos-01", self.url(DOCS))
+                led.create_or_join(None)
+                retirement(led, "vadgr-win-01")
+                led.push()
+                named = next(r.id for r in led.records("vadgr-macos-01") if r.kind == "retirement")
+                self.calls.clear()
+                self.admitted_by(now)
+                self.assertEqual((bool(self.calls), self.enabled()), (True, enabled))
+                last = [r["body"] for r in self.record() if r["kind"] == "setup"][-1]
+                self.assertEqual(named in last.get("answers", []), enabled)
+
     def test_readmit_on_a_machine_that_is_now_refused_leaves_it_not_enabled(self):
         self.admitted_by(PASS)
         self.machine.github.scopes = "repo"

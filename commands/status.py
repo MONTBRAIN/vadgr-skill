@@ -11,10 +11,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from commands import expiry, screen, work  # noqa: E402
+from commands.gone import retired  # noqa: E402
 from commands.level import ceiling_words  # noqa: E402
 from commands.view import Halt  # noqa: E402
 from commands.views import blocked, item_words, named_thing, owed_line, owed_rows, owes_in  # noqa: E402
-from fleet.gone import retired  # noqa: E402
 from gates.lessons import still_open  # noqa: E402
 from gates.reviewed import lines as review_lines  # noqa: E402
 from supervisor import blocked as waiting, hosted  # noqa: E402

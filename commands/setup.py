@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -16,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from commands import (admission, check, clones, connectors, expiry, identity, machine_lock, probes,  # noqa: E402
                       protections, register, toolchain)
+from commands.gone import ENABLED_FILE, RETIRED, named_out, out_here  # noqa: E402
 from commands.identity import os_hostname  # noqa: E402
 from commands.machine_lock import host_platform  # noqa: E402
 from commands.probes import run_tool  # noqa: E402
@@ -30,7 +32,6 @@ from ledger import gitcmd  # noqa: E402
 from effects.hook import settings  # noqa: E402
 from commands.launch import supervise  # noqa: E402
 from revival.units import Unit, copy_app, first_pair, keep_path, link_skill  # noqa: E402
-from fleet.gone import ENABLED_FILE, named_out  # noqa: E402
 from supervisor.pairs import PairStore, SkillClone  # noqa: E402
 from supervisor.config import write_config  # noqa: E402
 
@@ -147,7 +148,16 @@ def _written(write: Callable[[], str | None]) -> str | None:
         return f"the ledger cannot be written: {exc}"
 
 
+def _is_retired(context: Context) -> bool:
+    """By the ledger as it is now. A fetch that fails is told by the record that this step writes."""
+    with contextlib.suppress(LedgerUnreachable, gitcmd.GitError, OSError):
+        LedgerView(context.ledger.clone, control_branch=context.view.control_branch).refresh()
+    return out_here(context.ledger) == RETIRED
+
+
 def _register(context: Context) -> Result:
+    if _is_retired(context):
+        (context.home / ENABLED_FILE).unlink(missing_ok=True)     # that admission is over: the test runs again
     steps = [_plain(r) for r in context.results]
     waits = [r for r in context.results if r.state == BLOCKED]
     if (context.home / ENABLED_FILE).exists():

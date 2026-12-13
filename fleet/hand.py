@@ -5,8 +5,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Callable
 
+from commands.gone import answered, retired
 from commands.view import LedgerView
-from fleet.gone import answered, retired
 from fleet.judge import newest, since
 from fleet.verdicts import Verdict
 from gates.items import current

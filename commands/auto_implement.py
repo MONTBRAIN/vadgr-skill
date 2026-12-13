@@ -10,9 +10,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from commands import host as H  # noqa: E402
+from commands.gone import ENABLED_FILE, OFF_MAP, out_here  # noqa: E402
 from commands.launch import supervise  # noqa: E402
 from commands.resume import finish  # noqa: E402
-from fleet.gone import ENABLED_FILE, OFF_MAP, out_here  # noqa: E402
 from supervisor.preflight import NOT_ENABLED, held_stop  # noqa: E402
 
 

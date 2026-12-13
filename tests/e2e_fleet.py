@@ -16,10 +16,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from commands.gone import RETIRED, named_out  # noqa: E402
 from commands.register import heartbeat  # noqa: E402
 from commands.view import LedgerView  # noqa: E402
 from effects.authority import Authority, work_claim  # noqa: E402
-from fleet.gone import RETIRED, named_out  # noqa: E402
 from ledger import lease as L  # noqa: E402
 from ledger.records import Lease  # noqa: E402
 from ledger.store import Ledger  # noqa: E402

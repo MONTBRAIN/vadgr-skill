@@ -36,6 +36,9 @@ class FakeView:
     def records(self, host_id):
         return self._records.get(host_id, [])
 
+    def all_records(self):
+        return [r for rows in self._records.values() for r in rows]
+
     def fetched_at(self):
         return NOW
 

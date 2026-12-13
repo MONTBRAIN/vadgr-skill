@@ -8,7 +8,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from fleet.gone import OFF_MAP, out_here
+from commands.gone import OFF_MAP, out_here
 from ledger import gitcmd
 from ledger.store import Ledger, PushOutcome
 
