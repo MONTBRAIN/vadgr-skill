@@ -171,6 +171,18 @@ class BinderTests(SkillCase):
         self.bind(6000)
         self.assertEqual(len(self.bound()), 1)
 
+    def test_each_dead_one_has_a_time_of_its_own(self):
+        self.bind()
+        self.verdicts = of(linux="dead")
+        self.bind()
+        self.bind(6000)
+        three = self.merged("three")
+        self.bind()
+        self.verdicts = of(linux="dead", macos="dead")
+        self.bind()
+        self.bind(6000)
+        self.assertEqual(self.bound(), [(self.merge, LINUX), (three, MAC)])
+
     def test_a_newer_one_waits_for_no_dead_host(self):
         self.bind()
         self.verdicts = of(linux="dead")
