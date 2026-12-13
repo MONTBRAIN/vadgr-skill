@@ -72,6 +72,7 @@ class ItemFileTests(unittest.TestCase):
                "obligations/cells.py": ("record", "approve", "own-cells", "every-platform", "closing-passes", "evidence"),
                "obligations/handoff.py": ("open", "request", "collect"), "obligations/archive.py": (), "obligations/owed.py": (),
                "gates/repo.py": (), "gates/plan.py": (), "gates/delivery.py": (), "phone/use.py": (),
+               "commands/heavy.py": ("take", "release"),
                "supervisor/ask.py": ("effect", "effects", "effect-done", "effect-answer"), "supervisor/work.py": ("open", "inherit"),
                "fleet/relay.py": ("add", "requests", "answered"), "gates/lessons.py": ("add", "encode", "list")}
 
@@ -87,7 +88,7 @@ class ItemFileTests(unittest.TestCase):
         self.assertIn("SKILL/ITEM.md", (SKILL / "SKILL.md").read_text(encoding="utf-8"))
 
     def test_it_names_every_script_and_no_other(self):
-        self.assertEqual(set(re.findall(r"SKILL/((?:gates|obligations|phone|supervisor|fleet)/[a-z_]+\.py)", self.text)), set(self.SCRIPTS))
+        self.assertEqual(set(re.findall(r"SKILL/((?:gates|obligations|phone|supervisor|fleet|commands|effects)/[a-z_]+\.py)", self.text)), set(self.SCRIPTS))
 
     def test_every_call_and_every_flag_is_one_that_a_script_knows(self):
         helps = ""
