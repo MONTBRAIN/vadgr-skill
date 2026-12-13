@@ -143,7 +143,7 @@ def owner_of(view: LedgerView) -> str:
 
 def issue(runner: Runner, host_id: str, home_repo: str, owner: str, condition: str, why: str, of: str) -> None:
     """One for each host, condition and `of`, whatever the reason says by now."""
-    body = f"`{condition}` on `{host_id}`, {of}.\n\n" + textwrap.indent(why[:_REASON], "    ", lambda line: True) \
+    body = f"`{condition}` on `{host_id}`, {of}.\n\n" + textwrap.indent(why[:_REASON], "    ") \
         + "\n\nThis is a report, and nothing waits for an answer: what the host did is in its ledger. " \
           "`/vadgr status` names what only you can do."
     result = runner.perform("issue", {"repo": home_repo, "label": LABEL, "title": f"{host_id}: {condition}", "of": of,
