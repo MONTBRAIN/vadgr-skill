@@ -93,13 +93,15 @@ def parse_lines(text: str) -> list[Record]:
 
 def in_order(records: list[Record]) -> list[Record]:
     """The oldest first. Those of one host keep the order of its file, whatever its clock did
-    between them; a time only places them among those of the other hosts."""
-    reached: dict[str | None, str] = {}
+    between them. A time only places them among those of the other hosts, and where a clock went
+    back, the later record tells the time: the ones before it are no newer than that."""
+    least: dict[str | None, str] = {}
     timed = []
-    for r in records:
-        reached[r.host] = max(reached.get(r.host, ""), r.at or "")
-        timed.append((reached[r.host], r))
-    return [r for _, r in sorted(timed, key=lambda one: one[0])]
+    for r in reversed(records):
+        at = r.at or ""
+        least[r.host] = min(least.get(r.host, at), at)
+        timed.append((least[r.host], r))
+    return [r for _, r in sorted(reversed(timed), key=lambda one: one[0])]
 
 
 # -- the brake that conductors record ---------------------------------------------------
