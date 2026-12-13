@@ -425,4 +425,5 @@ class StatusScreenTests(unittest.TestCase):
         bare, shown = self.shown(0), self.shown(9)
         reviews = [line for line in shown if "review" in line]
         self.assertEqual(reviews, ["review item-1 error: time", "review item-2 error: time", "+7 reviews"])
-        self.assertEqual([line for line in shown if line not in reviews], bare)
+        # The records give their host an age, so only the names of the other lines are compared.
+        self.assertEqual([line.split()[0] for line in shown if line not in reviews], [line.split()[0] for line in bare])
