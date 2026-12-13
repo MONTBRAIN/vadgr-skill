@@ -391,6 +391,7 @@ class ChargeTests(TickCase):
         self.assertEqual(len(self.worked()), 1)
         self.call("begin")
         self.assertEqual([r.body["from"] for r in self.mine.records(HOST) if r.kind == "item" and r.body["state"] == "blocked"], ["implementing"])
+        self.assertEqual(sum(r.kind == "look" for r in self.mine.records(HOST)), 1)
 
     def test_a_session_killed_between_the_charge_and_the_mark_charges_once(self):
         self.call("begin")
