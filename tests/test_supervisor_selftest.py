@@ -102,13 +102,14 @@ class SelfTestTests(SelfTestCase):
             self.fails("there is none")
 
     def test_the_control_files_and_the_lease(self):
-        self.owner_writes("constants.json", "{}", "torn")
-        self.fails("constants.json")
-        self.owner_writes("constants.json", json.dumps(full_constants()), "again")
         with mock.patch.object(selftest.LedgerView, "lease", lambda _: None):
             self.fails("lease")
         with mock.patch.object(selftest.LedgerView, "host_map", lambda _: None):
             self.assertIn("host map", self.made().reads())
+
+    def test_constants_of_another_commit_are_no_fault_of_this_one(self):
+        self.owner_writes("constants.json", json.dumps({**full_constants(), "one_more": 1}), "before its commit")
+        self.assertEqual(self.call("begin")[1]["state"], "go")
 
     def made(self):
         session = tick.Session(self.home, self.nonce, TOKEN, tick.H.opened(self.home)[0], tick.read_config(self.home), {})
@@ -143,6 +144,12 @@ class SelfTestTests(SelfTestCase):
             names = iter([None, held.holder])
             with mock.patch.object(selftest, "read_holder", lambda home: next(names)):
                 self.assertIsNone(self.made().lock())
+        answers = [OSError("no answer in 30 s"), True]
+        with mock.patch.object(selftest.MachineLock, "acquire", mock.Mock(side_effect=answers)), mock.patch.object(selftest, "sleep"), \
+                mock.patch.object(selftest.MachineLock, "release"):
+            self.assertIsNone(self.made().lock())
+        with mock.patch.object(selftest.MachineLock, "acquire", mock.Mock(side_effect=OSError("no answer"))), mock.patch.object(selftest, "sleep"):
+            self.assertIn("no answer", self.made().lock())
 
     def test_the_lock_is_free_after_it(self):
         if PLATFORM == "wsl":
@@ -176,11 +183,22 @@ class SelfTestTests(SelfTestCase):
         clock = [1000.0]
         with mock.patch.object(selftest, "monotonic", lambda: clock[0]):
             test = self.made()
-            self.assertEqual(test._left(), 480)
-            clock[0] += 470
+            self.assertEqual(test._left(), 300)
+            clock[0] += 290
             self.assertEqual(test._left(), 10)
             clock[0] += 100
             self.assertEqual(test._left(), 1)
+
+    def test_a_git_call_has_no_more_than_what_is_left(self):
+        clock, seen = [1000.0], []
+        with mock.patch.object(selftest, "monotonic", lambda: clock[0]):
+            test = self.made()
+            with mock.patch.object(selftest.LedgerView, "refresh", lambda view: seen.append(view.call_timeout_s)):
+                self.view().refresh()
+                for later in (0, 250):
+                    clock[0] += later
+                    test.reads()
+        self.assertEqual(seen[-2:], [120, 50])
 
     def test_a_session_that_runs_from_elsewhere_tests_nothing(self):
         with mock.patch.object(tick, "SKILL", REAL):
@@ -201,10 +219,10 @@ class BeginTests(SelfTestCase):
             self.assertEqual(self.call("begin")[1]["code"], 7)
         self.assertEqual(self.rows(), [])
 
-    def test_a_push_that_conflicts_is_a_failure(self):
-        with mock.patch.object(type(self.mine), "push", lambda _: PushOutcome.UNEXPECTED_CONFLICT):
-            got = self.call("begin")[1]
-        self.assertEqual((got["code"], "push" in got["why"]), (1, True))
+    def test_a_push_that_conflicts_is_no_fault_of_the_commit(self):
+        for outcome in (PushOutcome.UNEXPECTED_CONFLICT, PushOutcome.LEASE_LOST):
+            with mock.patch.object(type(self.mine), "push", lambda _: outcome):
+                self.assertEqual(self.call("begin")[1]["code"], 7, outcome)
 
     def test_it_is_asked_before_the_first_tick_alone(self):
         with mock.patch.object(tick.selftest, "run", mock.Mock(return_value=None)) as asked:

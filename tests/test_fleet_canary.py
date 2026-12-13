@@ -124,19 +124,60 @@ class BinderTests(SkillCase):
         self.assertEqual(len(self.bound()), 1)
         self.now = NOW + timedelta(seconds=86400)
         self.bind()
-        self.assertEqual(self.bound()[1:], [(three, LINUX)])
+        self.assertEqual(self.bound()[1:], [(three, MAC)])          # the one that said nothing comes last
         four = self.merged("four")
         self.bind()
         self.assertEqual(len(self.bound()), 2)
-        self.canary(LINUX, three, "passed")
+        self.canary(MAC, three, "passed")
         self.bind()
-        self.assertEqual(self.bound()[2:], [(four, LINUX)])
+        self.assertEqual(self.bound()[2:], [(four, MAC)])
 
-    def test_the_newest_one_stays_with_its_host_after_the_window(self):
+    def test_the_newest_one_goes_to_another_host_after_a_window_with_no_result(self):
         self.bind()
-        self.now = NOW + timedelta(seconds=200000)
+        for seconds, want in ((86399, [LINUX]), (86400, [LINUX, MAC]), (86400 + 86399, [LINUX, MAC]), (2 * 86400, [LINUX, MAC, LINUX])):
+            self.now = NOW + timedelta(seconds=seconds)
+            self.bind()
+            self.assertEqual(self.bound(), [(self.merge, h) for h in want], seconds)
+
+    def test_a_date_that_cannot_be_read_is_a_window_that_is_over(self):
+        L.conductor_record(self.mine, "judgement", {"what": "canary", "commit": self.merge, "host": LINUX, "date": "soon"})
         self.bind()
+        self.assertEqual([h for _, h in self.bound()], [LINUX, MAC])
+
+    def test_one_that_died_with_it_has_the_time_to_come_back_and_say_it_is_bad(self):
+        # Three failed starts, each after a hang and a firing.
+        for word in ("dead", "hiding"):
+            commit = self.merged(word)
+            self.verdicts = of()
+            self.bind()
+            before = len(self.bound())
+            self.verdicts = of(linux=word)
+            self.bind()
+            self.bind(6299)
+            self.assertEqual(len(self.bound()), before, word)
+            self.bind(120)
+            self.assertEqual(self.bound()[before:], [(commit, MAC)], word)
+            self.canary(MAC, commit, "passed")
+
+    def test_the_time_of_a_dead_one_begins_again_when_it_was_back(self):
+        self.bind()
+        for later in (120, 6000):
+            self.verdicts = of(linux="dead")
+            self.bind(later)
+            self.verdicts = of(linux="stuck")
+            self.bind()
+        self.verdicts = of(linux="dead")
+        self.bind()
+        self.bind(6000)
         self.assertEqual(len(self.bound()), 1)
+
+    def test_a_newer_one_waits_for_no_dead_host(self):
+        self.bind()
+        self.verdicts = of(linux="dead")
+        self.bind()
+        three = self.merged("three")
+        self.bind()
+        self.assertEqual(self.bound()[1:], [(three, MAC)])
 
     def test_one_that_a_host_took_by_itself_is_waited_for_too(self):
         self.canary(MAC, self.merge, "taken", date="2026-12-13T11:00:00Z")
@@ -171,7 +212,7 @@ class BinderTests(SkillCase):
         self.assertEqual(self.bound()[1:], [(three, MAC)])
 
     def test_another_host_when_the_canary_can_count_no_more(self):
-        changes = [lambda: setattr(self, "verdicts", of(linux="dead")),
+        changes = [lambda: self.say(LINUX, "stop", {"stop": "owner", "state": "set", "until": None, "reason": "x"}),
                    lambda: self.say(MAC, "stop", {"stop": "owner", "state": "set", "until": None, "reason": "x"}),
                    lambda: self.owner_writes("skill-pin", json.dumps({"schema": 1, "every": None, "hosts": {WIN: self.one}}), "pin"),
                    lambda: L.conductor_record(self.mine, "retirement", {"host": WSL, "reason": "x", "by": "owner"})]
