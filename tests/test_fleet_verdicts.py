@@ -94,6 +94,12 @@ class OwesTests(unittest.TestCase):
         for state, want in (("blocked", False), ("implementing", True), ("ready", True)):
             self.assertEqual(self.owes(self.assigned(), self.item(state), found), want, state)
 
+    def test_what_was_asked_for_a_blocked_item_is_not_owed(self):
+        # No new head comes, so a part that failed would be run for ever, or its host would look dead.
+        failed = self.result(MAC, "A", "macos", "fail")
+        for state, want in (("blocked", False), ("proving", True)):
+            self.assertEqual(self.owes(self.assigned(), self.item(state), self.obligation(MAC), failed, host=MAC), want, state)
+
     def test_one_that_is_assigned_and_not_planned(self):
         self.assertTrue(self.owes(self.assigned()))
 

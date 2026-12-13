@@ -218,6 +218,19 @@ class TickTests(HandoffCase):
         self.assertEqual({(r["what"], r["item"]) for r in got}, {("cells", "item-1"), ("code-review", "item-1")})
         self.assertEqual({r["id"] for r in got}, {r["id"] for r in self.mac.open()})
 
+    def test_what_was_asked_for_a_blocked_item_is_no_next_action(self):
+        self.owes()
+        self.mine.append("item", {"item": "item-1", "epoch": 4, "state": "blocked", "head": self.head, "from": "proving", "why": "w",
+                                  "phase": 0, "iteration": 14, "repo": REPO, "minor": self.minor})
+        self.mine.push()
+        view = LedgerView(self.mac.home / "ledger")
+        view.refresh()
+        self.assertEqual(tick.asked(view.all_records(), MAC), [])
+        # What it blocked itself keeps its row: the request is named there once the item goes on.
+        stuck = {(r.body["item"], "macos", part) for r in view.all_records() if r.kind == "obligation" for part in r.body["parts"]}
+        with mock.patch.object(tick, "parts", lambda _: {part: mock.Mock(host=MAC) for part in stuck}):
+            self.assertEqual([(a["left"], bool(a["blocked"])) for a in tick.asked(view.all_records(), MAC)], [([], True)])
+
     def test_a_record_that_cannot_be_read_is_told_and_does_not_end_the_tick(self):
         self.mine.append("obligation", {"item": "item-1", "host": MAC, "epoch": 4})
         self.mine.push()
