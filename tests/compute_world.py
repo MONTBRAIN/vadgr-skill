@@ -219,7 +219,8 @@ class World:
 
     def passed(self, clone: Clone, tip: str, head: str, evidence_at: tuple | None, verdict_: str = "pass") -> list:
         diff, evidence = self.digests(clone, tip, head, evidence_at)
-        summary = verdict(Verdict(verdict_, "a-model", diff, evidence, "9" * 64))
+        summary = verdict(Verdict(verdict_, "claude-fable-5-2", diff, evidence, "9" * 64,
+                                  ("diff",) if verdict_ == "fail" else ()))
         return [check_run("test", 1, head), check_run("review", APP, head, "success" if verdict_ == "pass" else "failure",
                                                       summary, id_=2)]
 

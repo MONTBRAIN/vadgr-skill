@@ -178,12 +178,12 @@ class RunTests(ComputeCase):
         other = json.loads(owner_files()["authority/settings.json"])
         other["docs"] = "ORG/elsewhere"
         self.control(**{"authority/settings.json": json.dumps(other)})
-        original = F._Job.repositories
+        original = F.Job.repositories
 
         def unchecked(job):
             job.settings = {**job.settings, "docs": DOCS}
             original(job)
-        with mock.patch.object(F._Job, "repositories", unchecked):
+        with mock.patch.object(F.Job, "repositories", unchecked):
             record = self.record()
         with self.assertRaisesRegex(ValueError, "other documents"):
             read_run(record)
@@ -332,7 +332,7 @@ class GateTests(ComputeCase):
     def test_a_review_of_another_diff_waits(self):
         runs = self.gh.checks[f"repos/{VADGR}/commits/{self.w.head}/check-runs?"]
         said = json.loads(runs[1]["output"]["summary"])
-        runs[1]["output"]["summary"] = verdict(Verdict("pass", "a-model", "5" * 64, said["evidence"], said["manifest"]))
+        runs[1]["output"]["summary"] = verdict(Verdict("pass", "claude-fable-5-2", "5" * 64, said["evidence"], said["manifest"]))
         d = self.decided()
         self.assertIn(["review", "wait", "the review is of another diff"], self.findings(d, VADGR, 5))
 
@@ -893,7 +893,7 @@ class PureTests(unittest.TestCase):
                 files[path.relative_to(SKILL_ROOT).as_posix()] = File("100644", data, blob(data))
         found_roots, refused = roots(files, [], ["verify/", "oracle/"])
         self.assertEqual(refused, [])
-        found = closure(files, found_roots, {}, full_constants()["python"], Allow())
+        found = closure(files, found_roots, {}, full_constants()["python"], Allow(tools=frozenset({"claude"})))
         self.assertEqual(found.refused, [])
         self.assertTrue(all(p.startswith(("verify/", "oracle/")) for p in found.files))
         self.assertIn("verify/compute.py", found.files)

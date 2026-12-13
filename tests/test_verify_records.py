@@ -6,6 +6,7 @@ import subprocess
 import sys
 import unittest
 
+from tests.reviewing_workflow import ENTRIES as REVIEW
 from tests.support import SKILL_ROOT
 from tests.test_effects_run import HOST, OTHER, REPO
 from tests.test_oracle_brake import brake_record
@@ -255,6 +256,7 @@ class PureTests(unittest.TestCase):
 
     def test_the_closure_of_set_one_with_the_live_constants_stays_in_it_and_refuses_nothing(self):
         constants = json.loads(LIVE.read_text(encoding="utf-8"))
+        constants["script_tools"] = constants["script_tools"] + REVIEW["script_tools"]
         listed = subprocess.run(["git", "ls-files", "-s", "-z"], cwd=SKILL_ROOT, capture_output=True, check=True).stdout
         files = {}
         for row in filter(None, listed.split(b"\0")):

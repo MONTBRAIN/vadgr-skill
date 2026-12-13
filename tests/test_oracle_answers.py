@@ -194,7 +194,8 @@ class PureTests(unittest.TestCase):
         files = self.tracked()
         found_roots, refused = roots(files, [], ["verify/", "oracle/"])
         self.assertEqual(refused, [])
-        found = closure(files, found_roots, {}, f"{sys.version_info[0]}.{sys.version_info[1]}", Allow())
+        found = closure(files, found_roots, {}, f"{sys.version_info[0]}.{sys.version_info[1]}",
+                        Allow(tools=frozenset({"claude"})))
         self.assertEqual([p for p in found.files if not p.startswith(("verify/", "oracle/"))], [])
         self.assertEqual(found.refused, [])
 

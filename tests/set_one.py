@@ -24,6 +24,7 @@ SET_ONE = {
     "workflow_migration": {},
     "gate_repository": "vadgr-skill",
     "decision_register": {"repo": "vadgr-docs", "path": "PLANS.md", "heading": "# Decisions"},
+    "review_tool": {"version": "2.1.346", "sha256": "0" * 64},
     "plan": {"repo": "vadgr-docs", "plans": "PLANS.md", "progress": "PROGRESS.md"},
 }
 

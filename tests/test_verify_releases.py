@@ -632,7 +632,7 @@ class RerunCapTests(ReleaseCase):
         self.assertEqual(len(self.decided().reruns), 1)
         path = f"repos/{VADGR}/commits/{self.w.head}/check-runs?"
         review = next(c for c in self.gh.checks[path] if c["name"] == "review")
-        failed = read_verdict(review["output"]["summary"])._replace(verdict="fail")
+        failed = read_verdict(review["output"]["summary"])._replace(verdict="fail", on=("diff",))
         self.gh.checks[path] = [c for c in self.gh.checks[path] if c is not review] + [
             {**review, "conclusion": "failure", "output": {**review["output"], "summary": dump_verdict(failed)}}]
         d = self.decided()
