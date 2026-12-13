@@ -34,10 +34,20 @@ def rec(part="A", platform="windows", result="pass", q="q1", head="h1", at="2026
 
 class StateTests(unittest.TestCase):
     def test_the_newest_result_of_a_part_counts(self):
-        rows = [rec(at="2026-12-01T00:00:02Z", result="fail"), rec(at="2026-12-01T00:00:01Z")]
+        rows = [rec(at="2026-12-01T00:00:02Z", result="fail"), rec(at="2026-12-01T00:00:01Z", host=BUILDER)]
         self.assertEqual(C.newest_results(rows, "item-1", "windows", "q1")["A"]["result"], "fail")
         self.assertEqual(C.unproved(parse(BOOK), rows, "item-1", "windows", "q1", ["A"]), ["A"])
         self.assertEqual(C.unproved(parse(BOOK), rows[1:], "item-1", "windows", "q1", ["A"]), [])
+
+    def test_a_clock_that_goes_back_makes_no_result_of_a_host_older(self):
+        rows = [rec(at="2026-12-01T00:00:02Z"), rec(at="2026-12-01T00:00:01Z", result="fail")]
+        self.assertEqual(C.unproved(parse(BOOK), rows, "item-1", "windows", "q1", ["A"]), ["A"])
+        self.assertIsNone(C.last_proved(rows, "item-1", "windows")[1].get("A1"))
+
+    def test_a_clock_that_goes_back_makes_no_archive_of_a_host_older(self):
+        rows = built()
+        rows.append(replace(rows[-1], id="b4", at="2026-11-30T23:59:59Z", body={**rows[-1].body, "sha256": "e" * 64}))
+        self.assertEqual(C.archive(rows, "item-1", Q).id, "b4")
 
     def test_another_head_platform_or_item_proves_nothing(self):
         for kw in ({"q": "q2"}, {"platform": "linux"}, {"item": "item-2"}, {"result": "blocked"}):
