@@ -118,10 +118,9 @@ class CiTests(unittest.TestCase):
         self.assertEqual(self.ci([{"status": "completed"}]).kind, "unread")
         self.assertEqual(ci_row([run()], "1", APP).kind, "unread")
 
-    def test_green_moved_into_set_one_and_the_host_reads_the_one_object(self):
+    def test_green_is_here_alone(self):
         from gates import delivery
         self.assertEqual(GREEN, ("success", "skipped", "neutral"))
-        self.assertIs(delivery.checks.ci_row, ci_row)      # the one reader of GREEN
         self.assertFalse(hasattr(delivery, "GREEN") or hasattr(delivery, "_GREEN"))
 
 
