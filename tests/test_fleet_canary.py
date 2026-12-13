@@ -139,6 +139,14 @@ class BinderTests(SkillCase):
             self.bind()
             self.assertEqual(self.bound(), [(self.merge, h) for h in want], seconds)
 
+    def test_one_that_passed_long_ago_stays_the_canary(self):
+        self.bind()
+        self.canary(LINUX, self.merge, "passed")
+        self.now = NOW + timedelta(seconds=9 * 86400)
+        three = self.merged("three")
+        self.bind()
+        self.assertEqual(self.bound()[1:], [(three, LINUX)])
+
     def test_a_date_that_cannot_be_read_is_a_window_that_is_over(self):
         L.conductor_record(self.mine, "judgement", {"what": "canary", "commit": self.merge, "host": LINUX, "date": "soon"})
         self.bind()

@@ -254,6 +254,27 @@ class ResultTests(ChoreCase):
         self.chore.step()
         self.assertEqual((self.flag.read(), self.proofs, len(self.own())), (None, [True], 1))
 
+    def test_the_word_of_another_host_is_not_its_own(self):
+        other = self.joined(MAC)
+        other.append("canary", {"commit": self.two, "result": "passed"})
+        other.push()
+        self.view.refresh()
+        self.fetches = False
+        self.flag.write(self.two, 1, DATE)
+        self.flag.done()
+        self.chore.step()
+        self.assertIsNotNone(self.flag.read())
+
+    def test_a_bad_one_is_told_when_this_host_has_fetched_its_word(self):
+        self.store.write(Pairs(self.two, [self.two], self.merge))
+        self.flag.write(self.merge, 1, DATE)
+        self.fetches = False
+        self.assertIsNone(self.chore.step())
+        self.assertEqual((self.told, self.flag.read() is None), ([], False))
+        self.fetches = True
+        self.chore.step()
+        self.assertEqual((len(self.told), self.flag.read(), len(self.own())), (1, None, 1))
+
     def test_one_that_counted_its_ticks_passed_also_when_another_commit_runs_now(self):
         self.flag.write(self.one, 1, DATE)
         self.flag.done()
@@ -434,6 +455,16 @@ class AloneTests(ChoreCase):
         self.chore.step()
         self.assertEqual(len(self.own()), 1)
 
+    def test_this_host_waits_for_all_the_others_when_it_failed_last(self):
+        self.say(HOST, self.two, "taken", date=DATE)
+        self.say(HOST, self.two, "bad", why="x")
+        self.mine.fetch()
+        self.after(4)
+        self.assertEqual(len(self.own()), 2)
+        self.windows, self.mono = 5, self.mono + self.WINDOW
+        self.chore.step()
+        self.assertEqual(len(self.own()), 3)
+
     def test_one_that_took_it_and_says_nothing_for_a_window_is_waited_for_no_more(self):
         self.say(LINUX, self.merge, "taken", date=DATE)
         self.now = NOW + timedelta(seconds=86399)
@@ -470,6 +501,7 @@ class AloneTests(ChoreCase):
 
     def test_with_no_time_of_github_it_takes_nothing_and_says_so(self):
         self.now = None
+        self.assertIsNone(self.after(1))                  # it is not asked before it counts
         self.assertIn("GitHub", self.after(9))
         self.assertEqual(self.own(), [])
 
