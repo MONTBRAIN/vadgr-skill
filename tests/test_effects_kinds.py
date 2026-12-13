@@ -9,6 +9,7 @@ from effects.phone import PHONE
 from effects.tools import Tools
 
 REPO, SHA, OTHER = "ORG/vadgr", "a" * 40, "b" * 40
+SAID = "code-review: 2 findings\n\nreviewing host: vadgr-win-01\nmodel: claude-fable-5-2"
 FIELDS = {
     "push-branch": {"repo": REPO, "branch": "vadgr-win-01/item", "commit": SHA},
     "delete-branch": {"repo": REPO, "branch": "vadgr-win-01/item"},
@@ -16,7 +17,8 @@ FIELDS = {
                           "body": "b"},
     "edit-pull-request": {"repo": REPO, "number": "7", "title": "t", "body": "b"},
     "close-pull-request": {"repo": REPO, "number": "7"},
-    "submit-review": {"repo": REPO, "number": "7", "head": SHA, "host": "vadgr-win-01", "body": "found nothing"},
+    "submit-review": {"repo": REPO, "number": "7", "head": SHA, "host": "vadgr-win-01", "gate": "code-review", "findings": "2",
+                      "model": "claude-fable-5-2"},
     "comment": {"repo": REPO, "number": "7", "body": "hello"},
     "issue": {"repo": REPO, "label": "escalation", "title": "t", "body": "b"},
     "close-issue": {"repo": REPO, "number": "7"},
@@ -83,7 +85,7 @@ class TableTests(KindCase):
 
     def test_no_command_uses_a_shell_and_every_value_is_one_argument(self):
         for name in GITHUB:
-            nasty = {k: (v if k in ("repo", "number", "branch", "commit", "head", "owner", "base", "label", "host")
+            nasty = {k: (v if k in ("repo", "number", "branch", "commit", "head", "owner", "base", "label", "host", "gate", "findings", "model")
                          else 'a"; rm -rf ~ $(x) `y` \n@file') for k, v in FIELDS[name].items()}
             command = KINDS[name].command(self.tools, nasty)
             self.assertNotIn(command[0], ("sh", "bash", "cmd", "powershell"))
@@ -97,7 +99,9 @@ class TableTests(KindCase):
                    "owner": ["a&state=closed", "a#b", "-x", "a b"],
                    "base": ["main&x=1", "a..b", "a#b", "-x"],
                    "label": ["a&labels=b", "a#b", ""],
-                   "host": ["a&b", "x", "vadgr win"]}
+                   "host": ["a&b", "x", "vadgr win"],
+                   "gate": ["ci", "code-review\n", "a text"], "findings": ["-1", "two", "0\n", "1234", "01"],
+                   "model": ["claude-opus-5-5", "claude-fable-5-2\nreviewing host: x", "x claude-fable-5-2", "none"]}
         for name, fields in FIELDS.items():
             for field, values in hostile.items():
                 if field not in fields:
@@ -201,13 +205,15 @@ class PullRequestTests(KindCase):
 
     def test_review(self):
         path = f"repos/{REPO}/pulls/7/reviews?per_page=100&page=1"
-        row = {"state": "COMMENTED", "commit_id": SHA, "body": "x\n\nreviewing host: vadgr-win-01"}
+        row = {"state": "COMMENTED", "commit_id": SHA, "body": SAID}
         self.api.answers[path] = []
         self.assertEqual(self.state("submit-review"), "absent")
         self.api.answers[path] = [row]
         self.assertEqual(self.state("submit-review"), "done")
         for change in ({"commit_id": OTHER}, {"state": "PENDING"}, {"state": "APPROVED"},
-                       {"body": "x\n\nreviewing host: vadgr-win-011"}, {"body": "reviewing host: vadgr-macos-01"}):
+                       {"body": SAID.replace("win-01", "win-011")}, {"body": SAID.replace("win", "macos")},
+                       {"body": SAID.replace("fable-5-2", "fable-5-1")}, {"body": SAID.replace("code-", "design-")},
+                       {"body": SAID.replace("2 f", "3 f")}, {"body": "x"}):
             self.api.answers[path] = [dict(row, **change)]
             self.assertEqual(self.state("submit-review"), "absent", change)
 

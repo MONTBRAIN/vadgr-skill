@@ -397,19 +397,26 @@ class AgentTests(unittest.TestCase):
         github, seen = FakeGitHub(), []
 
         def run(args, timeout_s, cwd=None):
-            if args[:2] == ["claude", "mcp"]:
+            if args[:2] in (["claude", "mcp"], ["claude", "-p"]):
                 seen.append((cwd, os.listdir(cwd)))
             return github(args, timeout_s)
 
         self.assertEqual(P.check_agent(run), [])
-        [(cwd, held)] = seen
-        self.assertEqual(held, [])
-        self.assertNotEqual(Path(cwd).resolve(), Path.cwd().resolve())
-        self.assertFalse(Path(cwd).exists())
+        self.assertEqual([held for _, held in seen], [[], []])
+        for cwd, _ in seen:
+            self.assertNotEqual(Path(cwd).resolve(), Path.cwd().resolve())
+            self.assertFalse(Path(cwd).exists())
+
+    def test_a_login_that_cannot_use_fable(self):
+        answered = Call(0, json.dumps({"is_error": False, "modelUsage": {"claude-opus-5-5": {}}}), "")
+        self.assertEqual(self.check(fable=answered), ["this login cannot use Fable"])
+
+    def test_a_login_that_is_not_good_is_not_asked(self):
+        self.assertEqual(self.check(agent={"loggedIn": False}, fable=Call(1, "", "")), ["the agent is not logged in"])
 
     def test_no_empty_folder_is_a_reason(self):
         with mock.patch.object(P.tempfile, "TemporaryDirectory", side_effect=PermissionError("no")):
-            self.assertEqual(self.check(), ["the connectors of the agent login cannot be read"])
+            self.assertEqual(self.check(), ["there is no empty folder to ask the agent from"])
 
     def test_no_value_is_printed(self):
         self.assertNotIn("secret.example", repr(self.check(agent={"loggedIn": False, "email": "fleet@secret.example"})))

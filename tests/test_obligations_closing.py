@@ -164,7 +164,7 @@ class ReviewAuthorityTests(HandoffCase):
         return authority
 
     def why(self, kind="submit-review", host=MAC, claim=None, **kw):
-        fields = {"repo": REPO, "number": "5", "head": self.head, "host": MAC, "body": "b", **kw}
+        fields = {"repo": REPO, "number": "5", "head": self.head, "host": MAC, "gate": "code-review", **kw}
         return self.authority(host).why_not(kind, fields, claim or request_claim(self.name))
 
     def setUp(self):
@@ -176,7 +176,7 @@ class ReviewAuthorityTests(HandoffCase):
         self.assertIsNone(self.why())
 
     def test_nothing_else(self):
-        for kw in ({"head": "f" * 40}, {"repo": "ORG/other"}, {"host": HOST}, {"kind": "comment"}, {"kind": "push-branch"},
+        for kw in ({"gate": "design-review"}, {"head": "f" * 40}, {"repo": "ORG/other"}, {"host": HOST}, {"kind": "comment"}, {"kind": "push-branch"},
                    {"claim": request_claim("0" * 12)}, {"claim": {"by": "request"}}, {"claim": {"by": "request", "id": 5}}):
             self.assertIsNotNone(self.why(**kw), kw)
 

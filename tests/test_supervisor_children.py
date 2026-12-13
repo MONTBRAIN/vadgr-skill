@@ -50,6 +50,39 @@ class ChildrenCase(SessionsCase):
         return [s for s in self.fake.sessions if s.running and "--child" in s.prompt]
 
 
+class ModelTests(ChildrenCase):
+    def line(self) -> list[str]:
+        return [c for c in self.fake.calls if c[:2] == ["claude", "--bg"]][-1]
+
+    def test_a_review_is_on_fable_and_has_no_helper(self):
+        token = self.started()
+        self.assertEqual(self.line(), ["claude", "--bg", "--permission-mode", "bypassPermissions", "--disallowedTools", "Agent,Task,Workflow",
+                                       "--model", "fable", f"/vadgr resume --child {token}"])
+
+    def test_a_closing_pass_and_the_main_session_name_no_model(self):
+        self.assertNotIn("--model", self.line())
+        self.started(kind="closing")
+        self.assertEqual(self.line()[:-1], ["claude", "--bg", "--permission-mode", "bypassPermissions"])
+
+    def test_the_outcome_holds_the_models_in_its_one_write(self):
+        for models in (["claude-fable-5-2"], None):
+            token, wrote, real = self.started(), [], State.write
+            self.fake.sessions[-1].running = False
+            with mock.patch.object(C, "models", lambda home, session: (wrote.append(session), models)[1]), \
+                    mock.patch.object(State, "write", lambda s, name, obj: (wrote.append(obj) if "outcomes" in name else None, real(s, name, obj))[1]):
+                self.children.step()
+            self.assertEqual(wrote, [self.s.child(token).session_id if self.s.child(token) else f"uuid-{self.fake.sessions[-1].id}",
+                                     {"schema": 1, "state": "ended", "models": models}])
+
+    def test_a_child_whose_session_was_never_seen_has_none(self):
+        rid = self.ask()
+        self.children.step()
+        token = self.answer(rid)["token"]
+        self.fake.sessions[-1].running = False
+        self.children.step()
+        self.assertEqual(self.state.read(f"child-outcomes/{token}"), {"schema": 1, "state": "ended", "models": []})
+
+
 class RequestTests(ChildrenCase):
     def test_a_request_starts_one_child(self):
         token = self.started()

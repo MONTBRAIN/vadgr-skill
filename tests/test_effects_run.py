@@ -97,7 +97,7 @@ class AuthorityTests(HostCase):
     def test_a_review_names_this_host(self):
         self.assign()
         for host, ok in ((HOST, True), (OTHER, False)):
-            fields = {"repo": REPO, "number": "5", "head": "h", "host": host, "body": "b"}
+            fields = {"repo": REPO, "number": "5", "head": "h", "host": host}
             self.assertEqual(self.why("submit-review", fields) is None, ok)
 
     def test_an_escalation_is_an_issue_in_the_home_repository_and_nothing_else(self):
