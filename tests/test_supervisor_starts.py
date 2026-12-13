@@ -103,6 +103,13 @@ class JudgeTests(unittest.TestCase):
         self.assertEqual(self.kind(record(1, ticks=1)), "later")
         self.assertEqual(self.kind(record(7, ticks=9)), "later")
 
+    def test_while_the_ticks_of_a_canary_count_a_tick_excuses_no_crash(self):
+        for rec, want in ((record(1, ticks=3), "failed"), (record(7, ticks=3), "later"), (record(7), "failed"), (None, "failed"),
+                          (record(3, ticks=3), "excluded"), (record(1, ticks=3, planned=True), "planned"), (record(1, ticks=3, reason="usage limit"), "excluded")):
+            got = judge(ENTRY, rec, boot="boot-1", proven=False, preflight_passed=True, log="", counting=True)
+            self.assertEqual(got.kind, want, rec)
+        self.assertIn("while its ticks count", judge(ENTRY, None, boot="boot-1", proven=False, preflight_passed=True, log="", counting=True).why)
+
     def test_a_proven_copy_is_never_failed(self):
         for rec in (None, record(1), record(7)):
             self.assertEqual(self.kind(rec, proven=True), "later")
@@ -159,6 +166,18 @@ class StartsTests(unittest.TestCase):
         self.assertEqual((s.failed, s.proven), (0, True))
         again = Starts(State(self.home), "copy-a")
         self.assertEqual((again.failed, again.proven), (0, True))
+
+    def test_while_the_ticks_of_a_canary_count_a_tick_clears_and_proves_nothing(self):
+        counts = [True]
+        s = Starts(self.state, "copy-a", lambda: counts[0])
+        s.count(Ending("failed", "x"))
+        s.completed_tick()
+        self.assertEqual((s.failed, s.proven), (0, False))
+        counts[0] = False
+        s.completed_tick()
+        counts[0] = True
+        s.completed_tick()
+        self.assertTrue(s.proven)                             # one that was proven stays so
 
     def test_each_copy_has_its_own(self):
         a = Starts(self.state, "copy-a")

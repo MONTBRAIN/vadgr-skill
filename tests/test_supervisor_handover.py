@@ -1,5 +1,6 @@
 import json
 import sys
+from datetime import datetime, timezone
 import subprocess
 import time
 import unittest
@@ -7,10 +8,12 @@ from pathlib import Path
 from unittest import mock
 
 from tests.test_supervisor_cycle import CycleCase
-from tests.test_supervisor_pairs import SkillCase
+from tests.test_supervisor_canary import MAC, judged, said
+from tests.test_supervisor_pairs import HOST, SkillCase
 
 from commands.machine_lock import host_platform
 from supervisor.alive import Phase
+from supervisor.canary import Flag
 from supervisor.handover import ACK, REQUEST, Handover, Pin
 from supervisor.pairs import Pairs
 from supervisor.preflight import HALTED, Verdict
@@ -55,8 +58,15 @@ class HandoverCase(SkillCase):
     def touch(self):
         self.touched += 1
 
-    def ask(self, commit=None, kind="pin", pin=None):
-        return self.h.request(commit or self.one, kind, pin or commit or self.one)
+    named, problems, mono, now, fencing, said = None, (), 1000.0, datetime(2026, 12, 13, 12, tzinfo=timezone.utc), 4, ()
+
+    def follower(self, running="two", **kw) -> Pin:
+        return Pin(self.store, self.clone, getattr(self, running) if running else None, lambda: (self.named, list(self.problems)), self.h,
+                   **{"host": HOST, "flag": Flag(self.home), "records": lambda: list(self.said), "fencing": lambda: self.fencing,
+                      "date": lambda: self.now, "interval_s": 120, "monotonic": lambda: self.mono, **kw})
+
+    def ask(self, commit=None, kind="pin"):
+        return self.h.request(commit or self.one, kind)
 
 
 class RequestTests(HandoverCase):
@@ -135,21 +145,29 @@ class ProceedTests(HandoverCase):
             self.ask()
             self.assertIsNotNone(self.h.proceed())
 
-    def test_a_failed_pin_is_taken_again_only_when_it_changes(self):
+    def test_a_copy_that_did_not_answer_is_refused(self):
         self.script = "import sys; sys.exit(1)"
         self.ask()
         self.h.proceed()
         self.assertEqual(self.store.read().refused, self.one)
 
-    def test_a_rollback_remembers_the_pin_it_came_back_from_and_is_recorded(self):
-        self.h.request(self.one, "rollback", self.two)
+    def test_one_that_could_not_be_built_or_started_refuses_nothing(self):
+        for what in ((self.h, "_start", mock.Mock(side_effect=OSError("no"))), (self.store, "build", lambda commit: "no disk")):
+            self.store.write(Pairs(self.two, [], self.merge))
+            self.ask()
+            with mock.patch.object(*what):
+                self.assertIn("no", self.h.proceed())
+            self.assertEqual(self.store.read(), Pairs(self.two, [], self.merge))
+
+    def test_a_rollback_remembers_the_commit_it_came_back_from_and_is_recorded(self):
+        self.h.request(self.one, "rollback")
         self.assertIsNone(self.h.proceed())
         self.assertEqual(self.store.read(), Pairs(self.one, [], self.two))
-        self.assertEqual(self.records, [("rollback", {"from": self.two, "to": self.one, "pin": self.two})])
+        self.assertEqual(self.records, [("rollback", {"from": self.two, "to": self.one})])
 
-    def test_a_rollback_that_fails_keeps_this_pair_and_refuses_no_pin(self):
+    def test_a_rollback_that_fails_keeps_this_pair_and_refuses_nothing(self):
         self.script = "import sys; sys.exit(1)"
-        self.h.request(self.one, "rollback", self.two)
+        self.h.request(self.one, "rollback")
         self.assertIsNotNone(self.h.proceed())
         self.assertEqual(self.store.read(), Pairs(self.two, [], None))
         self.assertEqual([(k, b["to"], "acknowledge" in b["why"]) for k, b in self.records], [("handover-failed", self.one, True)])
@@ -177,13 +195,13 @@ class PinTests(HandoverCase):
             self.fetches += 1
             return real()
         self.clone.fetch = fetch
-        self.pin = Pin(self.store, self.clone, self.two, lambda: (self.named, self.problems), self.h)
+        self.pin = self.follower()
 
-    def test_no_pin_and_the_same_pin_ask_nothing_of_the_network(self):
-        for named in (None, self.two):
-            self.named = named
+    def test_the_tip_is_read_once_per_interval_with_a_pin_and_with_none(self):
+        for seconds, named, n in ((0, None, 1), (0, self.two, 1), (119, None, 1), (1, None, 2), (1, self.two, 2)):
+            self.named, self.mono = named, self.mono + seconds
             self.assertIsNone(self.pin.step())
-        self.assertEqual((self.h.target, self.fetches), (None, 0))
+            self.assertEqual((self.h.target, self.fetches), (None, n), seconds)
 
     def test_a_new_pin_asks_for_a_handover_once(self):
         self.named = self.one
@@ -201,7 +219,7 @@ class PinTests(HandoverCase):
 
     def test_it_never_withdraws_a_rollback(self):
         self.named = self.two
-        self.h.request(self.one, "rollback", self.two)
+        self.h.request(self.one, "rollback")
         self.pin.step()
         self.assertEqual(self.h.target, self.one)
 
@@ -255,18 +273,125 @@ class PinTests(HandoverCase):
 
     def test_a_supervisor_that_is_no_copy_takes_no_pin(self):
         self.named = self.one
-        pin = Pin(self.store, self.clone, None, lambda: (self.named, []), self.h)
+        pin = self.follower(None)
         self.assertIsNone(pin.step())
         pin.limit()
         pin.completed()
         self.assertEqual((self.h.target, self.store.read().order), (None, []))
 
 
+class CanaryTests(HandoverCase):
+    """With no pin: `merge` is above `two`, which runs here, and `one` completed a tick before."""
+
+    def setUp(self):
+        super().setUp()
+        self.flag, self.pin = Flag(self.home), self.follower()
+        self.mine, self.theirs = [judged(self.merge, HOST)], [judged(self.merge, MAC)]
+
+    def test_one_that_is_bound_to_this_host_is_flagged_before_it_is_asked_for(self):
+        self.said = self.mine
+        seen, real = [], self.h.request
+        with mock.patch.object(self.h, "request", lambda *a: seen.append(self.flag.read()) or real(*a)):
+            for _ in range(2):
+                self.assertIsNone(self.pin.step())
+        self.assertEqual(seen[0], {"schema": 1, "commit": self.merge, "fencing": 4, "date": "2026-12-13T12:00:00Z", "done": False, "told": False})
+        self.assertEqual((self.h.target, self.h.kind), (self.merge, "pin"))
+
+    def test_one_of_another_host_waits_until_it_passed_and_has_no_flag(self):
+        self.said = self.theirs
+        self.assertIsNone(self.pin.step())
+        self.assertIsNone(self.h.target)
+        self.said = [*self.theirs, said(self.merge, "passed", MAC)]
+        self.assertIsNone(self.pin.step())
+        self.assertEqual((self.h.target, self.flag.read()), (self.merge, None))
+
+    def test_with_no_time_of_github_nothing_starts(self):
+        self.said, self.now = self.mine, None
+        self.assertIn("GitHub", self.pin.step())
+        self.assertEqual((self.h.target, self.flag.read()), (None, None))
+
+    def test_a_host_that_runs_the_commit_flags_it_at_once_and_only_until_it_has_a_result(self):
+        for rows, want in (([judged(self.two, HOST)], True), ([judged(self.two, HOST), said(self.two, "passed", HOST)], False),
+                           ([judged(self.two, HOST), said(self.two, "bad", HOST)], False), ([judged(self.two, MAC)], False)):
+            self.flag.remove()
+            self.said = rows
+            self.pin.step()
+            self.assertEqual((self.flag.counts(self.two), self.h.target), (want, None), rows)
+
+    def test_a_flag_that_is_there_keeps_its_date_and_what_was_done(self):
+        self.said = [judged(self.two, HOST)]
+        self.pin.step()
+        self.flag.done()
+        self.now = None
+        self.assertIsNone(self.pin.step())
+        self.assertTrue(self.flag.of(self.two)["done"])
+
+    def test_a_result_that_is_not_in_the_ledger_yet_is_not_written_over(self):
+        self.said = self.mine
+        self.flag.write(self.two, 1, "d")
+        self.flag.done()
+        self.assertIn("not in the ledger", self.pin.step())
+        self.assertEqual((self.flag.read()["commit"], self.h.target), (self.two, None))
+        self.store.write(Pairs(self.two, [], self.one))
+        self.flag.write(self.one, 1, "d")                     # failed here, and not said yet
+        self.assertIn("not in the ledger", self.pin.step())
+        self.flag.write(self.two, 1, "d")                     # still counted, and another one is bound to this host
+        self.assertIsNone(self.pin.step())
+        self.assertEqual((self.flag.read()["commit"], self.h.target), (self.merge, self.merge))
+
+    def test_the_fencing_number_is_the_one_of_the_handover(self):
+        self.said = self.mine
+        self.pin.step()
+        self.fencing, seen = 9, []
+        with mock.patch.object(self.h, "proceed", lambda: seen.append(self.flag.read()) or "no"):
+            self.pin.gate()
+        self.assertEqual((seen[0]["fencing"], seen[0]["date"]), (9, "2026-12-13T12:00:00Z"))
+
+    def test_a_copy_that_did_not_answer_is_left_to_the_flag_and_not_asked_again(self):
+        self.said, self.script = self.mine, "import sys; sys.exit(1)"
+        self.pin.step()
+        self.pin.gate()
+        self.assertEqual((self.store.read(), self.flag.read()["commit"]), (Pairs(self.two, [], self.merge), self.merge))
+        self.pin.step()
+        self.assertIsNone(self.h.target)
+
+    def test_one_that_cannot_be_built_or_started_is_tried_again_at_the_next_fetch(self):
+        self.said, built = self.mine, []
+        with mock.patch.object(self.store, "build", lambda commit: built.append(commit) or "the disk is full"):
+            for seconds, n in ((0, 1), (60, 1), (59, 1), (1, 2)):
+                self.mono += seconds
+                self.assertIn("disk", self.pin.step())
+                self.assertEqual(len(built), n, seconds)
+        self.mono += 120
+        self.assertIsNone(self.pin.step())
+        with mock.patch.object(self.h, "_start", mock.Mock(side_effect=OSError("no"))):
+            self.pin.gate()
+        self.assertIsNone(self.store.read().refused)
+        self.assertIn("no", self.pin.step())
+        self.assertIsNone(self.h.target)
+        self.mono += 120
+        self.assertIsNone(self.pin.step())
+        self.assertEqual(self.h.target, self.merge)
+
+    def test_while_its_ticks_count_nothing_is_proved_and_nothing_goes_back(self):
+        self.store.completed(self.one)
+        self.flag.write(self.two, 1, "d")
+        self.pin.completed()
+        self.pin.limit()
+        self.assertEqual((self.store.read().order, self.h.target), ([self.one], None))
+        self.flag.write(self.merge, 1, "d")                   # of another commit
+        self.pin.limit()
+        self.assertEqual(self.h.target, self.one)
+        self.flag.write(self.two, 1, "d")
+        self.pin.prove()
+        self.assertEqual(self.store.read().order[-1], self.two)
+
+
 class GateTests(HandoverCase):
     def setUp(self):
         super().setUp()
         self.children = 0
-        self.pin = Pin(self.store, self.clone, self.two, lambda: (None, []), self.h, children=lambda: self.children)
+        self.pin = self.follower(children=lambda: self.children)
 
     def test_the_skill_commit_of_this_copy_and_no_other(self):
         self.clone.checkout(self.one)

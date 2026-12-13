@@ -244,7 +244,7 @@ def main(evidence: Path) -> int:
              "completed a tick, refuses that pin, and says so in the ledger",
              {**state(), "ledger": recorded("rollback"), "sessions": len(ran)},
              back and store.read().refused == bad and store.read().installed == good and fourth != third
-             and recorded("rollback") == [{"from": bad, "to": good, "pin": bad}])
+             and recorded("rollback") == [{"from": bad, "to": good}])
 
         time.sleep(8)
         stays = on(good)()

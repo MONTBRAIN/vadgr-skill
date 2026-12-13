@@ -13,9 +13,10 @@ from commands.machine_lock import host_platform
 from ledger.control import DEFAULT_CONSTANTS
 from revival import launcher as R
 from revival.launcher import Launcher
-from supervisor import exits
+from supervisor import exits, ticks
 from supervisor import machine as M
 from supervisor.alive import Phase, Stamp
+from supervisor.canary import Flag
 from supervisor.loop import Supervisor
 from supervisor.pairs import Pairs
 from supervisor.process import Config, write_config
@@ -56,9 +57,9 @@ class LauncherCase(SkillCase):
         self.dies()
         return True
 
-    def fire(self, after=900.0, **kw) -> str:
+    def fire(self, after=900.0) -> str:
         self.mono += after
-        launcher = Launcher(self.home, PLATFORM, start=self.start, constants=DEFAULT_CONSTANTS, pin=kw.pop("pin", self.two),
+        launcher = Launcher(self.home, PLATFORM, start=self.start, constants=DEFAULT_CONSTANTS,
                             monotonic=lambda: self.mono, log=lambda entry: self.logs.get(entry.id, ""))
         with mock.patch.object(R, "boot_id", lambda platform: self.boot), mock.patch.object(R, "end", self.end), \
                 mock.patch.object(R, "hung", lambda home, platform, limit, monotonic: self.hung), \
@@ -426,6 +427,104 @@ class RestoreTests(LauncherCase):
         self.fire()
         self.assertEqual(self.marker(), first)
         self.assertRegex(first["at"], r"^\d{4}-\d\d-\d\dT")
+
+
+class CountTests(LauncherCase):
+    """The pair `two` is a canary here: its ticks count until there are enough."""
+
+    def setUp(self):
+        super().setUp()
+        self.flag, self.enough = Flag(self.home), DEFAULT_CONSTANTS["canary_ticks"]
+        self.flag.write(self.two, 1, "2026-12-13T12:00:00Z")
+        self.lives(Phase("running"))
+
+    def ticked(self, n, completed):
+        ticks.write(self.state, ticks.Ticks(f"{n:032x}", completed))
+
+    def sum(self):
+        return sum(R.read_attempts(self.home)["ticks"].values())
+
+    def test_the_ticks_of_two_sessions_and_of_the_live_one(self):
+        self.session(1, code=0, planned=True, ticks=4)
+        self.session(2, over=False)
+        self.ticked(2, 5)
+        for _ in range(2):
+            self.fire()
+            self.assertEqual((self.sum(), self.flag.counts(self.two)), (9, True))
+        self.ticked(2, 6)
+        self.fire()
+        self.assertEqual((self.sum(), self.flag.of(self.two)["done"], self.count()), (self.enough, True, 0))
+
+    def test_the_file_and_the_exit_record_of_one_session_are_not_added(self):
+        self.session(1, code=0, planned=True, ticks=4)
+        self.ticked(1, 3)
+        self.fire()
+        self.assertEqual(self.sum(), 4)
+
+    def test_a_crash_after_a_tick_begins_again_and_is_a_failed_start(self):
+        self.session(1, code=0, planned=True, ticks=4)
+        self.fire()
+        self.session(2)
+        self.ticked(2, 5)
+        self.fire()
+        self.assertEqual((self.sum(), self.count()), (0, 1))
+        self.session(3, code=1, ticks=5)
+        self.fire()
+        self.assertEqual((self.sum(), self.count()), (0, 2))
+        self.session(4, over=False)
+        self.ticked(4, 2)
+        self.fire()
+        self.assertEqual((self.sum(), self.count()), (2, 2))
+
+    def test_what_keeps_the_count(self):
+        self.session(1, code=0, planned=True, ticks=1)
+        self.session(2, reason="usage limit", code=1, ticks=1)
+        self.session(3, boot="an earlier boot")
+        self.ticked(3, 1)
+        self.session(4, code=7, ticks=1)
+        self.session(5, code=3, ticks=1)
+        self.fire()
+        self.assertEqual((self.sum(), self.count()), (5, 0))
+
+    def test_a_ledger_that_was_away_before_any_tick_is_a_failed_start(self):
+        self.session(1, code=7)
+        self.fire()
+        self.assertEqual(self.count(), 1)
+
+    def test_at_the_limit_it_goes_back_refuses_the_commit_and_leaves_it_to_the_flag(self):
+        for n in range(1, LIMIT + 1):
+            self.session(n)
+            self.ticked(n, 3)
+            self.fire()
+        self.assertEqual(self.store.read(), Pairs(self.one, [self.one], self.two))
+        self.assertEqual((self.marker(), self.flag.read()["commit"], self.flag.read()["done"]), (None, self.two, False))
+
+    def test_nothing_is_restored_once_it_is_done(self):
+        self.session(1, code=0, planned=True, ticks=self.enough)
+        self.fire()
+        for n in range(2, LIMIT + 3):
+            self.session(n)
+            self.fire()
+        self.assertEqual((self.store.read().installed, self.count()), (self.two, 0))
+        self.assertTrue(self.flag.of(self.two)["done"])
+
+    def test_a_pair_that_was_proven_before_is_counted_and_never_restored(self):
+        self.proven(self.two)
+        self.session(1, code=0, planned=True, ticks=4)
+        for n in range(2, LIMIT + 3):
+            self.session(n)
+            self.fire()
+        self.assertEqual((self.store.read().installed, self.count(), self.sum()), (self.two, 0, 0))
+        self.session(90, code=0, planned=True, ticks=self.enough)
+        self.fire()
+        self.assertTrue(self.flag.of(self.two)["done"])
+
+    def test_the_flag_of_another_commit_changes_nothing(self):
+        self.flag.write(self.merge, 1, "2026-12-13T12:00:00Z")
+        self.session(1, code=1, ticks=5)
+        self.ticked(1, 50)
+        self.fire()
+        self.assertEqual((self.sum(), self.count(), self.flag.counts(self.merge)), (0, 0, True))
 
 
 class MarkerChoreTests(LauncherCase):

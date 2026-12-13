@@ -190,6 +190,59 @@ class StepTests(RenewalCase):
         self.assertFalse(self.win.may_act())
 
 
+class RoleTests(RenewalCase):
+    """A host whose skill commit is not proven leaves the role to one whose commit is."""
+
+    def setUp(self):
+        super().setUp()
+        self.before, self.canary = 1, self.host("vadgr-wsl-01")
+        self.win._canary = self.canary._canary = lambda: self.before
+
+    def silence(self, windows, *hosts):
+        """The first look of a host only begins its window."""
+        for _ in range(windows * TAKEOVER // INTERVAL + 2):
+            self.clock.now += INTERVAL
+            for host in hosts:
+                host.step(IDLE)
+
+    def test_it_does_not_renew_what_it_held_and_does_when_it_is_proven(self):
+        self.assertEqual(self.win.step(MOVING).kind, "letting-go")
+        self.assertEqual((self.sequence(), self.win.may_act()), (0, False))
+        self.before = None
+        self.clock.now += INTERVAL
+        self.assertEqual(self.win.step(MOVING).kind, "renewed")
+
+    def test_what_it_renewed_before_gives_it_nothing_after(self):
+        self.before = None
+        self.win.step(MOVING)
+        self.assertTrue(self.win.may_act())
+        self.before, self.clock.now = 1, self.clock.now + INTERVAL
+        self.win.step(MOVING)
+        self.assertFalse(self.win.may_act())
+
+    def test_a_proven_host_claims_in_the_first_window_and_the_canary_in_the_second(self):
+        self.silence(1, self.canary, self.mac)
+        self.assertEqual((self.canary.silent(), self.mac.may_claim(), self.canary.may_claim()), (1, 1, None))
+        self.silence(1, self.canary)
+        self.assertEqual(self.canary.may_claim(), 1)
+
+    def test_alone_it_claims_its_own_again_and_renews_that_one(self):
+        self.silence(1, self.win)
+        self.assertIsNone(self.win.may_claim())
+        self.silence(1, self.win)
+        self.assertEqual(self.win.may_claim(), 1)
+        self.assertIs(L.claim(self.win.ledger, 1), L.ClaimOutcome.CLAIMED)
+        self.clock.now += INTERVAL
+        self.assertEqual(self.win.step(MOVING).kind, "renewed")
+        self.assertTrue(self.win.may_act())
+
+    def test_after_a_gap_there_was_no_silence(self):
+        self.silence(3, self.canary)
+        self.assertEqual(self.canary.silent(), 3)
+        self.clock.now += 2 * INTERVAL + 1
+        self.assertEqual((self.canary.silent(), self.canary.may_claim()), (0, None))
+
+
 class HandoverTests(RenewalCase):
     def test_may_claim_needs_a_full_window_of_silence(self):
         self.assertIsNone(self.mac.may_claim())
