@@ -5,7 +5,7 @@ import json
 import unittest
 from unittest import mock
 
-from tests.fake_github import BOT, STORE
+from tests.fake_github import BOT, DOCS, STORE
 from tests.support import git
 from tests.test_setup_steps import LOCK_PLATFORM, StepsCase
 from tests.test_toolchain import Machine
@@ -175,7 +175,7 @@ class CheckTests(CheckCase):
         self.admitted()
         commit = PairStore(self.home, SkillClone(self.skill)).read().installed
         pair = next(p for p in (self.home / "supervisor" / "bin" / commit).rglob("*") if p.is_file())
-        launcher = next(p for p in (self.home / "revival" / "app").rglob("*") if p.is_file())
+        launcher = self.home / "revival" / "app" / "revival" / "launcher.py"
         for path, text in ((pair, "the copy"), (launcher, "the launcher"),
                            (self.home / "agent" / ".claude" / "settings.json", "the hook"),
                            (self.home / "revival" / "path", "path")):
@@ -201,8 +201,22 @@ class CheckTests(CheckCase):
     def test_a_host_that_the_ledger_does_not_know(self):
         self.admitted()
         git(self.home / "ledger", "checkout", "-q", "--orphan", "other")
+        git(self.home / "ledger", "rm", "-q", "-rf", ".")
         git(self.home / "ledger", "commit", "-q", "--allow-empty", "-m", "empty")
         self.only(9, "blocked", "no setup record")
+
+    def test_the_ledger_and_the_host_say_the_same_of_its_admission(self):
+        self.admitted()
+        enabled = self.home / "enabled"
+        held = enabled.read_bytes()
+        enabled.unlink()
+        _, steps = self.check()
+        self.assertEqual((steps[9][0], steps[10][0]), ("blocked", "blocked"))
+        self.assertIn("admitted", " ".join(steps[9][1]))
+        enabled.write_bytes(held)
+        ledger = setup.Ledger(self.home / "ledger", "vadgr-win-01", self.url(DOCS), lock_path=self.home / "ledger.lock")
+        ledger.append("setup", {"state": "waiting", "reason": "x"})
+        self.only(9, "blocked", "waiting")
 
     def test_no_refusal_hides_a_later_fault(self):
         code, steps = self.check()

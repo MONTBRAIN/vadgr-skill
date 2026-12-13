@@ -39,8 +39,9 @@ class HubCase(RemoteCase):
             git(work, "config", "user.email", "seed@vadgr.invalid")
             (work / "README").write_text(repo, encoding="utf-8")
             if repo == SKILL:       # the skill's code is the whole repository
-                (work / "supervisor").mkdir()
-                (work / "supervisor" / "process.py").write_text(repo, encoding="utf-8")
+                for name in ("supervisor/process.py", "revival/launcher.py"):
+                    (work / name).parent.mkdir()
+                    (work / name).write_text(repo, encoding="utf-8")
             git(work, "add", "-A")
             git(work, "commit", "-q", "-m", "seed")
             git(work, "push", "-q", path.as_uri(), "main")
