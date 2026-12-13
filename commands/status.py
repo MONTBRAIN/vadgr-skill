@@ -13,6 +13,7 @@ from commands import expiry, screen  # noqa: E402
 from commands.level import ceiling_words  # noqa: E402
 from commands.view import Halt  # noqa: E402
 from gates.lessons import still_open  # noqa: E402
+from gates.reviewed import lines as review_lines  # noqa: E402
 from ledger.control import CEILING, ceiling_of  # noqa: E402
 from ledger.records import Record  # noqa: E402
 from ledger.lease import newest, place  # noqa: E402
@@ -23,6 +24,7 @@ from supervisor.preflight import held_stop  # noqa: E402
 
 _SETUP_STATES = ("admitted", "waiting", "not a host")
 _NEEDS_SHOWN = 4
+_REVIEWS_SHOWN = 3
 
 
 @dataclass(frozen=True)
@@ -45,6 +47,7 @@ class Status:
     phone: str | None = None
     ceiling: str | None = None
     lessons: str | None = None
+    reviews: list[str] = field(default_factory=list)
 
 
 def _setup(records: list[Record]) -> tuple[str, str]:
@@ -122,7 +125,8 @@ def gather(view) -> Status:
     # The brake of the newest record; "-" says the oracle has never computed one.
     ceiling = f"{ceiling_words(ceiling_of(view.control_text(CEILING)))}, {shown(newest(view.all_records()))}"
     return Status(view.halted(), hosts, needs + [line for _, line in ends] + _fleet_says(view, host_map), stops,
-                  _spend_line(spent), phone, ceiling, f"lessons open: {len(still_open(view.all_records()))}")
+                  _spend_line(spent), phone, ceiling, f"lessons open: {len(still_open(view.all_records()))}",
+                  review_lines(view.all_records(), now.strftime("%Y-%m-%d")))
 
 
 def _phone_says(view, host_map: dict, now) -> tuple[list[str], str | None]:
@@ -173,7 +177,8 @@ def render(status: Status, width: int = screen.WIDTH, height: int = screen.HEIGH
         head += [f"NEEDS YOU: {len(status.needs)}", *status.needs[:_NEEDS_SHOWN], *([f"+{more} more"] if more > 0 else [])]
     if status.hosts is None:
         return screen.fit(head + ["no valid host map"], width)
-    tail = [line for line in (status.phone, status.ceiling, status.spend, status.lessons) if line is not None]
+    tail = screen.cut(status.reviews, _REVIEWS_SHOWN, "reviews")
+    tail += [line for line in (status.phone, status.ceiling, status.spend, status.lessons) if line is not None]
     room = height - len(head) - len(tail)
     body = [_host_line(h) for h in status.hosts]
     if len(body) > room:

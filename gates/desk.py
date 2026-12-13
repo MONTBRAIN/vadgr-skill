@@ -52,11 +52,19 @@ class Desk:
             raise Unjudged("the ledger push is pending")
 
     def judged(self, item: str, epoch: int, gate: str, head: str, decide: Callable[[], str],
-               more: Callable[[], dict] = dict) -> dict:
-        """`more` is what the record also says, read after the decision."""
+               more: Callable[[], dict] = dict, day: str = "") -> dict:
+        """`more` is what the record also says, read after the decision. With `day`, an answer equal
+        to this host's newest one of that day is not recorded again."""
         try:
             result, why = "pass", decide()
         except Refused as exc:
             result, why = "refused", str(exc)
-        self.append(("gate", {"item": item, "epoch": epoch, "gate": gate, "head": head, "result": result, "why": why, **more()}))
+        body = {"item": item, "epoch": epoch, "gate": gate, "head": head, "result": result, "why": why, **more()}
+        if not day or not self._said(body, day):
+            self.append(("gate", body))
         return {"result": result, "why": why, "head": head}
+
+    def _said(self, body: dict, day: str) -> bool:
+        before = [r for r in self.host.ledger.records(self.host.host_id) if r.kind == "gate" and not r.opaque
+                  and all(r.body.get(k) == body[k] for k in ("item", "epoch", "gate", "head"))]
+        return bool(before) and before[-1].body == body and (before[-1].at or "")[:10] == day

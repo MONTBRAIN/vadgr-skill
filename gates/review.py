@@ -295,8 +295,11 @@ class Session(Desk):
         if fix and (not _COMMIT.match(fix) or fix not in c.git("rev-list", f"{c.base}..{c.head}").split()):
             raise Unjudged("the fix is no commit of this change")
         item = c.worktree.item
-        if self.args.finding not in [r.body["finding"] for r in findings(self.view.all_records(), item)]:
+        of = {r.body["finding"]: r.body for r in findings(self.view.all_records(), item)}
+        if self.args.finding not in of:
             raise Unjudged(f"{item} has no such finding")
+        if reply and of[self.args.finding].get("gate") == "review":
+            raise Unjudged("the review check fails until what it read changes, so give the fix")
         self.append(("closure", {"item": item, "epoch": c.worktree.epoch, "finding": self.args.finding, "fix": fix, "reply": reply}))
         return {"result": "done"}
 
