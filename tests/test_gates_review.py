@@ -286,7 +286,7 @@ class TakeTests(ReviewCase):
         self.assertEqual(self.take(rid)[1]["result"], "again")
 
     def test_a_child_that_never_ran_is_no_try(self):
-        for state in ("refused", "failed") * 2:
+        for state in ("refused", "failed") * 3:
             rid = self.ask()
             self.state.write(f"{children.ANSWERS}/{rid}", {"schema": 1, "state": state, "why": "no", "token": ""})
             self.assertEqual(self.take(rid)[1]["result"], "again", state)
