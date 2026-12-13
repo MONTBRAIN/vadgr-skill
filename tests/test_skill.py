@@ -93,6 +93,9 @@ class ItemFileTests(unittest.TestCase):
         for name in ("item_attempts_per_state", "cross_platform_fix_rounds", "item_working_clock_s"):
             self.assertIn(name, text)
 
+    def test_an_item_that_waits_for_another_host_is_not_blocked(self):
+        self.assertIn("never `blocked` to wait for another host", " ".join(self.text.split()))
+
     def test_the_skill_file_sends_a_session_to_it(self):
         self.assertIn("SKILL/ITEM.md", (SKILL / "SKILL.md").read_text(encoding="utf-8"))
 

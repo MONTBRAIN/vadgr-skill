@@ -17,6 +17,7 @@ system; `account`, an account that needs the owner's identity; and `change`, one
 may make. The owner reads your `--found` on a telephone, so say in one short line what to do. Give no
 `--owner` for what another host, a service or you can end. A `blocked` item that came to you from
 another host needs `plan` first, and then you can look at it or move it.
+An item is never `blocked` to wait for another host: while it is, no other host runs what you asked for.
 
 An item has limits: `item_attempts_per_state` entries in a state, `cross_platform_fix_rounds` rounds of
 a cell that fails on another platform, and `item_working_clock_s` of work. The scripts count. A `move`

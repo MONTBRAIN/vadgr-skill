@@ -113,6 +113,10 @@ class OwedTests(unittest.TestCase):
     def test_a_part_with_no_definitions_counts_as_one_cell(self):
         self.assertEqual(self.counts(ask(parts=("A", "B"), definitions={"A": {"A1": "d", "A2": "d"}}))[0], [(MAC, "macos", "cells", 3, 3)])
 
+    def test_what_was_asked_for_a_blocked_item_is_not_shown_as_owed(self):
+        for state, rows in (("proving", 1), ("blocked", 0)):
+            self.assertEqual(len(W.owed([assigned(), item(state=state), ask()], [MAC])[0]), rows, state)
+
     def test_asks_of_two_items_are_two_rows(self):
         found, _ = self.of(ask(), assigned("i2"), item("i2"), ask(name="i2"))
         self.assertEqual([(o.item, o.repo) for o in found], [("i1", "o/vadgr-computer-use"), ("i2", "o/vadgr-computer-use")])

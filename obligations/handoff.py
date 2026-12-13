@@ -30,6 +30,7 @@ from ledger import gitcmd  # noqa: E402
 from obligations import carry, heads  # noqa: E402
 from obligations.named import Asked, named  # noqa: E402
 from obligations.owed import planned  # noqa: E402
+from supervisor.blocked import stopped  # noqa: E402
 from supervisor.snapshot import Worktree  # noqa: E402
 from verify.cells import ATTRIBUTES  # noqa: E402
 
@@ -159,8 +160,9 @@ def main(argv: list[str]) -> int:
         desk = Desk(args.home, host, args.nonce, args.token)
         desk.refresh()
         if args.what == "list":
+            still = stopped(desk.view.all_records())         # what was asked for a blocked item waits with it
             got = {"result": "done", "open": [{"id": a.id, "left": a.left, **{k: a.body[k] for k in ("what", "item", "head", "repo")}}
-                                              for a in asked(desk)]}
+                                              for a in asked(desk) if a.body["item"] not in still]}
         elif args.what == "open":
             c = context(desk, find(desk, args.id, "cells", "wsl-archive", *REQUESTS))
             got = {"result": "open", "path": str(c.tree), "head": c.head, "base": c.base}
