@@ -79,7 +79,8 @@ def _laps(records: list[Record], name: str) -> tuple[int, Counter]:
 
 def _worked(records: list[Record], name: str) -> int:
     held = {(r.body.get("epoch"), r.body.get("host")) for r in records
-            if r.kind == "assignment" and not r.opaque and r.body.get("item") == name}
+            if r.kind == "assignment" and not r.opaque and r.body.get("item") == name
+            and type(r.body.get("epoch")) is int and isinstance(r.body.get("host"), str)}
     return sum(r.body["seconds"] for r in records if r.kind == "worked" and not r.opaque and r.body.get("item") == name
                and type(r.body.get("seconds")) is int and r.body["seconds"] > 0 and type(r.body.get("epoch")) is int
                and (r.body["epoch"], r.host) in held)

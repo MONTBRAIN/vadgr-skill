@@ -26,6 +26,7 @@ from commands.probes import Probe, run_tool  # noqa: E402
 from commands.view import LedgerView  # noqa: E402
 from effects.run import runner_of  # noqa: E402
 from ledger import lease as L  # noqa: E402
+from ledger.gitcmd import GitError  # noqa: E402
 from ledger.records import Record  # noqa: E402
 from fleet.verdicts import ARTIFACTS  # noqa: E402
 from gates.items import Items, Refused  # noqa: E402
@@ -93,6 +94,10 @@ def _assignments(s: Session, view: LedgerView) -> list[dict]:
             if b.get("host") == s.host.host_id]
 
 
+def _held(s: Session, view: LedgerView) -> dict[str, int]:
+    return {one["item"]: one["epoch"] for one in _assignments(s, view)}
+
+
 def asked(records: list[Record], host_id: str) -> list[dict]:
     """What was asked of this host and is open. A part that it has blocked is no next action, and
     neither is one of an item that is blocked itself."""
@@ -137,24 +142,32 @@ def _mark(s: Session) -> dict | None:
     return mark if whole else None
 
 
+def _after(own: list[Record], mark: dict | None) -> list[Record]:
+    if mark is None or mark["newest"] is None:
+        return [] if mark is None else own
+    return next((own[n + 1:] for n, r in enumerate(own) if r.id == mark["newest"]), [])
+
+
 def _since(own: list[Record], mark: dict | None) -> list[str]:
     """The items that this host did something for since that mark: what is a sign of work to the
     conductor is what is charged."""
-    at = [n for n, r in enumerate(own) if mark is not None and r.id == mark["newest"]]
     found = list(mark["names"]) if mark is not None else []
-    for r in own[at[0] + 1:] if at else ():
+    for r in _after(own, mark):
         name = str(r.body.get("key")).split("/")[1:2] if r.kind == "snapshot" else [r.body.get("item")]
         found += [n for n in name if r.kind in ARTIFACTS and not r.opaque and isinstance(n, str)]
     return found
 
 
-def _charge(s: Session, cut_off: bool) -> list[str]:
+def _charge(s: Session, view: LedgerView, cut_off: bool) -> list[str]:
     """Writes what the tick since the mark cost each item that it was for, in equal parts. Gives the
     items of a snapshot that came after the last tick: they are for the next one."""
     mark, ledger = _mark(s), s.host.ledger
-    names = _since(ledger.records(ledger.host_id), mark)
+    own = ledger.records(ledger.host_id)
+    names = _since(own, mark)
     if mark is None or not mark["open"] or mark.get("boot") != s.boot:
         return names if mark is not None else []
+    if any(r.kind == "worked" for r in _after(own, mark)):
+        return []                        # it was charged, and the session ended before the next mark
     spent, doing = monotonic() - mark["mono"], mark["doing"]
     if cut_off:
         # No longer than the supervisor lets it live.
@@ -162,11 +175,11 @@ def _charge(s: Session, cut_off: bool) -> list[str]:
         if doing is not None:
             most = max(most, doing["until"] - mark["mono"] + s.constants["supervisor_restart_past_declared_s"])
         spent = min(spent, most)
-    mine = {b["item"]: b["epoch"] for b in _assignments(s, LedgerView(ledger.clone, control_branch=s.config.control_branch))}
-    names = set(names) | ({doing["item"]} if doing is not None and doing["item"] in mine else set())
-    for name in sorted(names & set(mine)):
+    held = _held(s, view)
+    names = set(names) | ({doing["item"]} if doing is not None and doing["item"] in held else set())
+    for name in sorted(names & set(held)):
         if int(spent / len(names)) > 0:
-            ledger.append("worked", {"item": name, "epoch": mine[name], "seconds": int(spent / len(names))})
+            ledger.append("worked", {"item": name, "epoch": held[name], "seconds": int(spent / len(names))})
     return []
 
 
@@ -176,17 +189,12 @@ def _set_mark(s: Session, names: list[str], is_open: bool) -> None:
                          "doing": None, "open": is_open})
 
 
-def _limit(s: Session, assignments: list[dict]) -> None:
-    """Blocks each item that is over a limit. One that cannot be blocked now is tried at the next tick."""
+def _limit(s: Session, view: LedgerView) -> None:
+    """Blocks each item that is over a limit. What cannot be blocked now is tried at the next tick."""
     try:
-        work = Items(s.home, s.host, s.config)
-    except Refused:
+        Items(s.home, s.host, s.config).limited(_held(s, view))
+    except (Refused, ValueError, GitError, OSError):
         return
-    for one in assignments:
-        try:
-            work.limited(one["item"], one["epoch"])
-        except (Refused, ValueError):
-            continue
 
 
 def begin(s: Session) -> dict:
@@ -210,8 +218,8 @@ def begin(s: Session) -> dict:
     if claimable is not None:
         got["claimed"] = L.claim(s.host.ledger, claimable).value
     view = LedgerView(s.host.ledger.clone, control_branch=s.config.control_branch)
-    got["assignments"], names = _assignments(s, view), _charge(s, cut_off=True)
-    _limit(s, got["assignments"])
+    got["assignments"], names = _assignments(s, view), _charge(s, view, cut_off=True)
+    _limit(s, view)
     _set_mark(s, names, is_open=True)
     records = view.with_own(s.host.ledger)          # with one of its own whose push failed
     got["asked"] = asked(records, s.host.host_id)
@@ -233,7 +241,8 @@ def declare(s: Session, kind: str, item: str, seconds: int) -> dict:
 
 
 def finish(s: Session, busy: bool, assignable: bool, unassigned: bool) -> dict:
-    _set_mark(s, _charge(s, cut_off=False), is_open=False)
+    view = LedgerView(s.host.ledger.clone, control_branch=s.config.control_branch)
+    _set_mark(s, _charge(s, view, cut_off=False), is_open=False)
     s.ticks = replace(s.ticks, completed=s.ticks.completed + 1, boot=s.boot or "", mono=monotonic(), assignable=assignable,
                       unassigned=unassigned, doing=None)
     ticks.write(s.state, s.ticks)

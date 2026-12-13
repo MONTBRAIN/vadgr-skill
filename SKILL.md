@@ -49,9 +49,11 @@ Then repeat this tick, for as long as the answers let you:
 3. Take one next action: of what `begin` lists as `asked`, or of your assignments, as
    `SKILL/ITEM.md` says. What is in `blocked` and not `due` is none. Read that file once in this
    session before the first one. Before anything that lasts longer than ten minutes, run
-   `tick.py declare --kind own-build --item <id> --seconds <n>`. On `refused`, nothing new was
-   recorded since your last declaration: record what you found, such as the gate that failed and the
-   head that fixes it, before you declare again. A tick with no declaration is ended after 150 minutes.
+   `tick.py declare --kind own-build --item <id> --seconds <n>`. On `refused`, this host
+   brought about nothing since its last declaration. What counts is a gate result on a new head, a
+   new result of a cell, a closed finding, or a move of an item to another state. A step, a look and
+   the same result again do not. Record one that counts before you declare again. A tick with no
+   declaration is ended after 150 minutes.
    With neither there is nothing to do. An assignment that is `astray` is no more in the plan: move its item to `blocked` with that
    reason, and back when the mark is gone.
    When you conduct, `PY SKILL/supervisor/assign.py` reads the plan. `--check` gives nothing: run it

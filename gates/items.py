@@ -29,6 +29,7 @@ from gates.mode import digest  # noqa: E402
 from ledger.control import MODE  # noqa: E402
 from ledger import gitcmd  # noqa: E402
 from ledger.store import PushOutcome  # noqa: E402
+from obligations.named import by_item  # noqa: E402
 from supervisor.blocked import OWNER, blocked  # noqa: E402
 from supervisor.config import Config, read_config  # noqa: E402
 from supervisor.limits import over  # noqa: E402
@@ -93,12 +94,21 @@ class Items:
         self.host.ledger.append("look", {"item": item.item, "epoch": item.epoch, "cell": "", "found": why, "owner": "change"})
         self._pushed()
 
-    def limited(self, name: str, epoch: int) -> None:
-        """Blocks an item of this host that is over a limit, once, also while no push goes through."""
-        item = current(self.view.with_own(self.host.ledger), name)
-        why = self._over(item) if item is not None and item.epoch == epoch and item.state != "blocked" else ""
-        if why:
-            self._stop(item, why)
+    def limited(self, held: dict[str, int]) -> None:
+        """Blocks each of these items, of this host in that epoch, that is over a limit, once, also
+        while no push goes through."""
+        of, constants = by_item(self.view.with_own(self.host.ledger)), self.view.constants()
+        for name, epoch in held.items():
+            its = of(name)
+            try:
+                item = current(its, name)
+                if item is None or item.epoch != epoch or item.state == "blocked":
+                    continue
+                why = over(its, name, constants)
+                if why:
+                    self._stop(item, why)
+            except (Refused, ValueError):
+                continue                 # one item keeps no other from its limit
 
     def _enter(self, was: Item, item: Item) -> dict:
         why = self._over(item)
