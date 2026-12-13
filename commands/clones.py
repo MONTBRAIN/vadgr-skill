@@ -173,7 +173,7 @@ def store_problem(work: Work) -> str | None:
                    timeout=_GIT_TIMEOUT_S)
         return None
     except (gitcmd.GitError, OSError) as exc:
-        return f"the snapshot store cannot be read: {exc}"
+        return f"the snapshot store cannot be read: {' '.join(str(exc).split())}"
 
 
 def probe_store(work: Work) -> str | None:

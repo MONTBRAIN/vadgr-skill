@@ -20,10 +20,10 @@ from commands.identity import os_hostname  # noqa: E402
 from commands.machine_lock import host_platform  # noqa: E402
 from commands.probes import run_tool  # noqa: E402
 from commands.screen import ascii_only  # noqa: E402
-from commands.steps import (BLOCKED, PASS, REFUSED, TOOL_STEPS, Context, Result, config_of, forked, found,  # noqa: E402
-                            on_tailnet, protected, tools)
+from commands.steps import (BLOCKED, PASS, REFUSED, TOOL_STEPS, Context, Result, config_of, constants,  # noqa: E402
+                            forked, found, on_tailnet, protected, tools)
 from commands.view import LedgerView  # noqa: E402
-from ledger.control import validate_constants, write_durably  # noqa: E402
+from ledger.control import write_durably  # noqa: E402
 from ledger.records import Lease  # noqa: E402
 from ledger.store import Ledger, LedgerConflict, LedgerUnreachable  # noqa: E402
 from ledger import gitcmd  # noqa: E402
@@ -85,15 +85,12 @@ def _tools(step: int, name: str):
 
 
 def _join_ledger(context: Context, url: str) -> str | None:
-    try:
-        constants = json.loads(context.view.control_text("constants.json") or "")
-    except (ValueError, RecursionError):
-        constants = None
-    if validate_constants(constants):
-        return "constants.json on the control branch is missing or not valid"
+    held, why = constants(context.view)
+    if held is None:
+        return why
     host_id = context.row["host_id"]
     ledger = Ledger(context.home / "ledger", host_id, url, sleep=sleep, lock_path=context.home / "ledger.lock")
-    genesis = Lease(holder=host_id, fencing_number=1, sequence=0, duration_s=constants["lease_duration_s"])
+    genesis = Lease(holder=host_id, fencing_number=1, sequence=0, duration_s=held["lease_duration_s"])
     try:
         ledger.create_or_join(genesis)
     except (LedgerUnreachable, LedgerConflict, gitcmd.GitError, OSError) as exc:

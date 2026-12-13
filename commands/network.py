@@ -160,7 +160,8 @@ def one_host(view, run: probes.Run, phone_probe: Callable[[], probes.Probe], nam
     host_map, lease = view.host_map(), view.lease()
     if host_map is None:
         return screen.Answer(["no valid host map"], {"error": "no valid host map"}, 1)
-    row = next((h for h in host_map["hosts"] if name in (h["host_id"], screen.short(h["host_id"]))), None)
+    # A whole id is first, since the short name of one host can be the id of another.
+    row = next((h for shown in (str, screen.short) for h in host_map["hosts"] if shown(h["host_id"]) == name), None)
     if row is None:
         why = f"{name} is no host. Hosts: {', '.join(screen.short(h['host_id']) for h in host_map['hosts'])}"
         return screen.Answer(screen.wrap(why), {"error": why}, 1)
@@ -180,10 +181,12 @@ def one_host(view, run: probes.Run, phone_probe: Callable[[], probes.Probe], nam
             "no record" if readable else "its newest record has no time"]
     told += [f"conductor #{conducts}"] if conducts is not None else []
     told += [f"{what} {probe.result}{f': {probe.why}' if probe.why else ''}" for what, probe in here.items()]
-    told += [f"phone {holder_words(said, screen.short)}"] if said is not None else []
-    lines = [line for text in screen.halt_lines(view.halted()) + told for line in screen.wrap(text)]
+    holder, halt = holder_words(said, screen.short) if said is not None else None, view.halted()
+    told += [f"phone {holder}"] if holder is not None else []
+    lines = [line for text in screen.halt_lines(halt) + told for line in screen.wrap(text)]
     return screen.Answer(lines, {"host_id": row["host_id"], "platform": row["platform"], "machine_id": row["machine_id"], "state": state,
-                                 "why": why, "age_s": seconds, "conductor": conducts,
+                                 "why": why, "age_s": seconds, "conductor": conducts, "phone_holder": holder,
+                                 "halt": asdict(halt) if halt is not None else None,
                                  "here": {what: asdict(probe) for what, probe in here.items()}})
 
 

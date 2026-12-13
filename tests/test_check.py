@@ -34,6 +34,10 @@ class CheckCase(StepsCase):
         self.outcomes = [Outcome("package", "pass", "")]
         code, out = self.run_setup()
         self.assertEqual(code, 0, out)
+        self.with_flutter()
+
+    def with_flutter(self):
+        """The fake machine installs nothing in the home."""
         self.flutter = self.home / "tools" / "flutter" / "bin" / "cache" / "flutter.version.json"
         self.flutter.parent.mkdir(parents=True)
         self.flutter.write_text('{"flutterVersion": "3.44.0"}', encoding="utf-8")
@@ -81,6 +85,7 @@ class CheckTests(CheckCase):
 
     def test_a_host_that_waits_says_so_at_its_last_step(self):
         self.run_setup()
+        self.with_flutter()
         self.only(10, "blocked", "not admitted")
 
     def test_the_identity_file(self):

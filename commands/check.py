@@ -35,7 +35,7 @@ def _clones(context: Context) -> Result:
     ledger = context.home / "ledger"
     return result(*(clones.fork_problem(work, repo) for repo in steps.forked(context.settings)),
                   *(clones.clone_problem(context.home / c.path, c.origin, c.upstream) for c in config.clones),
-                  clones.store_problem(work),
+                  clones.store_problem(work), steps.constants(context.view)[1],
                   None if read_config(context.home) == config else "the supervisor's config is not the one that setup writes",
                   None if (ledger / ".git").exists() else "the clone of the ledger is not there")
 
@@ -86,7 +86,7 @@ def check(context: Context) -> list[Result]:
     return [found(1, "identity", REFUSED, identity.problem(context.home, row)),
             steps.protected(context, user_home(), connectors.problem),
             steps.on_tailnet(context, probes.tailnet(context.run)),
-            *(steps.tools(n, name, toolchain.missing(context.run, context.platform, n, context.home), context.home)
+            *(steps.tools(n, name, toolchain.missing(context.run, context.platform, n, context.home, still=True), context.home)
               for n, name in steps.TOOL_STEPS),
             _clones(context), _revival(context), _registered(context),
             found(10, "the admission test", BLOCKED,

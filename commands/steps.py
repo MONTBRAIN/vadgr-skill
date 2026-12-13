@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -9,6 +10,7 @@ from typing import Callable
 
 from commands import clones, probes, protections, toolchain
 from commands.view import LedgerView
+from ledger.control import validate_constants
 from ledger.store import Ledger
 from supervisor.config import Clone, Config
 
@@ -83,6 +85,15 @@ def tools(step: int, name: str, left: list[toolchain.Missing], home: Path) -> Re
     return found(step, name, BLOCKED, *(
         f"{m.why}; run: {'; '.join(fetched(f) for f in m.fetch)}"
         f"{'; ' if m.fetch else ''}{'; '.join(subprocess.list2cmdline(c) for c in m.commands)}" for m in left))
+
+
+def constants(view: LedgerView) -> tuple[dict | None, str | None]:
+    """Those of the control branch now, or why there are none. A host never starts on older ones."""
+    try:
+        held = json.loads(view.control_text("constants.json") or "")
+    except (ValueError, RecursionError):
+        held = None
+    return (None, "constants.json on the control branch is missing or not valid") if validate_constants(held) else (held, None)
 
 
 def forked(settings: dict) -> list[str]:
