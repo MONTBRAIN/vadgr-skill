@@ -181,6 +181,23 @@ class SetOneConstantsTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.assertProblem("plan", bad)
 
+    def test_set_one_constants_review_tool_shape(self):
+        good = {"version": "2.1.346", "sha256": "ab" * 32}
+        self.assertEqual(self._problems("review_tool", good), [])
+        for bad in (dict(good, extra="x"), {"version": "2.1.346"}, {"sha256": "ab" * 32}, dict(good, version="2.1"),
+                    dict(good, version="2.1.346/../x"), dict(good, version="latest"), dict(good, version="2.1.346\n"),
+                    dict(good, version=2), dict(good, sha256="AB" * 32), dict(good, sha256="ab" * 31),
+                    dict(good, sha256=None), "2.1.346", None, []):
+            with self.subTest(bad=bad):
+                self.assertProblem("review_tool", bad)
+
+    def test_the_review_limits_are_whole_numbers_above_zero(self):
+        for key in ("review_input_limit_bytes", "review_daily_cap", "review_error_retries"):
+            self.assertIn(key, DEFAULT_CONSTANTS)
+            for bad in (0, -1, 1.5, "3", True, None):
+                with self.subTest(key=key, bad=bad):
+                    self.assertProblem(key, bad)
+
     def test_set_one_constants_the_keys_with_no_reader_are_gone(self):
         for key in ("canary_soak_s", "streak_length"):
             with self.subTest(key=key):

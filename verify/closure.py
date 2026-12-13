@@ -92,6 +92,10 @@ _SPAWN = frozenset(f"os.spawn{s}" for s in ("l", "le", "lp", "lpe", "v", "ve", "
 _PROCESS = _SHELL_CALLS | _ARGS_CALLS | _EXEC | _SPAWN | {"asyncio.create_subprocess_exec"}
 # A program of a process list whose later items a non-literal could make run something else.
 _RUNS_OTHERS = _INTERPRETER_WORDS | {"env", "xargs", "sudo"}
+# The review's one call. With its tools on, `claude` runs what its input asks, so the word fits only
+# as the first item of exactly this list.
+CLAUDE = ("claude", "-p", "--model", "fable", "--effort", "high", "--output-format", "json", "--tools", "",
+          "--strict-mcp-config")
 
 
 @dataclass(frozen=True)
@@ -811,6 +815,8 @@ class _Walk:
             return self.shell_command(label, word, args, folder, process, dialect)
         if (dialect == "cmd" and word.lower() == "call") or (dialect == "sh" and word in ("source", ".")):
             return self.sourced(label, word, args, folder, process, dialect)
+        if name == CLAUDE[0]:
+            raise _Unfit(f"{word}: not the review's own list")
         tools = self.allow.tools if dialect in ("sh", None) else {t.lower() for t in self.allow.tools}
         if name in _INTERPRETER_WORDS or (word if dialect in ("sh", None) else word.lower()) not in tools:
             raise _Unfit(f"{word}: not a tool script_tools names")
@@ -828,6 +834,8 @@ class _Walk:
                 raise _Unfit(f"{s}: an interpreter as data, which a tool could run")
             if any(r.lower() in _RUNS_TEXT for r in names):
                 raise _Unfit(f"{s}: runs text, as data")
+            if any(_name(r) == CLAUDE[0] for r in names):
+                raise _Unfit(f"{s}: the review's tool as data, which a tool could run")
             if any(r in ("source", ".") for r in _readings(s, forms=False)):
                 # The file sourced may follow as the next word, or as a later value of this one.
                 if k + 1 < len(items) and self.reaches(items[k + 1], folder):
@@ -1390,6 +1398,8 @@ class _Walk:
             self.refuse(label, f"{qual}(): a program that is not a literal, unresolved")
             return
         words = [e.value if isinstance(e, ast.Constant) and isinstance(e.value, str) else None for e in items]
+        if tuple(words) == CLAUDE and CLAUDE[0] in self.allow.tools:
+            return
         if _name(words[0]) in _RUNS_OTHERS and any(w is None for w in words[1:]):
             self.refuse(label, f"{qual}(): an argument that is not a literal after {words[0]}, unresolved")
             return

@@ -1310,6 +1310,42 @@ class ProcessArgumentTests(unittest.TestCase):
                 self.assertEqual(self.refused(f"import os\nimport subprocess\n{call}\n", allow=named), "")
 
 
+class ToolRuleTests(unittest.TestCase):
+    """The review's one call. `claude` runs what its input asks unless every tool is off, so the word
+    fits as the first item of one literal list and nowhere else, even while script_tools names it."""
+
+    LIST = ["claude", "-p", "--model", "fable", "--effort", "high", "--output-format", "json", "--tools", "",
+            "--strict-mcp-config"]
+    NAMED = Allow(tools=frozenset({"claude", "git"}))
+
+    def refused(self, call, allow=NAMED):
+        return py({"m.py": f"import subprocess\n{call}\n"}, allow=allow)[1].get("m.py", "")
+
+    def test_the_whole_list_fits_while_script_tools_names_claude(self):
+        self.assertEqual(self.refused(f"subprocess.run({self.LIST!r}, input=b'x', capture_output=True, timeout=9)"), "")
+        self.assertIn("claude", self.refused(f"subprocess.run({self.LIST!r})", allow=Allow(tools=frozenset({"git"}))))
+
+    def test_any_other_list_is_refused(self):
+        lists = [self.LIST[:k] + self.LIST[k + 1:] for k in range(1, len(self.LIST))]
+        lists += [self.LIST + [more] for more in ("--verbose", "x", "--tools", "Bash")]
+        lists += [["claude"], ["claude.exe", *self.LIST[1:]], ["Claude", *self.LIST[1:]], ["claude2", *self.LIST[1:]],
+                  [x if x != "fable" else "opus" for x in self.LIST], [x or "Bash" for x in self.LIST],
+                  ["claude", *reversed(self.LIST[1:])]]
+        for one in lists:
+            with self.subTest(one=one):
+                self.assertIn("claude", self.refused(f"subprocess.run({one!r})").lower())
+        self.assertNotEqual(self.refused("subprocess.run(['claude', *more])"), "")
+        for one in (["git", "claude", "-p"], ["git", "x", "claude -p y"], ["git", "/usr/bin/claude"]):
+            self.assertIn("claude", self.refused(f"subprocess.run({one!r})"))
+        self.assertNotEqual(self.refused(f"subprocess.run({self.LIST!r}, cwd='x')"), "")
+
+    def test_shell_text_that_names_claude_is_refused(self):
+        line = "claude -p --model fable --effort high --output-format json --tools '' --strict-mcp-config"
+        for text in (line, "claude", "claude --version", "git log && " + line, "git x claude -p", "git x '/a/claude -p y'"):
+            with self.subTest(text=text):
+                self.assertIn("claude", self.refused(f"subprocess.run({text!r}, shell=True)"))
+
+
 class EnvironReadTests(unittest.TestCase):
     def refused(self, body, allow=Allow(env=frozenset({"LANG"}))):
         return py({"m.py": "import os\n" + body + "\n"}, allow=allow)[1].get("m.py", "")

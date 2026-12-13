@@ -128,7 +128,7 @@ class CiTests(unittest.TestCase):
 class ReviewTests(unittest.TestCase):
     def check(self, verdict="pass", diff=D, evidence=E, manifest=M, **kw):
         conclusion = {"pass": "success", "fail": "failure", "error": "failure"}[verdict]
-        summary = dump(Verdict(verdict, "a-model", diff, evidence, manifest))
+        summary = dump(Verdict(verdict, "claude-fable-5-2", diff, evidence, manifest, ("diff",) if verdict == "fail" else ()))
         return run("review", app=kw.pop("app", APP), conclusion=kw.pop("conclusion", conclusion), summary=kw.pop("summary", summary),
                    **kw)
 
@@ -158,8 +158,8 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(review([self.check("fail")], APP, HEAD, D, E), Finding("review", "refused", "the review failed"))
 
     def test_a_summary_that_does_not_read_or_a_conclusion_unlike_its_verdict_is_unread(self):
-        good = dump(Verdict("pass", "a-model", D, E, M))
-        for summary in (good[:-1] + ',"x":1}', good.replace('"model":"a-model",', ""), good + " more", None):
+        good = dump(Verdict("pass", "claude-fable-5-2", D, E, M))
+        for summary in (good[:-1] + ',"x":1}', good.replace('"model":"claude-fable-5-2",', ""), good + " more", None):
             with self.subTest(summary=summary):
                 self.assertEqual(review([self.check(summary=summary)], APP, HEAD, D, E).kind, "unread")
         self.assertEqual(review([self.check(conclusion="failure")], APP, HEAD, D, E).kind, "unread")

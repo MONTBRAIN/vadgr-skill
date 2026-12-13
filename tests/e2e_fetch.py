@@ -449,7 +449,7 @@ def considered(record, docs: str) -> dict[str, int]:
 def counted_units(overlay: Overlay, unit_requests: int | None):
     """Each unit of the fetch opened and closed on the overlay; with `unit_requests`, each pull
     request's unit has that budget of requests, and a base keeps its own."""
-    original = fetch_module._Job.read_unit
+    original = fetch_module.Job.read_unit
 
     def read_unit(job, part, full, numbers, body):
         overlay.open_unit(part, full, numbers)
@@ -461,7 +461,7 @@ def counted_units(overlay: Overlay, unit_requests: int | None):
         finally:
             record_module.UNIT_REQUESTS = budget
             overlay.unit = None
-    with mock.patch.object(fetch_module._Job, "read_unit", read_unit):
+    with mock.patch.object(fetch_module.Job, "read_unit", read_unit):
         yield
 
 

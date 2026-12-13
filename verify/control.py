@@ -57,18 +57,23 @@ DEFAULT_CONSTANTS: dict[str, int] = {
     "item_attempts_per_state": 5,
     "item_working_clock_s": _DAY,
     "daily_spend_usd_per_host": 50,
+    "review_input_limit_bytes": 1_800_000,
+    "review_daily_cap": 40,
+    "review_error_retries": 3,
 }
 
 
 _PIN = re.compile(r"[0-9a-f]{40}")
 _PYTHON = re.compile(r"[0-9]+\.[0-9]+")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+_VERSION = re.compile(r"[0-9]{1,9}(?:\.[0-9]{1,9}){2}")
 _STRING_LISTS = ("expression_allow", "set_two_environments", "script_tools", "script_modules",
                  "script_expressions", "script_env")
 _PATH_MAPS = ("set_one_workflows", "set_one_code", "policy_documents", "workflow_migration")
 # The constants the verifying modules read. They name the owner's repositories, pins and
 # allowances, so they have no default.
 SET_ONE_KEYS = ("python", *_STRING_LISTS, "action_allow", "repositories", *_PATH_MAPS,
-                "gate_repository", "decision_register", "plan")
+                "gate_repository", "decision_register", "plan", "review_tool")
 
 
 def _filled(value: Any) -> bool:
@@ -91,6 +96,12 @@ def _path(value: Any, folder: bool = False) -> bool:
 def _distinct(items: Any, each: Callable[[Any], bool]) -> bool:
     return (type(items) is list and all(each(i) for i in items)
             and len({i for i in items}) == len(items))
+
+
+def review_tool(value: Any) -> bool:
+    """Whether a value is the review tool: its version, and the sha256 of its Linux file."""
+    return (type(value) is dict and set(value) == {"version", "sha256"} and all(type(v) is str for v in value.values())
+            and _VERSION.fullmatch(value["version"]) is not None and _SHA256.fullmatch(value["sha256"]) is not None)
 
 
 def _set_one_problems(c: dict) -> list[str]:
@@ -123,6 +134,7 @@ def _set_one_problems(c: dict) -> list[str]:
     rule("plan", type(plan) is dict and set(plan) == {"repo", "plans", "progress"}
          and type(plan["repo"]) is str and plan["repo"] in held and _path(plan["plans"])
          and _path(plan["progress"]))
+    rule("review_tool", review_tool(c["review_tool"]))
     return problems
 
 
