@@ -12,7 +12,7 @@ from unittest import mock
 from tests import support  # noqa: F401  puts the skill on the path
 
 from commands import machine_lock
-from commands.machine_lock import Holder, MachineLock, WSLNotYet, host_platform, read_holder
+from commands.machine_lock import Holder, MachineLock, host_platform, read_holder
 
 WORKER = Path(__file__).resolve().parent / "lock_holder.py"
 # WSL's kernel is Linux, so there the suite proves the flock branch.
@@ -76,10 +76,10 @@ class MachineLockTests(LockCase):
         p, _ = self.held_by_process()
         p.kill()
         p.wait(timeout=20)
-        self.assertEqual(read_holder(self.home).host_id, "vadgr-other-01")
+        self.assertEqual(read_holder(self.home, PLATFORM).host_id, "vadgr-other-01")
         mine = self.lock()
         self.assertTrue(mine.acquire(timeout_s=20))
-        self.assertEqual(read_holder(self.home).host_id, "vadgr-win-01")
+        self.assertEqual(read_holder(self.home, PLATFORM).host_id, "vadgr-win-01")
         mine.release()
 
     def test_a_child_of_a_killed_holder_does_not_keep_the_lock(self):
@@ -98,10 +98,10 @@ class MachineLockTests(LockCase):
 
     def test_holder_file_names_the_holder_only_while_held(self):
         mine = self.lock()
-        self.assertIsNone(read_holder(self.home))
+        self.assertIsNone(read_holder(self.home, PLATFORM))
         with mine:
-            self.assertEqual(read_holder(self.home), holder("vadgr-win-01"))
-        self.assertIsNone(read_holder(self.home))
+            self.assertEqual(read_holder(self.home, PLATFORM), holder("vadgr-win-01"))
+        self.assertIsNone(read_holder(self.home, PLATFORM))
 
     def test_timeout_returns_false(self):
         self.held_by_process()
@@ -109,7 +109,7 @@ class MachineLockTests(LockCase):
         start = time.monotonic()
         self.assertFalse(mine.acquire(timeout_s=0.2))
         self.assertLess(time.monotonic() - start, 10)
-        self.assertEqual(read_holder(self.home).host_id, "vadgr-other-01")
+        self.assertEqual(read_holder(self.home, PLATFORM).host_id, "vadgr-other-01")
         with self.assertRaises(RuntimeError):
             mine.release()
 
@@ -155,7 +155,7 @@ class MachineLockTests(LockCase):
         for text in ("", "not json", "[]", '{"host_id": "x"}', '{"host_id": 1, "session": "s", "cell": "c", '
                      '"started_at": "t", "pid": 1}'):
             (self.home / "machine.holder").write_text(text, encoding="utf-8")
-            self.assertIsNone(read_holder(self.home), text)
+            self.assertIsNone(read_holder(self.home, PLATFORM), text)
 
     def test_the_home_is_created(self):
         home = self.home / "new" / "home"
@@ -163,9 +163,30 @@ class MachineLockTests(LockCase):
         with lock:
             self.assertTrue((home / "machine.lock").exists())
 
-    def test_wsl_has_no_lock_of_its_own(self):
-        with self.assertRaises(WSLNotYet):
-            MachineLock(self.home, holder("vadgr-wsl-01"), platform="wsl")
+    def test_a_wsl_host_takes_the_lock_of_windows_and_never_one_of_its_home(self):
+        kept, calls, alive = object(), [], [True]
+        answers = iter([None, kept])
+        with mock.patch.object(machine_lock.windows_lock, "take", lambda text: calls.append(text) or next(answers)), \
+                mock.patch.object(machine_lock.windows_lock, "held", lambda k: k is kept and alive[0]), \
+                mock.patch.object(machine_lock.windows_lock, "holder", lambda: calls[0]), \
+                mock.patch.object(machine_lock.windows_lock, "release", lambda k: calls.append(k)):
+            mine = MachineLock(self.home / "wsl", holder("vadgr-wsl-01"), platform="wsl", sleep=lambda s: None)
+            self.assertFalse(mine.held())
+            self.assertTrue(mine.acquire(timeout_s=60))
+            self.assertTrue(mine.held())
+            self.assertEqual(read_holder(self.home, "wsl"), holder("vadgr-wsl-01"))
+            alive[0] = False
+            self.assertFalse(mine.held())
+            mine.release()
+        self.assertEqual((len(calls), calls[0] == calls[1], calls[2] is kept), (3, True, True))
+        self.assertFalse((self.home / "wsl").exists())
+
+    def test_a_native_lock_is_held_until_its_release(self):
+        mine = self.lock()
+        self.assertFalse(mine.held())
+        with mine:
+            self.assertTrue(mine.held())
+        self.assertFalse(mine.held())
 
     def test_an_unknown_platform_is_refused(self):
         with self.assertRaises(ValueError):

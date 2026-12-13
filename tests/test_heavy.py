@@ -94,7 +94,7 @@ class TakeTests(HeavyCase):
         got = self.take()
         self.assertEqual((got["exit"], got["state"], got["cell"]), (0, "held", "H01"))
         self.assertFalse(self.free())
-        self.assertEqual(read_holder(self.home).cell, "H01")
+        self.assertEqual(read_holder(self.home, NATIVE).cell, "H01")
         self.assertEqual(self.call("check")["state"], "held")
         got = self.call("release")
         self.assertEqual((got["exit"], got["state"], got["cell"]), (0, "free", "H01"))
@@ -134,7 +134,7 @@ class TakeTests(HeavyCase):
         command = [sys.executable, "-B", str(Path(heavy.__file__)), "take", "--home", str(self.home), "--nonce", self.nonce,
                    "--duration", "60"]
         if PLATFORM == "wsl":
-            self.skipTest("a command of its own is of the host WSL, which takes no lock")
+            self.skipTest("a command of its own would take the lock of this machine's Windows")
         both = [subprocess.Popen([*command, "--token", t, "--cell", c], stdout=subprocess.PIPE, text=True)
                 for t, c in ((MAIN, "H01"), (CHILD, "H02"))]
         got = [json.loads(p.communicate(timeout=90)[0]) for p in both]
@@ -184,12 +184,24 @@ class TakeTests(HeavyCase):
         got = self.take()
         self.assertEqual((got["state"], got["why"]), ("refused", "HALT is in force"))
 
-    def test_a_wsl_host_is_blocked(self):
+    def test_a_wsl_host_has_no_visual_cell(self):
         self.entry()
         with mock.patch.object(heavy, "host_platform", lambda: "wsl"):
+            got = self.take("H01", "--screen")
+        self.assertEqual((got["exit"], got["state"], self.started), (1, "refused", []))
+        self.assertIn("visual", got["why"])
+
+    def test_a_wsl_host_is_told_which_cell_of_windows_is_in_its_way(self):
+        self.entry()
+        orders = []
+
+        def busy(home, order):
+            orders.append(order)
+            return [sys.executable, "-c", f"raise SystemExit({heavy._BUSY})"]
+        with mock.patch.object(heavy, "host_platform", lambda: "wsl"), mock.patch.object(heavy, "_command", busy), \
+                mock.patch.object(heavy, "read_holder", lambda home, platform: LockHolder("w", "s", "H07 " + platform, "t", 1)):
             got = self.take()
-        self.assertEqual((got["exit"], got["state"]), (1, "blocked"))
-        self.assertIn("Windows", got["why"])
+        self.assertEqual((got["state"], got["by"]["cell"], orders[0].platform), ("busy", "H07 wsl", "wsl"))
 
     def test_a_holder_that_ends_before_it_answers(self):
         self.entry()
@@ -293,6 +305,15 @@ class HoldTests(HeavyCase):
     def test_a_cell_with_no_screen_never_looks(self):
         self.assertEqual(self.hold([], screen=False, each=self.release_after(2))["state"], "free")
         self.assertEqual(self.asked, 0)
+
+    def test_a_lock_that_ends_under_a_hold_voids_it_for_good(self):
+        for answers in ([True, False, False, False], [True, True, True, False], [True, False, True, True]):
+            State(self.home).remove(heavy.request_of(heavy.key_of(MAIN)))
+            asked = iter(answers)
+            with mock.patch.object(MachineLock, "held", lambda lock: next(asked)):
+                got = self.hold([], screen=False, each=self.release_after(4))
+            self.assertEqual((got["state"], got["over"]), ("void", True), answers)
+            self.assertIn("lock", got["why"])
 
     def test_a_request_for_another_hold_is_not_for_this_one(self):
         State(self.home).write_text(heavy.request_of(heavy.key_of(MAIN)), "take-0")
