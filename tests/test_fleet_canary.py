@@ -132,6 +132,12 @@ class BinderTests(SkillCase):
         self.bind()
         self.assertEqual(self.bound()[2:], [(four, LINUX)])
 
+    def test_the_newest_one_stays_with_its_host_after_the_window(self):
+        self.bind()
+        self.now = NOW + timedelta(seconds=200000)
+        self.bind()
+        self.assertEqual(len(self.bound()), 1)
+
     def test_one_that_a_host_took_by_itself_is_waited_for_too(self):
         self.canary(MAC, self.merge, "taken", date="2026-12-13T11:00:00Z")
         self.bind()

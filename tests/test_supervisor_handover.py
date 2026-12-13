@@ -210,6 +210,12 @@ class PinTests(HandoverCase):
         self.assertEqual(self.h.target, self.one)
         self.assertEqual(self.h.kind, "pin")
 
+    def test_a_new_pin_is_fetched_at_once(self):
+        self.pin.step()
+        self.named = self.one
+        self.pin.step()
+        self.assertEqual(self.fetches, 2)
+
     def test_a_pin_that_goes_back_withdraws_it(self):
         self.named = self.one
         self.pin.step()
@@ -302,6 +308,11 @@ class CanaryTests(HandoverCase):
         self.assertIsNone(self.pin.step())
         self.assertIsNone(self.h.target)
         self.said = [*self.theirs, said(self.merge, "passed", MAC)]
+        self.assertIsNone(self.pin.step())
+        self.assertEqual((self.h.target, self.flag.read()), (self.merge, None))
+
+    def test_a_pinned_host_flags_nothing(self):
+        self.said, self.named = self.mine, self.merge
         self.assertIsNone(self.pin.step())
         self.assertEqual((self.h.target, self.flag.read()), (self.merge, None))
 

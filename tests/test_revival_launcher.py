@@ -507,6 +507,22 @@ class CountTests(LauncherCase):
             self.fire()
         self.assertEqual((self.store.read().installed, self.count()), (self.two, 0))
         self.assertTrue(self.flag.of(self.two)["done"])
+        self.assertEqual(self.sum(), self.enough)               # and nothing is counted any more
+
+    def test_enough_ticks_and_the_limit_in_one_firing_restore_nothing(self):
+        for n in range(1, LIMIT + 1):
+            self.session(n)
+        self.session(90, code=0, planned=True, ticks=self.enough)
+        self.fire()
+        self.assertEqual((self.store.read().installed, self.flag.of(self.two)["done"]), (self.two, True))
+
+    def test_a_proven_pair_with_nobody_there_counts_no_failed_start(self):
+        self.proven(self.two)
+        self.dies()
+        for n in range(1, LIMIT + 1):
+            self.session(n)
+        self.fire()
+        self.assertEqual((self.count(), self.marker()), (0, None))
 
     def test_a_pair_that_was_proven_before_is_counted_and_never_restored(self):
         self.proven(self.two)

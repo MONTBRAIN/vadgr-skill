@@ -503,6 +503,17 @@ class ClockTests(unittest.TestCase):
         self.assertFalse(obs.expired())
         clock.now = 1799
         self.assertFalse(obs.expired())
+
+    def test_what_was_never_seen_is_not_silent_however_long_the_machine_is_up(self):
+        clock = FakeClock()
+        clock.now = 500000
+        obs = L.LeaseObserver(900, clock.monotonic)
+        self.assertEqual((obs.silent(), obs.expired()), (0, False))
+        obs.observe(Lease("vadgr-win-01", 1, 0, 900))
+        clock.now += 2700
+        self.assertEqual(obs.silent(), 3)
+        obs.forget()
+        self.assertEqual((obs.silent(), obs.expired()), (0, False))
         clock.now = 1800
         self.assertTrue(obs.expired())
 
