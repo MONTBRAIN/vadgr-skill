@@ -134,6 +134,33 @@ class IterationTests(unittest.TestCase):
         self.assertFalse(M.run_in_a(self.one, self.facts(pulls=other)))
 
 
+class PatchTests(unittest.TestCase):
+    """A patch is of an iteration that is released, so it moves no mode."""
+
+    def old(self):
+        return it(0, 1, vadgr=["0.1.0"]), [], {("vadgr", "0.1.0"): "2026-01-01T00:00:00Z"}
+
+    def test_a_design_after_the_release_of_its_row_starts_no_iteration(self):
+        one, _, releases = self.old()
+        self.assertIsNone(M.started(one, M.Facts((pull(0, 1, design=True, created=month(3)),), releases)))
+        two = it(9, 1, vadgr=["1.1.0", "1.1.2"])
+        late = M.Facts((pull(9, 1, design=True, created=month(3)),), {("vadgr", "1.1.0"): month(1), ("vadgr", "1.1.2"): month(4)})
+        self.assertEqual(M.started(two, late), month(3))         # the last release of the row ends it
+
+    def test_the_design_of_a_patch_of_an_old_row_moves_no_mode(self):
+        specs = [a_iteration(k, month(k), month(k, 15)) for k in range(1, 6)]
+        order, facts = world(self.old(), *specs, (it(9, 6, vadgr=["1.6.0"]), [], {}), (it(9, 7, vadgr=["1.7.0"]), [], {}))
+        before = M.modes(order, facts, Mode("schedule", None, ""), NOW)
+        patch = pull(0, 1, design=True, created=month(8), merged=month(8, 2), approved=month(8, 2), n=90)
+        self.assertEqual(M.modes(order, M.Facts(facts.pulls + (patch,), facts.releases), Mode("schedule", None, ""), NOW), before)
+
+    def test_without_his_approval_it_still_takes_its_row_out_of_the_count(self):
+        one, pulls, releases = a_iteration(1, month(1), month(2))
+        for approved, want in ((month(3, 2), True), (None, False)):
+            patch = pull(9, 1, design=True, created=month(3), merged=month(3, 3), approved=approved, n=90)
+            self.assertEqual(M.successful(one, M.Facts((*pulls, patch), releases)), want)
+
+
 class ScheduleTests(unittest.TestCase):
     def test_five_A_then_B_then_A(self):
         specs = [a_iteration(k, month(k), month(k, 15)) for k in range(1, 6)]
@@ -297,6 +324,11 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(got, [("vadgr", 8, False, None), ("vadgr", 9, False, None),
                                ("vadgr-docs", 5, True, "2027-01-01T06:00:00Z")])
         # No review is read for a pull request that did not merge.
+        self.assertNotIn("repos/o/vadgr/pulls/8/reviews?per_page=100&page=1", self.api.asked)
+
+    def test_a_patch_is_no_implementation_and_no_merge_of_its_iteration(self):
+        self.pulls("o/vadgr", 1, [self.row(8, "vadgr/9.1/patch-vadgr-1.1.1"), self.row(9, "vadgr/9.1/patch-1.1.1", merged=None)])
+        self.assertEqual([p.number for p in self.read().pulls], [9])
         self.assertNotIn("repos/o/vadgr/pulls/8/reviews?per_page=100&page=1", self.api.asked)
 
     def test_it_stops_at_the_ruling(self):

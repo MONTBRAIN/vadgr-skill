@@ -53,7 +53,7 @@ class BranchTests(unittest.TestCase):
         self.assertEqual(branch("product", kind(pull("host-01/x"), "product")),
                          Finding("branch", "refused", "names no iteration branch"))
         self.assertEqual(branch("product", kind(pull("vadgr/04.2/x"), "product")).kind, "refused")
-        for role, ref in (("product", "vadgr/4.2/x"), ("product", "vadgr/4.2/patch-1.2.3"), ("docs", "host-01/x"),
+        for role, ref in (("product", "vadgr/4.2/x"), ("product", "vadgr/4.2/patch-vadgr-1.2.3"), ("docs", "host-01/x"),
                           ("docs", "vadgr/4.2/design"), ("skill", "anything")):
             with self.subTest(role=role, ref=ref):
                 self.assertIsNone(branch(role, kind(pull(ref, repo=DOCS if role == "docs" else PRODUCT), role)))
@@ -296,9 +296,35 @@ class ItemTests(unittest.TestCase):
         self.assertEqual(self.gates([item()], committed=whole), [])
         self.assertEqual(self.spies["evidence"].call_args.args[3], {blob(ATTRIBUTES), blob(b"r")})
 
+    LOG = "| Patch | Repo | Phase | Found by | What it fixed |\n|---|---|---|---|---|\n| `0.7.1` | `vadgr` | 4 | `A1` | x |\n"
+    PATCH = "patch-vadgr-0.7.1"
+
+    def patch(self, log=None, role="product", minor="0.7.1"):
+        """The gates of that patch, its folders and its runbook of its own version, with that text as the patch log."""
+        committed = {path.replace("0.7.0", "0.7.1"): file for path, file in self.committed.items()}
+        if log is not None:
+            committed["general/PATCHES.md"] = f(log)
+        records = [item(name=self.PATCH, minor=minor), cell_record(Q1, name=self.PATCH)]
+        p = pull(f"vadgr/4.2/{self.PATCH}") if role == "product" else pull(f"vadgr/4.2/{self.PATCH}", repo=DOCS, head=OTHER)
+        files = {path.replace("0.7.0", "0.7.1"): file for path, file in self.files.items()}
+        return self.gates(records, p=p, role=role, files=files, committed=committed)
+
     def test_a_patch_is_an_item_named_by_its_branch(self):
-        p = pull("vadgr/4.2/patch-0.7.1")
-        self.assertEqual(self.gates([item(name="patch-0.7.1")], p=p), [])
+        for role in ("product", "docs"):
+            self.assertEqual(self.patch(self.LOG.encode(), role), [], role)
+
+    def test_the_evidence_of_a_patch_holds_its_row_of_the_log(self):
+        want = [Finding("evidence", "wait", "general/PATCHES.md has no row of vadgr 0.7.1")]
+        for text in (None, "", self.LOG.replace("0.7.1", "0.7.2"), self.LOG.replace("`vadgr`", "`vadgr-mobile`"), self.LOG.replace("`A1`", "")):
+            for role in ("product", "docs"):
+                with self.subTest(text=text, role=role):
+                    self.assertEqual(self.patch(None if text is None else text.encode(), role), want)
+        self.assertEqual(self.patch(b"\xff"), want)
+
+    def test_a_patch_whose_record_has_another_version_is_refused(self):
+        for role in ("product", "docs"):
+            self.assertEqual(self.patch(self.LOG.encode(), role, minor="0.7.0"),
+                             [Finding("item", "refused", "the item is of version 0.7.0")], role)
 
     def test_an_evidence_pull_request_needs_a_record_of_a_product_and_no_state(self):
         p = pull(repo=DOCS, head=OTHER)
@@ -423,9 +449,9 @@ ORDER = [iteration_of(4, 1, vadgr=["0.6.0"]), iteration_of(4, 2, vadgr=["0.7.0",
 
 
 class IterationTests(unittest.TestCase):
-    def it(self, ref, role="product", tags=(), open_name="4.2", repo=PRODUCT):
+    def it(self, ref, role="product", tags=(), open_name="4.2", repo=PRODUCT, waiting=(), order=ORDER):
         p = pull(ref, repo=repo)
-        return iteration(p, kind(p, role), ORDER, list(tags), open_name)
+        return iteration(p, kind(p, role), order, list(tags), open_name, list(waiting))
 
     def test_an_item_of_the_open_iteration_passes_and_of_another_is_refused(self):
         self.assertIsNone(self.it("vadgr/4.2/x"))
@@ -436,12 +462,23 @@ class IterationTests(unittest.TestCase):
         self.assertEqual(self.it("vadgr/4.2/design"),
                          Finding("iteration", "refused", "an item named design: a design pull request is in the documents only"))
 
-    def test_a_patch_needs_its_tag_and_its_row(self):
-        self.assertIsNone(self.it("vadgr/4.2/patch-0.7.1", tags=["v0.7.1"], open_name="4.3"))
-        self.assertEqual(self.it("vadgr/4.2/patch-0.7.1", tags=[]).kind, "refused")
-        self.assertEqual(self.it("vadgr/4.2/patch-0.7.1", tags=["v0.7.1-rc1"]).kind, "refused")
-        self.assertEqual(self.it("vadgr/4.2/patch-0.5.2", tags=["v0.5.2"]).kind, "refused")
-        self.assertEqual(self.it("vadgr/4.9/patch-0.7.1", tags=["v0.7.1"]).kind, "refused")
+    def test_a_patch_is_the_next_one_of_its_repository_on_the_iteration_that_it_patches(self):
+        ref, tags = "vadgr/4.2/patch-vadgr-0.7.2", ["v0.7.1", "v0.6.0"]
+        for open_name in ("4.2", "4.3", None):
+            self.assertIsNone(self.it(ref, tags=tags, open_name=open_name))
+        cases = {"another repository": ("vadgr/4.2/patch-vadgr-mobile-0.7.2", tags), "a version with a tag": (ref, [*tags, "v0.7.2"]),
+                 "one too high": ("vadgr/4.2/patch-vadgr-0.7.3", tags), "no tag": (ref, []), "a tag of another form": (ref, ["v0.7.1-rc1"]),
+                 "another iteration": ("vadgr/4.1/patch-vadgr-0.7.2", tags), "an iteration that is none": ("vadgr/4.9/patch-vadgr-0.7.2", tags),
+                 "a version of the plan": ("vadgr/4.2/patch-vadgr-0.7.1", ["v0.7.0"]), "a line of no row": ("vadgr/4.2/patch-vadgr-0.8.1", ["v0.8.0"])}
+        for name, (branch, given) in cases.items():
+            with self.subTest(case=name):
+                got = self.it(branch, tags=given)
+                self.assertEqual((got.gate, got.kind), ("iteration", "refused"))
+
+    def test_a_patch_carries_no_merge_that_is_not_released(self):
+        ref, tags = "vadgr/4.2/patch-vadgr-0.7.2", ["v0.7.1"]
+        self.assertEqual(self.it(ref, tags=tags, waiting=[41, 44]), Finding("iteration", "wait", "#41, #44 merged and not released"))
+        self.assertIsNone(self.it("vadgr/4.2/x", tags=tags, waiting=[41]))
 
     def test_a_design_needs_a_row_of_the_plan(self):
         self.assertIsNone(self.it("vadgr/4.1/design", role="docs", repo=DOCS))
@@ -471,7 +508,7 @@ class ApprovalTests(unittest.TestCase):
         modes = {"4.1": "B", "4.2": "A", "4.3": "B"}
         cases = [("vadgr/4.1/x", "product", "4.2", "B"), ("vadgr/4.2/x", "product", "4.3", "A"),
                  ("vadgr/4.1/design", "docs", "4.2", "B"), ("vadgr/4.2/design", "docs", "4.3", "A"),
-                 ("vadgr/4.1/patch-0.6.1", "product", "4.2", "A"), ("vadgr/4.1/patch-0.6.1", "product", "4.3", "B"),
+                 ("vadgr/4.1/patch-vadgr-0.6.1", "product", "4.2", "A"), ("vadgr/4.1/patch-vadgr-0.6.1", "product", "4.3", "B"),
                  ("vadgr/4.2/x", "docs", "4.3", "B"), ("host-01/x", "docs", "4.3", "B"), ("anything", "skill", "4.2", "A"),
                  ("anything", "skill", "4.3", "B"), ("vadgr/4.9/x", "product", "4.3", "A")]
         for ref, role, open_name, want in cases:
