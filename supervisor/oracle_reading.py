@@ -171,8 +171,8 @@ RETRY_S = 300
 
 
 def in_background(work: Callable[[], Any]) -> Future:
-    """A daemon thread, so a stop or a handover never waits for a reading; a git command it
-    leaves running writes only the oracle's own refs, and the next reading reads again."""
+    """A daemon thread, so a stop or a handover never waits for a reading. A command it leaves
+    running writes the oracle's own refs or a temporary folder, and the next reading reads again."""
     done: Future = Future()
 
     def go() -> None:
