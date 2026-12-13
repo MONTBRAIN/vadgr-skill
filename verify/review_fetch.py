@@ -145,9 +145,10 @@ class ReviewJob(Job):
             commit = got[0]
             self.holds_tip(self.docs, got[1], commit, tip)
         before, after = self.listed(self.docs, tip), self.listed(self.docs, commit)
-        folders = {"/".join(path.split("/")[:2]) + "/" for path in _changed(before, after) if path.startswith(EVIDENCE)}
-        if len(folders) != 1 or not FOLDER.fullmatch(next(iter(folders))):
-            raise NotOwed(f"its evidence changes {len(folders)} folders, or one that names no version")
+        found = [FOLDER.match(path) for path in _changed(before, after) if path.startswith(EVIDENCE)]
+        folders = {m and m.group() for m in found}
+        if len(folders) != 1 or None in folders:
+            raise NotOwed("its evidence is not all in one folder that names a version")
         return before, commit, after, folders.pop()
 
     def found(self, pull: pulls.Pull) -> Found:
