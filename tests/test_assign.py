@@ -646,7 +646,7 @@ class StoppedTests(AssignCase):
         self.order = []
         self.call()
         untold, told = self.bodies("judgement", "plan-stopped")
-        for body, issues in ((told, []), (untold, [("issue", f"{HOST}: plan-stopped")])):
+        for body, issues in ((told, []), (untold, [("issue", f"{OTHER}: plan-stopped")])):     # its own issue, whoever makes it
             self.setUp()
             self.order = []
             there = self.joined(OTHER)
