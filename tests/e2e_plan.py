@@ -1,6 +1,7 @@
 """Live e2e of the next item: the minors of the open iteration come from the real plan and the real
-releases, and each call gives the next one. The driver reads the same row and the same releases by
-itself, with the owner's own tool. The ledger and the control branch are local and nothing is written
+releases, and each call gives the next one. A patch comes first, for a defect that the driver wrote on
+the ledger over a real commit that no release holds. The driver reads the same row, the same tags and
+the same releases by itself, with the owner's own tool. The ledger and the control branch are local and nothing is written
 on GitHub: the driver stops before the first call when the plan is in a state that is told with an
 issue, and the settings of the run name no repository that an issue could go to.
 
@@ -27,6 +28,7 @@ sys.path.insert(0, str(SKILL))
 from commands.clones import remove_tree  # noqa: E402
 from commands.machine_lock import host_platform  # noqa: E402
 from commands.protections import RECORDED  # noqa: E402
+from ledger import lease as L  # noqa: E402
 from ledger.records import Lease  # noqa: E402
 from ledger.store import Ledger  # noqa: E402
 from supervisor import machine  # noqa: E402
@@ -86,7 +88,10 @@ def main(evidence: Path) -> int:
             return {"exit": got["exit"], "result": "none", "why": (got["out"] + got["err"])[-400:]}
 
     def given() -> list[dict]:
-        return [{k: v for k, v in r.body.items() if k != "lease"} for r in ledger.records(HOST) if r.kind == "assignment"]
+        return of_kind("assignment", lambda b: not b["item"].startswith("patch-"))
+
+    def of_kind(kind: str, keep=lambda b: True) -> list[dict]:
+        return [{k: v for k, v in r.body.items() if k != "lease"} for r in ledger.records(HOST) if r.kind == kind and keep(r.body)]
 
     try:
         owner = tool(work, "gh", "api", "user", "--jq", ".login").stdout.strip()
@@ -146,7 +151,7 @@ def main(evidence: Path) -> int:
                 elif parts[0].isdigit():
                     rows.append((phase, parts[0], [(n, v) for n, c in zip(names, parts) if n.startswith("vadgr")
                                                    for v in re.findall(r"`([0-9]+[.][0-9]+[.][0-9]+)`", c)]))
-        left: list[tuple[str, str]] = []
+        left, rows_all = [], list(rows)
         for phase, number, versions in rows:
             if any(n not in full for n, _ in versions):
                 raise RuntimeError("the open iteration names a repository that is no product: that is told with an issue, so nothing is run")
@@ -163,6 +168,41 @@ def main(evidence: Path) -> int:
              {"answer": looked, "wanted": want, "iteration": name, "given": len(given())},
              (looked["exit"], looked.get("state"), looked.get("iteration"), looked.get("free"), looked.get("astray")) == (0, "free", name, want, [])
              and given() == [])
+
+        # A patch, by the driver's own reading of the tags: the highest version, and the row of the highest one below the next.
+        product = PRODUCTS[0]
+        tags = tool(work, "gh", "api", f"repos/{product}/tags?per_page=100", "--jq", ".[].name").stdout.split()
+        versions = sorted(tuple(int(x) for x in t[1:].split(".")) for t in tags if re.fullmatch(r"v[0-9]+[.][0-9]+[.][0-9]+", t))
+        top, short = versions[-1], product.rpartition("/")[2]
+        after = tool(work, "gh", "api", f"repos/{product}/compare/v{'.'.join(map(str, top))}...HEAD", "--jq", ".commits[0].sha").stdout.strip()
+        ships = f"{top[0]}.{top[1]}.{top[2] + 1}"
+        below = [(tuple(int(x) for x in v.split(".")), p, i) for p, i, row in rows_all for n, v in row if n == short]
+        _, of_phase, of_number = max(b for b in below if b[0][:2] == top[:2] and b[0] <= top)
+        if not re.fullmatch(r"[0-9a-f]{40}", after) or any(v == ships for _, _, row in rows_all for n, v in row if n == short):
+            raise RuntimeError("no commit waits after the highest tag, or the plan has the next patch: the cells of a patch do not fit")
+        for key, at, source in (("second", "2026-12-02T00:00:00Z", f"regression:{short}-{'.'.join(map(str, top))}:linux:A1"),
+                                ("first", "2026-12-01T00:00:00Z", f"revert:{after}")):
+            L.conductor_record(ledger, "defect", {"key": key, "repo": short, "minors": [".".join(map(str, top))], "at": at, "weight": 1,
+                                                  "kinds": [source.partition(":")[0]], "sources": [source]})
+        patch, values = f"patch-{short}-{ships}", {"phase": int(of_phase), "iteration": int(of_number), "repo": product, "minor": ships}
+        lead()
+        asked = call("supervisor/assign.py", "--check")
+        unwritten = (of_kind("finding"), of_kind("assignment"))
+        fixes = []
+        for _ in range(2):
+            lead()
+            fixes.append(call("supervisor/assign.py", "--next"))
+        lead()
+        quiet = call("supervisor/assign.py", "--check")
+        found = [(b["item"], b["finding"]) for b in of_kind("finding")]
+        cell("E2E-PL4 a defect gets a patch first", "the check names the two defects and writes nothing; the older one gets the patch of the "
+             "next version, under the iteration that released the highest one, and the other one is added to it; then none asks",
+             {"highest_tag": ".".join(map(str, top)), "commit_after_it": after, "check": asked, "answers": fixes, "findings": found,
+              "records": of_kind("assignment"), "check_after": quiet},
+             asked.get("defects") == ["first", "second"] and unwritten == ([], [])
+             and [(f["exit"], f.get("state"), f.get("item"), f.get("finding")) for f in fixes] == [(0, "assigned", patch, "first"), (0, "added", patch, "second")]
+             and of_kind("assignment") == [{"item": patch, "host": HOST, "epoch": 1, "repos": [product, DOCS], **values}]
+             and found == [(patch, "first"), (patch, "second")] and "defects" not in quiet and quiet.get("free") == want and quiet.get("astray") == [])
 
         answers = []
         for n, (repo, version) in enumerate(left):
@@ -206,7 +246,7 @@ def main(evidence: Path) -> int:
             text = text.replace(owner, "<owner>")
         (out / "results.json").write_text(text + "\n", encoding="utf-8", newline=chr(10))
         print(run_id, "removed" if removed else "FOLDER LEFT", flush=True)
-    return 0 if len(cells) == 3 and all(c["result"] == "pass" for c in cells) and removed else 1
+    return 0 if len(cells) == 4 and all(c["result"] == "pass" for c in cells) and removed else 1
 
 
 if __name__ == "__main__":
