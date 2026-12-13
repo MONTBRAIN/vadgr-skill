@@ -31,7 +31,8 @@ your turn at once, with no other call.** The supervisor starts the next session.
 
 Then repeat this tick, for as long as the answers let you:
 
-1. `PY SKILL/supervisor/tick.py begin`.
+1. `PY SKILL/supervisor/tick.py begin`, with a tool time limit of ten minutes: the first one on a new
+   commit of the skill tests it on this machine.
    - `wait`: run `PY SKILL/supervisor/tick.py wait --seconds <seconds>`, and begin again.
    - `go`: read its answer. A `reconciled` entry that is `blocked` or `refused` is work that
      waits for a person: do not repeat it. One that is `failed` or `waiting` is tried again

@@ -131,7 +131,7 @@ def _revival(context: Context) -> Result:
                                        indent=2) + "\n")
         return None
 
-    steps = (lambda: first_pair(store, clone, pin), lambda: copy_app(store.folder(store.read().installed), context.home),
+    steps = (lambda: first_pair(store, clone, pin, context.view.all_records(), context.row["host_id"]), lambda: copy_app(store.folder(store.read().installed), context.home),
              hook, lambda: link_skill(context.home, context.skill),
              lambda: keep_path(context.home), unit.install)
     why = next((why for step in steps for why in [step()] if why is not None), None)

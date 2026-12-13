@@ -56,3 +56,11 @@ class State:
                 if not _WINDOWS or time.monotonic() >= deadline:
                     raise
                 time.sleep(0.02)
+
+
+class RevivalState(State):
+    """The files that the launcher shares with the supervisor, under <VADGR_HOME>/revival."""
+
+    def __init__(self, home: Path):
+        super().__init__(home)
+        self.folder = Path(home) / "revival"

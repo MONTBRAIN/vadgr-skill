@@ -14,7 +14,9 @@ from xml.sax.saxutils import escape
 from commands import probes
 from commands.clones import remove_tree
 from ledger.control import write_durably
-from supervisor.pairs import PairStore, SkillClone, wanted
+from ledger.records import Record
+from supervisor.canary import wanted
+from supervisor.pairs import PairStore, SkillClone
 
 _TIMEOUT_S = 60
 _NAME, _LABEL = "vadgr-revival", "app.vadgr.revival"
@@ -87,16 +89,16 @@ def left_out(home: Path, skill: Path) -> list[str]:
     return [why for it_is, why in there if not it_is]
 
 
-def first_pair(store: PairStore, clone: SkillClone, pin: str | None) -> str | None:
-    """Before the first start the pin is taken at once; a host that already runs a pair
-    keeps it, verified, and follows the pin by its handover."""
+def first_pair(store: PairStore, clone: SkillClone, pin: str | None, records: list[Record], host: str) -> str | None:
+    """Before the first start the pin is taken at once, or with none the newest commit that passed; a
+    host that already runs a pair keeps it, verified, and follows by its handover."""
     pairs = store.read()
     if pairs is None:
         return "the record of the pairs cannot be read"
     why = clone.fetch()
     if why is not None:
         return why
-    commit, why = (pairs.installed, None) if pairs.installed is not None else wanted(pin, pairs, clone)
+    commit, why = (pairs.installed, None) if pairs.installed is not None else wanted(pin, pairs, clone, records, host)
     if why is not None:
         return why
     why = store.build(commit) or clone.checkout(commit)
