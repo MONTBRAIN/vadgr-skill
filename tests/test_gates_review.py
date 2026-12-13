@@ -196,7 +196,7 @@ class TakeTests(ReviewCase):
             self.said(rid, [self.finding()], models=models)
             code, got = self.take(rid)
             self.assertEqual((code, got["result"]), (1, "again"), models)
-            self.assertTrue(all(json.dumps(m)[1:-1] in json.dumps(got["why"]) for m in models), got)
+            self.assertTrue(all(repr(m) in got["why"] for m in models), got)
         self.assertEqual((self.records_of("gate"), self.records_of("finding")), ([], []))
 
     def test_a_review_whose_model_cannot_be_read_is_blocked_and_gone(self):

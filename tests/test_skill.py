@@ -74,7 +74,7 @@ class ItemFileTests(unittest.TestCase):
                "gates/repo.py": (), "gates/plan.py": (), "gates/delivery.py": (), "phone/use.py": (),
                "commands/heavy.py": ("take", "release"),
                "supervisor/ask.py": ("effect", "effects", "effect-done", "effect-answer"), "supervisor/work.py": ("open", "inherit"),
-               "fleet/relay.py": ("add", "requests", "answered"), "gates/lessons.py": ("add", "encode", "list")}
+               "fleet/relay.py": ("add", "requests", "answered"), "effects/run.py": ("do",), "gates/lessons.py": ("add", "encode", "list")}
 
     def setUp(self):
         self.text = (SKILL / "ITEM.md").read_text(encoding="utf-8")

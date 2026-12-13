@@ -276,10 +276,10 @@ def main(evidence: Path) -> int:
         closed = [call("gates/review.py", "close", "--key", key, "--finding", f["finding"], "--fix", fixed)["result"] for f in found]
         unseen = move("implementing", fixed)
         cell("E2E-RV3 closed, and not yet reviewed", "with a finding open nothing moves; the fix closes it, and the head of the fix "
-             "has no review of its own",
+             "has no review of its own, nor the owner's",
              {"held": held.get("missing"), "closed": closed, "unseen": unseen.get("missing")},
-             bool(found) and held["missing"] == [f"finding {f['finding']}" for f in found] and set(closed) == {"done"}
-             and unseen["missing"] == ["design-review"])
+             bool(found) and held["missing"] == ["owner-design", *(f"finding {f['finding']}" for f in found)] and set(closed) == {"done"}
+             and unseen["missing"] == ["design-review", "owner-design"])
 
         second, again, tries2 = {}, "", []
         while len(tries2) < 2 and second.get("result") != "pass":
@@ -290,10 +290,9 @@ def main(evidence: Path) -> int:
             call("gates/review.py", "close", "--key", key, "--finding", one, "--reply", "The fixture is a probe and is not built.")
         went = move("implementing", fixed)
         cell("E2E-RV4 the fixed head", "a second fresh session is told how each finding closed and reviews the new head; with "
-             "nothing open the item moves to implementing",
+             "nothing open the item waits for the owner's review alone",
              {"tries": tries2, "new_findings": len(more), "told": [f["finding"] in again for f in found], "moved": went},
-             second.get("result") == "pass" and all(f["finding"] in again for f in found) and went["exit"] == 0
-             and went["state"] == "implementing")
+             second.get("result") == "pass" and all(f["finding"] in again for f in found) and went["missing"] == ["owner-design"])
 
         sid, why = cli.start("Use the Agent tool once to find which files are in this folder. With no such tool, answer only NOAGENT.",
                              str(folder), REVIEW)
