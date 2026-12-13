@@ -60,6 +60,13 @@ class _Teller:
     def _newest(self, what: str) -> Record | None:
         return P.told(self._view.with_own(self._ledger), what)
 
+    def last(self, what: str, field: str) -> list[str]:
+        """The names in the newest judgement of that."""
+        with self._ledger.lock:
+            newest = self._newest(what)
+        names = newest.body.get(field) if newest is not None else None
+        return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
+
     def _judge(self, body: dict) -> None:
         outcome = L.conductor_record(self._ledger, "judgement", body)
         if outcome is not PushOutcome.PUSHED:
@@ -110,19 +117,23 @@ def assign(args, host: H.Host, config) -> dict:
     it, teller = found.open, _Teller(args, host, config, view, now)
     products, unread = _read(api, settings["products"])
     state = State(args.home)
-    again = sorted(set(unread) & set((state.read(P.READ) or {}).get("unread", [])))
-    teller.say("product-unread", "; ".join(f"{repo}: {unread[repo]}" for repo in again), again)
-    astray = P.astray(found.order, found.facts, records, {repo: s.tags for repo, s in products.items()})
+    since = _unread_since(state, boot_id(platform), unread)
+    lasting = [repo for repo in sorted(since) if monotonic() - since[repo] >= view.constants()["reprobe_interval_s"]]
+    teller.say("product-unread", "; ".join(f"{repo}: {unread[repo]}" for repo in lasting), lasting)
+    torn = P.defects(records)[1]
+    teller.say("defect-unread", f"a record of a defect cannot be read: {', '.join(torn)}" if torn else "", torn)
+    # What was told of a product that cannot be read now holds until it is read again.
+    astray = P.astray(found.order, found.facts, records, {repo: s.tags for repo, s in products.items()}, set(teller.last("plan-astray", "items")))
     names = [a["item"] for a in astray]
-    late = _late(products, (now - timedelta(seconds=view.constants()["evidence_soak_attended_s"])).strftime("%Y-%m-%dT%H:%M:%SZ"))
-    if not unread:            # what was told of a product holds until that product is read again
-        teller.say("plan-astray", f"the plan no longer has {', '.join(names)}, or a release took the number" if names else "", astray, items=names)
-        teller.say("release-waits", f"merged and not released for longer than a soak: {', '.join(late)}" if late else "", late)
+    late = sorted([*_late(products, (now - timedelta(seconds=view.constants()["evidence_soak_attended_s"])).strftime("%Y-%m-%dT%H:%M:%SZ")),
+                   *(name for name in teller.last("release-waits", "late") if name.partition("#")[0] in unread)])
+    teller.say("plan-astray", f"the plan no longer has {', '.join(names)}, or a release took the number" if names else "", astray, items=names)
+    teller.say("release-waits", f"merged and not released for longer than a soak: {', '.join(late)}" if late else "", late, late=late)
     missing = P.unknown(it, settings["products"]) if it is not None else []
     why = "every iteration of the plan is released" if it is None else \
         f"iteration {it.name} names {', '.join(missing)}, and the settings have no such product" if missing else ""
     teller.say("plan-stopped", why, [[(i.name, i.versions) for i in found.order], settings["products"]])
-    state.write(P.READ, {"schema": 1, "boot": boot_id(platform), "mono": monotonic(), "unread": sorted(unread)})
+    state.write(P.READ, {"schema": 1, "boot": boot_id(platform), "mono": monotonic(), "unread": since})
     said = {"astray": names, **({"unread": unread} if unread else {}), **({"issue": teller.untold} if teller.untold else {})}
     with host.ledger.lock:            # two calls at once never choose the same one
         records = view.with_own(host.ledger)
@@ -151,6 +162,13 @@ def _read(api: Api, repos: list[str]) -> tuple[dict[str, Shipped], dict[str, str
     return products, unread
 
 
+def _unread_since(state: State, boot: str | None, unread: dict[str, str]) -> dict[str, float]:
+    """Since when each has not been read, on the clock of this boot."""
+    last = state.read(P.READ) or {}
+    before = last.get("unread") if last.get("boot") == boot and isinstance(last.get("unread"), dict) else {}
+    return {repo: before[repo] if type(before.get(repo)) in (int, float) else monotonic() for repo in unread}
+
+
 def _late(products: dict[str, Shipped], since: str) -> list[str]:
     return [f"{repo}#{row['number']}" for repo, s in products.items() for row in s.waiting if row["merged_at"] < since]
 
@@ -172,10 +190,8 @@ class _Fixes:
 
     def defects(self) -> list[tuple[P.Defect, P.Fix]]:
         """Each one that asks, that nobody has and that an item can take now, the oldest first."""
-        found, (defects, bad) = [], P.defects(self._records)
-        if bad:
-            self._said["unread-defects"] = bad
-        for d in defects:
+        found = []
+        for d in P.defects(self._records)[0]:
             repo = self._by_name.get(d.repo)
             if repo in self._products and d.key not in self._held and P.asks(d, self._products[repo].tags, self._products[repo].after):
                 into = self._fix(repo)

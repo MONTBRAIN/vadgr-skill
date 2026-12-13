@@ -251,7 +251,7 @@ class Delivery:
             raise Refused(f"PLANS.md at the tip of the documents has no iteration {self._iteration()}")
         self.judged = self._iteration()
         if patch is not None:
-            merged = patch.get("merged_at") if patch.get("merged") is True else None
+            merged = patch.get("merged_at")
             then = open_iteration(self.found.order, as_of(self.found.facts, merged)) if isinstance(merged, str) else self.found.open
             self.judged = then.name if then is not None else None
         if modes.get(self.judged) != "B":
@@ -287,11 +287,10 @@ class Delivery:
         return self._approved(docs, self.pull(docs), design_branch(self.item.phase, self.item.iteration))
 
     def owner_merge(self) -> str:
-        pull = self.pull()
-        why = self._b_iteration(pull if patch_named(self.item.item) is not None else None)
+        why = self._b_iteration(self.pull() if patch_named(self.item.item) is not None else None)
         if why is not None:
             return why
-        return self._approved(self.item.repo, pull, item_branch(self.item.phase, self.item.iteration, self.item.item))
+        return self._approved(self.item.repo, self.pull(), item_branch(self.item.phase, self.item.iteration, self.item.item))
 
     def clean(self) -> str:
         left = [w.key for w in Registry(self.desk.home).read() if w.item == self.item.item]

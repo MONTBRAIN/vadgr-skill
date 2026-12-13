@@ -438,6 +438,13 @@ class OwnerMergeTests(OwnerCase):
         self.assertEqual(self.gate("owner-merge")[1]["result"], "pass")
 
 
+class OwnerMinorTests(OwnerCase):
+    def test_the_merge_of_a_minor_in_a_B_iteration_asks_for_no_pull_request(self):
+        self.modes["1.14"] = "B"
+        self.assertEqual(self.gate("owner-merge")[1]["result"], "pass")
+        self.assertNotIn(f"repos/{REPO}/pulls/7", self.api.asked)
+
+
 class OwnerPatchTests(OwnerCase):
     """A patch of iteration 1.14 while 1.15 is open."""
 

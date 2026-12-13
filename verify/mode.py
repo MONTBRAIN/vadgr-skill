@@ -137,7 +137,7 @@ def _pulls(answers, repo: str, owner: str, docs: bool) -> list[Pull]:
         named = _BRANCH.match(str(head.get("ref", "")))
         if created < RULING or named is None or (docs and named.group(3) != "design"):
             continue
-        if not docs and patch_named(named.group(3)) is not None:
+        if patch_named(named.group(3)) is not None:
             continue                     # a patch is no work of the row that it patches
         approved = None
         if merged is not None:

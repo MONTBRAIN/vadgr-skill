@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.control_support import ControlCase
+from tests.control_support import ControlCase, VERSION_ONE, host
 from tests.fake_github import FakeGitHub
 from tests.support import git
 
@@ -271,6 +271,8 @@ class IterationBranchTests(IterationCase):
                 self.owner_writes("authority/settings.json", json.dumps(SETTINGS), "settings")
 
     def test_a_host_named_vadgr_reaches_no_other_branch_of_an_iteration(self):
+        named = {**VERSION_ONE, "hosts": [*VERSION_ONE["hosts"], host("vadgr", "m3", "linux", (20000, 20099))]}
+        self.owner_writes("hosts.json", json.dumps(named), "a host with the name of the prefix")
         self.assign(host="vadgr")
         self.plan()
         for kind in WITH:

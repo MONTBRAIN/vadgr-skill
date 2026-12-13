@@ -315,6 +315,8 @@ class EvidenceTests(GateCase):
         self.file_it({"w/a.txt": "windowsA1", "l/a.txt": "changed", "w/b.txt": "windowsAW2", "l/b.txt": "linuxAW2"})
         got = self.evidence()
         self.assertEqual((got["result"], "linux A1" in got["why"]), ("refused", True))
+        with mock.patch.object(cells, "patch_named", lambda item: ("vadgr", "0.4.13")):
+            self.assertIn("linux A1", self.evidence()["why"])        # and not only its row of the log
 
     def test_the_folder_holds_its_attribute_file_at_its_top(self):
         every = {"w/a.txt": "windowsA1", "l/a.txt": "linuxA1", "w/b.txt": "windowsAW2", "l/b.txt": "linuxAW2"}

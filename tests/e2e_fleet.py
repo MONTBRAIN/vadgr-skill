@@ -156,8 +156,8 @@ def main(evidence: Path) -> int:
         enabled = other / "enabled"
         out_now = until(lambda: not enabled.exists(), 60)
         theirs_now = State(other)                # a stand-in session does nothing by itself, so its next tick is run here
-        tick = w.run(str(SKILL / "supervisor" / "tick.py"), "begin", "--nonce", theirs_now.read_text("nonce"),
-                     "--token", theirs_now.read_text("main-token"), "--home", str(other))
+        tick = w.run(str(SKILL / "supervisor" / "tick.py"), "begin", "--nonce", (theirs_now.read_text("nonce") or "").strip(),
+                     "--token", (theirs_now.read_text("main-token") or "").strip(), "--home", str(other))
         told = until(lambda: (theirs_now.read("alive") or {}).get("reason") == "this host is not enabled", 60)
         says = {k: (theirs_now.read("alive") or {}).get(k) for k in ("phase", "reason")}
         stops = [b for r in probe_of(LINUX) if r.kind == "stop" for b in [r.body]]
@@ -180,7 +180,7 @@ def main(evidence: Path) -> int:
              {"out": out_now, "tick": tick["out"], "told": told, "says": says, "stops": stops, "auto-implement": starts,
               "refused": refused, "enabled_after": enabled.exists(),
               "stops_after": cleared, "retirement": mine("retirement", LINUX), "held": held("item-3")},
-             out_now and '"state": "end", "code": 4' in tick["out"] and told and [b["reason"] for b in stops] == [RETIRED]
+             out_now and '"state": "end"' in tick["out"] and '"code": 4' in tick["out"] and told and [b["reason"] for b in stops] == [RETIRED]
              and starts["exit"] == 4 and halted is None and refused == RETIRED
              and enabled.exists() and cleared == ["set", "cleared"] and len(mine("retirement", LINUX)) == 1 and held("item-3") == [(LINUX, 1)])
     finally:

@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from commands import (admission, check, clones, connectors, expiry, identity, machine_lock, probes,  # noqa: E402
                       protections, register, toolchain)
-from commands.gone import ENABLED_FILE, named_out, retired  # noqa: E402
+from commands.gone import ENABLED_FILE, named_out, owner_asked, retired  # noqa: E402
 from commands.identity import os_hostname  # noqa: E402
 from commands.machine_lock import host_platform  # noqa: E402
 from commands.probes import run_tool  # noqa: E402
@@ -26,7 +26,7 @@ from commands.steps import (BLOCKED, PASS, REFUSED, TOOL_STEPS, Context, Result,
                             forked, found, on_tailnet, protected, tools)
 from commands.view import LedgerView  # noqa: E402
 from ledger.control import write_durably  # noqa: E402
-from ledger.records import Lease  # noqa: E402
+from ledger.records import Lease, Record  # noqa: E402
 from ledger.store import Ledger, LedgerConflict, LedgerUnreachable  # noqa: E402
 from ledger import gitcmd  # noqa: E402
 from effects.hook import settings  # noqa: E402
@@ -148,6 +148,16 @@ def _written(write: Callable[[], str | None]) -> str | None:
         return f"the ledger cannot be written: {exc}"
 
 
+def _ledger_now(context: Context) -> list[Record]:
+    view = LedgerView(context.ledger.clone, control_branch=context.view.control_branch)
+    view.refresh()
+    return view.with_own(context.ledger)
+
+
+def _asked(context: Context) -> set[str]:
+    return owner_asked(_ledger_now(context), context.ledger.host_id)
+
+
 def _is_retired(context: Context) -> bool:
     """By the ledger as it is now. When the fetch fails, so does the push of this step's record, which says why."""
     view = LedgerView(context.ledger.clone, control_branch=context.view.control_branch)
@@ -196,6 +206,10 @@ def _admission(context: Context) -> Result:
         return result(BLOCKED, "an earlier step is blocked")
     if context.platform == "wsl":
         return result(BLOCKED, _WSL_WAITS)
+    before: set[str] = set()
+    unread = _written(lambda: before.update(_asked(context)))
+    if unread is not None:
+        return result(BLOCKED, unread)
     outcomes = admission.admit(context.work, context.platform, context.settings["products"])
     failed = [f"{o.id}: {o.why}" for o in outcomes if o.result == "fail"]
     waiting = [f"{o.id}: {o.why}" for o in outcomes if o.result != "pass"]
@@ -213,10 +227,10 @@ def _admission(context: Context) -> Result:
                                                 "seconds": o.seconds, "count": o.count})
         answers = []
         if state == "admitted":
-            # Read as late as can be: what comes after this record holds.
-            view = LedgerView(context.ledger.clone, control_branch=context.view.control_branch)
-            view.refresh()
-            answers = named_out(view.with_own(context.ledger), context.ledger.host_id)
+            # Read as late as can be, for a death that the conductor wrote while the test ran. What the
+            # owner asked in that time is newer than this admission, so it holds.
+            now, host = _ledger_now(context), context.ledger.host_id
+            answers = [one for one in named_out(now, host) if one in before or one not in owner_asked(now, host)]
         return register.register(context.ledger, state, reasons[0] if reasons else "", steps, answers)
 
     pushed = _written(records)

@@ -117,8 +117,8 @@ def unreadable(ledger, kind: str, body: dict) -> None:
     ledger.push()
 
 
-def retirement(ledger, host: str) -> None:
+def retirement(ledger, host: str, by: str = "owner") -> None:
     """What a conductor wrote of that host, in this clone, with no lease of it."""
     from ledger.records import Record
-    ledger.write_line(Record.new(ledger.host_id, "retirement", {"host": host, "reason": "x", "by": "owner"}))
+    ledger.write_line(Record.new(ledger.host_id, "retirement", {"host": host, "reason": "x", "by": by}))
     ledger.commit([ledger.own_file().relative_to(ledger.clone).as_posix()], "retirement")
