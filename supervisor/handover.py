@@ -122,6 +122,8 @@ class Pin:
         records = self._records()
         want, why = wanted(pin, pairs, self._clone, records, self._host)
         said += [why] if why else []
+        if pin is not None and want == pin and self._flag.counts(want):
+            self._flag.remove()          # the owner wants it here, whatever it counts
         mine = pin is None and bound(records, want) == self._host and not passed(records, want) and not bad(records, want)
         if want != self._running:
             why = self._failed[1] if self._failed is not None and self._failed[0] == want else \

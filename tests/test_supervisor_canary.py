@@ -42,6 +42,7 @@ class BoundTests(unittest.TestCase):
         self.assertEqual(C.bound(rows, X), MAC)
         later = said(X, "taken", WSL, date="2026-12-13T12:00:01Z")
         self.assertEqual(C.bound([*rows, later], X), MAC)           # a second after the other: both did not see it
+        self.assertEqual(C.bound([*rows, judged(X, WSL)], X), WSL)
 
     def test_one_that_took_it_over_names_the_one_before(self):
         rows = [judged(X, MAC, date=DATE)]
@@ -53,7 +54,6 @@ class BoundTests(unittest.TestCase):
         self.assertEqual(C.bound([*rows, first, judged(X, HOST, (2, 1), date="2026-12-15T12:00:00Z")], X), HOST)
         self.assertEqual(C.bound([said(X, "taken", MAC, date=DATE), said(X, "taken", WSL, date=DATE, after=f"{MAC} {DATE}"),
                                   said(X, "taken", MAC, date=DATE, after=f"{WSL} {DATE}")], X), MAC)      # it ends
-        self.assertEqual(C.bound([*rows, judged(X, WSL)], X), WSL)
 
     def test_passed_is_the_word_of_the_bound_host_alone(self):
         rows = [judged(X, HOST), said(X, "passed", MAC)]

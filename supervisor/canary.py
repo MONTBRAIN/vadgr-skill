@@ -33,16 +33,20 @@ def _judged(records: list[Record], commit: str) -> list[Record]:
 
 def binding(records: list[Record], commit: str) -> tuple[str, object] | None:
     """The host that takes it first and the date of that: of the newest judgement, or with none of the
-    host that took it by itself last, and of two at once the lowest."""
-    judged = _judged(records, commit)
-    if judged:
-        body = max(judged, key=place).body
-        return body["host"], body.get("date")
-    taken = [(r.body["date"] if isinstance(r.body.get("date"), str) else "", r.host) for r in _said(records, commit, "taken")]
-    if not taken:
-        return None
-    last = max(date for date, _ in taken)
-    return min(host for date, host in taken if date == last), last
+    lowest host that took it by itself. One that took it over names the binding before its own."""
+    judged, taken = _judged(records, commit), _said(records, commit, "taken")
+    newest = max(judged, key=place).body if judged else None
+    found = None if newest is None else (newest["host"], newest.get("date"))
+    seen = {None} if judged else set()
+    while (before := _name(found)) not in seen:
+        seen.add(before)
+        after = min((r for r in taken if r.body.get("after") == before), key=lambda r: r.host, default=None)
+        found = found if after is None else (after.host, after.body.get("date"))
+    return found
+
+
+def _name(found: tuple[str, object] | None) -> str | None:
+    return None if found is None else f"{found[0]} {found[1]}"
 
 
 def bound(records: list[Record], commit: str) -> str | None:
@@ -240,16 +244,17 @@ class Alone:
         tip = next(iter(line), None)
         if pairs is None or tip is None or tip in (self._running, pairs.refused) or self._pinned(self._ledger.host_id):
             return None
-        if _said(self._ledger.records(self._ledger.host_id), tip, "taken"):
-            return None                      # it has it, or the next push has it
         records, date = self._view.all_records(), self._date()
         if date is None:
             return "GitHub gives no time, so this host takes no commit by itself"
-        if binding(records, tip) is not None and not silent(records, tip, date, self._canary_s):
+        before = _name(binding(records, tip))
+        if before is not None and not silent(records, tip, date, self._canary_s):
             return None
+        if any(r.body.get("after") == before for r in _said(self._ledger.records(self._ledger.host_id), tip, "taken")):
+            return None                      # the next push has it
         if windows < 2 + self._before(failed(records, line, date, self._canary_s)):
             return None
-        self._ledger.append(KIND, {"commit": tip, "result": "taken", "date": date.strftime(_FORMAT)})
+        self._ledger.append(KIND, {"commit": tip, "result": "taken", "date": date.strftime(_FORMAT), **({"after": before} if before else {})})
         self._ledger.push()                  # what stays pending, the ledger chore pushes
         return None
 
