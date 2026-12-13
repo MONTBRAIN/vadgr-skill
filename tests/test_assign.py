@@ -489,6 +489,13 @@ class RequestTests(PatchCase):
         self.assertEqual((got["state"], "#5" in got["why"]), ("none", True))
         self.assertEqual((self.items(), self.named("owner-finding")), ([], []))
 
+    def test_one_whose_item_merged_with_it_open_is_named_again(self):
+        self.ask()
+        self.mine.append("item", {"item": PATCH, "epoch": 1, "state": "merged", "head": "", "from": "", "why": "", **VALUES})
+        self.assertEqual(self.call(how="--check")["requests"], ["owner-1"])
+        self.mine.append("closure", {"item": PATCH, "finding": "owner-1", "by": "commit", "commit": A})
+        self.assertNotIn("requests", self.call(how="--check"))
+
     def test_check_names_the_request_of_an_astray_patch_alone(self):
         self.assertNotIn("requests", self.call(how="--check"))
         self.ask()
