@@ -86,7 +86,7 @@ class _Teller:
         if not why or newest.body.get("told") is True:
             return
         try:
-            issue(self._runner(), self._ledger.host_id, self._repo, owner_of(self._view), what, why, f"reading {newest.id[-8:]}")
+            issue(self._runner(), newest.host, self._repo, owner_of(self._view), what, why, f"reading {newest.id[-8:]}")
         except RuntimeError as exc:
             self.untold = str(exc)
             return
