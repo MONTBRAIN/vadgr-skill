@@ -281,6 +281,13 @@ class DateTests(PlanCase):
         self.assertEqual(plan.planned_day(rows, "item-1"), "2026-12-01")
         self.assertIsNone(plan.planned_day(rows, "item-3"))
 
+    def test_a_record_that_cannot_be_read_gives_no_day(self):
+        from ledger.records import Record
+        unread = Record(id="1", host=HOST, kind="item", at=None, body={"item": "item-1"}, opaque=True)
+        self.assertIsNone(plan.planned_day([unread], "item-1"))
+        good = Record(id="2", host=HOST, kind="item", at="2026-12-01T23:00:00Z", body={"item": "item-1"})
+        self.assertEqual(plan.planned_day([unread, good], "item-1"), "2026-12-01")
+
 
 if __name__ == "__main__":
     unittest.main()

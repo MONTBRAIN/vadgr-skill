@@ -93,7 +93,7 @@ class Items:
         there = current(self.records, item)
         if there is not None and there.epoch == epoch:
             return {"result": "done", "state": there.state, "head": there.head}
-        repos = [r.body.get("repos") for r in self.records if r.kind == "assignment" and r.body.get("item") == item
+        repos = [r.body.get("repos") for r in self.records if r.kind == "assignment" and not r.opaque and r.body.get("item") == item
                  and r.body.get("epoch") == epoch]
         if not all(isinstance(names, list) and repo in names for names in repos):
             raise Refused(f"{repo} is not a repository of {item}")

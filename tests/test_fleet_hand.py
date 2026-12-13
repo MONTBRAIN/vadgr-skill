@@ -5,6 +5,7 @@ from unittest import mock
 import unittest
 from datetime import datetime, timedelta, timezone
 
+from tests import support
 from tests.control_support import VERSION_ONE, host
 from tests.test_effects_run import DOCS, HOST, REPO, TokenCase
 
@@ -278,7 +279,7 @@ class RetireTests(HandCase):
         self.step(**{MAC: None})
         self.assertEqual(len(self.holders()), 2)
 
-    def test_a_platform_with_no_host_is_told_and_its_cells_stay(self):
+    def test_a_platform_with_no_host_is_told_and_its_cells_stay(self, told=1):
         self.assign()
         self.mine.append("obligation", {"item": "item-1", "epoch": 3, "head": "a" * 40, "qualified": "q", "what": "cells", "host": MAC, "repo": REPO,
                                         "branch": "b", "platform": "macos", "parts": ["A"], "why": "w"})
@@ -286,7 +287,11 @@ class RetireTests(HandCase):
         L.conductor_record(self.mine, "retirement", {"host": MAC, "reason": "x", "by": "owner"})
         self.step(**{MAC: None})
         self.step(**{MAC: None})
-        self.assertEqual([(b["platform"], b["item"]) for b in self.kept("judgement") if b["what"] == "no-host"], [("macos", "item-1")])
+        self.assertEqual([(b["platform"], b["item"]) for b in self.kept("judgement") if b["what"] == "no-host"], [("macos", "item-1")] * told)
+
+    def test_a_platform_with_no_host_is_told_when_what_told_it_cannot_be_read(self):
+        support.unreadable(self.mine, "judgement", {"what": "no-host", "platform": "macos", "item": "item-1"})
+        self.test_a_platform_with_no_host_is_told_and_its_cells_stay(told=2)
 
     def test_the_owners_request_is_done_at_once(self):
         self.of(LINUX).append("retire-request", {"host": MAC, "reason": "sold"})
@@ -315,6 +320,11 @@ class CommandTests(HandCase):
         self.assertEqual(self.run_it(MAC, "the disk is gone"), (0, "asked: the conductor retires vadgr-macos-01"))
         self.assertEqual(self.kept("retire-request"), [{"host": MAC, "reason": "the disk is gone"}])
         self.assertEqual(self.mine.lease(), before)
+
+    def test_a_request_that_cannot_be_read_is_none(self):
+        support.unreadable(self.mine, "retire-request", {"host": MAC, "reason": "gone"})
+        self.run_it(MAC, "gone")
+        self.assertEqual(len(self.kept("retire-request")), 2)
 
     def test_twice_is_once(self):
         self.run_it(MAC, "gone")

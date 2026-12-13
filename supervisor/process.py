@@ -124,22 +124,28 @@ def reclone(home: Path, host_id: str, config: Config) -> Callable[[Path], str | 
 
 
 def escalate(ledger: Ledger, runner: Runner | None, home_repo: str, now) -> Callable[[str, str], None]:
+    untold: set[str] = set()      # recorded, with no issue yet: a caller tries again each minute
+
     def write(condition: str, why: str) -> None:
         # The reason changes and may name a path, so the issue, which is found again
         # by its text, holds none of it.
         try:
-            ledger.append("escalation", {"condition": condition, "why": why})
-            ledger.push()
+            if condition not in untold:
+                ledger.append("escalation", {"condition": condition, "why": why})
+                untold.add(condition)
+                ledger.push()
         except (gitcmd.GitError, OSError):
             if runner is None:
                 raise
         if runner is None:
+            untold.discard(condition)
             return
         body = f"`{condition}` on `{ledger.host_id}`, {now():%Y-%m-%d}. The reason is in the ledger of that host."
         result = runner.perform("issue", {"repo": home_repo, "label": LABEL, "title": f"{ledger.host_id}: {condition}",
                                           "body": body}, "an escalation", ESCALATION)
         if result.state != "done":
             raise RuntimeError(result.why)
+        untold.discard(condition)
     return write
 
 
@@ -289,7 +295,6 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
         from revival.launcher import marker_chore
 
         def build(values: dict) -> Cycle:
-            raise_it = escalate(ledger, runner, config.home_repo, facts.now)
             if beats.period_s != values["heartbeat_period_s"]:
                 beats.period_s = values["heartbeat_period_s"]
                 beats.beat_now()         # not after the old period
@@ -379,8 +384,8 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
         relay = Relay(ledger, judging, api, holds=renewal.may_act, home_repo=config.home_repo,
                       interval_s=values["lease_renewal_interval_s"], monotonic=time.monotonic)
 
-        oracle = oracle_chore(home, api, ledger, judging, view, renewal.may_act, lambda: values,
-                              lambda condition, why: escalate(ledger, runner, config.home_repo, facts.now)(condition, why))
+        raise_it = escalate(ledger, runner, config.home_repo, facts.now)     # one for every cycle: it knows what it recorded
+        oracle = oracle_chore(home, api, ledger, judging, view, renewal.may_act, lambda: values, raise_it)
         beats = Heartbeat(beat, lambda: stamp.phase, values["heartbeat_period_s"])
         cycle = build(values)
         beats.start()

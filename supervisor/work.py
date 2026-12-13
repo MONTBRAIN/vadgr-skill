@@ -200,7 +200,8 @@ class Work:
         if why is not None:
             raise Refused(why)
         records = view.all_records()
-        epochs = [r.body["epoch"] for r in records if r.kind == "assignment" and r.body.get("item") == item and type(r.body.get("epoch")) is int]
+        epochs = [r.body["epoch"] for r in records if r.kind == "assignment" and not r.opaque and r.body.get("item") == item
+                  and type(r.body.get("epoch")) is int]
         return {"state": "inherits", "places": inherited(records, item, max(epochs, default=0))}
 
     def resume(self, key: str) -> dict:
