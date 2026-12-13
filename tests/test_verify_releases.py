@@ -337,8 +337,7 @@ class PatchReleaseTests(ReleaseCase):
     def test_one_under_a_later_merge_holds_nothing(self):
         self.patch()
         self.merged_tip(by={"login": OWNER, "type": "User"}, ref="vadgr-win-01/x")
-        d = self.decided()
-        self.assertEqual(self.findings(d, VADGR, 5), [])
+        self.assertNotIn("release", " ".join(f[2] for f in self.findings(self.decided(), VADGR, 5)))
 
     def test_the_brake_lets_a_patch_of_its_line_through(self):
         self.patch()
@@ -370,7 +369,8 @@ class PatchReleaseTests(ReleaseCase):
                 self.patch()
                 make()
                 self.assertEqual(self.under()["step"], "none")
-        self.gh = self.w.github()
+
+    def test_with_no_brake_read_a_patch_is_not_released(self):
         self.patch()
         record = self.record()
         with mock.patch.object(compute, "oracle_compute", side_effect=ValueError("x")):

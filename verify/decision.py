@@ -2,9 +2,9 @@
 The act job loads it with `load` and reads nothing else of compute, so it parses no repository
 content and a change of a rule leaves it untouched.
 
-    {"schema": 3, "record": <64 hex>, "run": {...}, "skill": <40 hex>, "control": <40 hex>,
+    {"schema": 4, "record": <64 hex>, "run": {...}, "skill": <40 hex>, "control": <40 hex>,
      "halt": bool, "ceiling": {"level", "frozen", "why"}, "mode": {"record", "open", "why"},
-     "brake": {"state", "tripped_at", "lifts_after", "minors"} | null, "brake_why": text,
+     "brake": {"state", "tripped_at", "lifts_after", "minors", "computed"} | null, "brake_why": text,
      "pulls": [{"repo", "number", "head", "branch", "kind", "item", "mode", "evidence", "findings"}],
      "machine": text, "bases": {<owner/name>: {"branch", "tip"}}, "records": [],
      "merges": [{"repo", "number", "head", "review_app", "check", "after"}],
@@ -19,7 +19,8 @@ until the mode record has a format of its own.
 
 Each release entry is one product's one release step of the run, `none` with the reason in `state`
 when there is nothing to write. A step that writes needs no HALT, the ceiling L4, no freeze, the
-brake read and off, and no continuity reading; `assets` are the candidate's pairs, sorted by name,
+brake read, and no continuity reading. Under a brake that is on it needs a version whose line is
+in `computed`, the minors that the compute job found by itself; `assets` are the candidate's pairs, sorted by name,
 at the tag and the publish of a product with a candidate workflow, and empty everywhere else. A
 re-run needs no HALT and a ceiling of L1 or more, and stops at attempt 2.
 
@@ -33,7 +34,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-SCHEMA = 3
+SCHEMA = 4
 _SHA256 = re.compile(r"\A[0-9a-f]{64}\Z")
 _OBJECT = re.compile(r"\A[0-9a-f]{40}\Z")
 _TIME = re.compile(r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\Z")
@@ -68,7 +69,7 @@ class Decision:
     halt: bool
     ceiling: dict        # level, frozen, why
     mode: dict           # record, open, why
-    brake: dict | None   # state, tripped_at, lifts_after, minors; None when it cannot be read
+    brake: dict | None   # state, tripped_at, lifts_after, minors, computed; None when it cannot be read
     brake_why: str
     pulls: list          # each considered pull request, in the order the record lists them
     machine: str         # the machine account, whose pull requests alone are considered
@@ -121,9 +122,9 @@ def _check(obj: dict) -> None:
         _refuse("a mode of another shape")
     brake = obj["brake"]
     if brake is not None:
-        _keys(brake, ("state", "tripped_at", "lifts_after", "minors"), "the brake")
+        _keys(brake, ("state", "tripped_at", "lifts_after", "minors", "computed"), "the brake")
         if (brake["state"] not in ("on", "off") or not all(v is None or _text(v) for v in (brake["tripped_at"], brake["lifts_after"]))
-                or type(brake["minors"]) is not list or not all(_text(m) for m in brake["minors"])):
+                or not all(type(brake[k]) is list and all(_text(m) for m in brake[k]) for k in ("minors", "computed"))):
             _refuse("a brake of another shape")
     if not _text(obj["brake_why"]):
         _refuse("a brake_why that is not text")
@@ -139,8 +140,8 @@ def _check(obj: dict) -> None:
     if obj["continuity"] not in ("none", "unread"):
         _refuse("a continuity reading other than none or unread")
     blocked = (obj["halt"] or ceiling["level"] != _RELEASE_LEVEL or ceiling["frozen"] or brake is None
-               or brake["state"] != "off" or obj["continuity"] != "none")
-    _releases(obj["releases"], obj["bases"], blocked)
+               or obj["continuity"] != "none")
+    _releases(obj["releases"], obj["bases"], blocked, brake)
     _reruns(obj["reruns"], obj["pulls"], obj["halt"] or _LEVELS.index(ceiling["level"]) < _LEVELS.index(_RERUN_LEVEL))
 
 
@@ -205,7 +206,19 @@ def _merges(merges: Any, pulls: list, docs: str) -> None:
             _refuse("a merge into the documents that is not the last")
 
 
-def _releases(releases: Any, bases: dict, blocked: bool) -> None:
+def on_braked_line(computed: list, repo: str, version: str) -> bool:
+    """Whether the version is above one of those minors on the same line of the same repository."""
+    name, mine = repo.rpartition("/")[2], tuple(int(n) for n in version[1:].split("."))
+    for minor in computed:
+        of, _, below = minor.partition(" ")
+        if of == name and TAG.match(f"v{below}"):
+            theirs = tuple(int(n) for n in below.split("."))
+            if theirs[:2] == mine[:2] and theirs < mine:
+                return True
+    return False
+
+
+def _releases(releases: Any, bases: dict, blocked: bool, brake: dict | None) -> None:
     if type(releases) is not list:
         _refuse("releases that are not a list")
     seen = set()
@@ -231,6 +244,8 @@ def _releases(releases: Any, bases: dict, blocked: bool) -> None:
         seen.add(r["repo"])
         if r["step"] != "none" and (blocked or r["version"] is None):
             _refuse("a release step where no release may be made, or with no version")
+        if r["step"] != "none" and brake["state"] != "off" and not on_braked_line(brake["computed"], r["repo"], r["version"]):
+            _refuse("a release step under a brake that is not of its line")
         if r["path"] == "tag" and r["step"] in ("dispatch", "publish"):
             _refuse("a dispatch or a publish of a product with no candidate workflow")
         if bool(assets) != (r["path"] == "candidate" and r["step"] in ("tag", "publish")):

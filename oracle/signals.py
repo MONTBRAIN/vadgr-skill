@@ -11,7 +11,7 @@ from typing import Any
 
 from oracle.answers import PAGE, PAGES, Answers, body, listed
 from oracle.paths import pinned, source
-from oracle.plans import RULING, Iteration
+from oracle.plans import RULING, Iteration, patch_named
 
 START = RULING
 _EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
@@ -20,7 +20,6 @@ _NUMBER = re.compile(r"\A(\d+)\.(\d+)\.(\d+)\Z")
 _REVERTS = re.compile(r"This reverts commit ([0-9a-f]{7,40})\b")
 _BUTTON = re.compile(r"Reverts ([\w.-]+/[\w.-]+)#(\d+)\b")
 _BRANCH = re.compile(r"\Avadgr/([0-9]+)\.([0-9]+)/(.+)\Z")
-_PATCH = re.compile(r"\Apatch-(\d+\.\d+\.\d+)\Z")
 _CANDIDATE = ".github/workflows/candidate.yml"
 _FAILED = ("failure", "timed_out", "startup_failure")
 # GitHub dates a commit of the line by its merge, at most a day after the committer date, so a
@@ -344,33 +343,30 @@ def patches(repo: Repo, line: Line, times, logged: dict[str, str], planned: set[
     return found
 
 
-def _merges(repo: Repo, line: Line, it: Iteration, pulls: Pulls) -> list[tuple[str, int]]:
+def _merges(repo: Repo, line: Line, it: Iteration, pulls: Pulls, planned: set[str]) -> list[tuple[str, int]]:
     """The merges of an iteration's branches on the line, in line order, each with its pull
-    request, leaving out a patch of a version of the row tagged on the line before it."""
-    versions = list(it.versions.get(repo.name, ()))
+    request, leaving out a patch of this repository: its version is one that no row names."""
     merges = []
     for p in pulls.merged:
         branch = _BRANCH.match(str((p.get("head") or {}).get("ref", "")))
         sha = str(p.get("merge_commit_sha") or "")
         if branch is None or (int(branch[1]), int(branch[2])) != (it.phase, it.number) or branch[3] == "design" or sha not in line.index:
             continue
-        patch = _PATCH.match(branch[3])
-        if patch is not None and patch[1] in versions:
-            tagged = line.tag(f"v{patch[1]}")
-            if tagged is not None and line.parents[sha] and line.ancestor(tagged, line.parents[sha][0]):
-                continue
+        patch = patch_named(branch[3])
+        if patch is not None and patch[0] == repo.name and patch[1] not in planned:
+            continue
         merges.append((sha, int(p["number"])))
     merges.sort(key=lambda m: line.index[m[0]])
     return merges
 
 
 def minors_of(repo: Repo, line: Line, order: list[Iteration], pulls: Pulls) -> list[Minor]:
-    found = []
+    found, planned = [], planned_of(order, repo.name)
     for it in order:
         versions = list(it.versions.get(repo.name, ()))
         if not versions:
             continue
-        merges = _merges(repo, line, it, pulls)
+        merges = _merges(repo, line, it, pulls, planned)
         after: str | None = None
         for n, version in enumerate(versions):
             if n > 0 and after is None:

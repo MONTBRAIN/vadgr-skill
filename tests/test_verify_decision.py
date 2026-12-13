@@ -112,7 +112,7 @@ class LoadTests(unittest.TestCase):
 
     def test_a_type_off_its_pattern_is_refused(self):
         whole = as_dict(sample())
-        top = {"schema": [1, 2, 4, True, "3"], "record": ["e" * 63, "E" * 64, 1], "skill": ["a" * 39, None], "control": ["g" * 40],
+        top = {"schema": [1, 2, 3, 5, True, "3"], "record": ["e" * 63, "E" * 64, 1], "skill": ["a" * 39, None], "control": ["g" * 40],
                "halt": [0, "false", None], "brake_why": [None, 1], "pulls": [{}, None], "merges": [{}, None],
                "machine": [None, "", "  ", 3, ["vadgr-bot"]], "bases": [None, [], "x"],
                "records": [None, {}, [{"iteration": "4.2", "mode": "A"}], ["x"]]}
@@ -244,7 +244,7 @@ class LoadTests(unittest.TestCase):
 
     def test_the_module_reads_no_repository_content(self):
         self.assertEqual(sorted(n for n in vars(decision) if not n.startswith("_") and callable(vars(decision)[n])
-                                and vars(decision)[n].__module__ == decision.__name__), ["Decision", "dump", "load"])
+                                and vars(decision)[n].__module__ == decision.__name__), ["Decision", "dump", "load", "on_braked_line"])
 
 
 def release(**changes) -> dict:

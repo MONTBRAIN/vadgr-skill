@@ -27,19 +27,19 @@ from pathlib import Path
 
 from oracle.answers import PAGE, PAGES, body, listed
 from oracle.brake import Brake, brake
-from oracle.plans import RULING, iterations
+from oracle.plans import RULING, highest, iterations
 from oracle.read import PATCH_LOG, Inputs, compute as oracle_compute
-from oracle.signals import START, Line, Repo, runs as listed_runs
+from oracle.signals import START, Line, Repo, logged_of, runs as listed_runs
 from verify import checks
 from verify.checks import Finding
 from verify.closure import bytes_of
 from verify.compare import compare, lines
 from verify.control import CEILING, LEVELS, MODE, Mode, ceiling_of, mode_of, settings, validate_constants, validate_hosts
 from verify.candidates import ARCHITECTURES, WORKFLOW, first_keyed
-from verify.decision import ASSET, TAG, Decision, dump
+from verify.decision import ASSET, TAG, Decision, dump, on_braked_line
 from verify.facts import Facts
 from verify.mode import modes as mode_table, open_iteration, read_facts
-from verify.pulls import Pull, considered, evidence_commit, folder, kind
+from verify.pulls import Pull, considered, evidence_commit, folder, kind, unreleased
 from verify.record import Record, read
 from verify.records import current, is_host_id, newest, parse_lines
 from verify.replay import Replay, history, listing, manifest, rows
@@ -282,7 +282,8 @@ def _brake(run: Run) -> tuple[dict | None, str]:
         got = stricter(computed, newest(run.records))
     except Exception as exc:     # any failure gives no brake, which the release path reads as no release
         return None, f"{type(exc).__name__}: {exc}"
-    return {"state": got.state, "tripped_at": got.tripped_at, "lifts_after": got.lifts_after, "minors": list(got.minors)}, ""
+    return {"state": got.state, "tripped_at": got.tripped_at, "lifts_after": got.lifts_after, "minors": list(got.minors),
+            "computed": list(computed.minors)}, ""
 
 
 # -- one pull request -------------------------------------------------------------------------
@@ -408,7 +409,8 @@ class _Reader:
 
         if what in ("item", "patch", "design"):
             tags = [t.get("name") for t in listed(self.get, f"repos/{full}/tags?")] if what == "patch" else []
-            add(checks.iteration(p, k, self.modes.order, tags, self.modes.open_name))
+            add(checks.iteration(p, k, self.modes.order, tags, self.modes.open_name,
+                                 self.waiting(full, highest(tags)) if what == "patch" else []))
         if what in ("item", "patch", "evidence"):
             items = checks.item_gates(p, k, run.records, head, rows(run.record, full, p.head) if what != "evidence" else [],
                                       run.hosts, committed, run.settings["products"])
@@ -423,6 +425,13 @@ class _Reader:
             add(checks.product(p, k, run.records, run.settings["products"], run.hosts["machine_account"],
                                self.product_open, self.every_pull()))
         e.review_app, e.check, e.findings = app, checks.review_check(runs, app, p.head), found
+
+    def waiting(self, full: str, released: str | None) -> list[int]:
+        """The merges of items and patches into that product that its highest release does not hold."""
+        line = Line(next(r for r in self.run.products if r.full == full), self.run.replay)
+        tag = line.tag(f"v{released}")
+        return [row["number"] for row in unreleased(self.every_pull()[full], self.run.branches[full],
+                                                    lambda sha: tag is not None and line.ancestor(sha, tag))]
 
     def design(self, phase: int, number: int) -> Finding | None:
         """In an A iteration, the designs of the item's iteration merged with the owner's approval. The
@@ -454,7 +463,8 @@ class Release:
 
 
 def _blocked(run: Run, brake: dict | None, continuity: str) -> str | None:
-    """Why no release write may be made in this run, or None: every check before a release write."""
+    """Why no release write may be made in this run, or None: every check before a release write but
+    that of a brake that is on, which lets a patch of its line through."""
     if run.halt:
         return "HALT"
     if run.ceiling.level != RELEASE_LEVEL:
@@ -463,8 +473,6 @@ def _blocked(run: Run, brake: dict | None, continuity: str) -> str | None:
         return "the ceiling is frozen"
     if brake is None:
         return "the brake cannot be read"
-    if brake["state"] != "off":
-        return "the brake is on"
     if continuity != "none":
         return "continuity is unread"
     return None
@@ -475,10 +483,20 @@ def releases(run: Run, brake: dict | None, continuity: str) -> list[Release]:
     holds no other."""
     blocked = _blocked(run, brake, continuity)
     order = [full for full in run.constants["repositories"].values() if full in run.settings["products"]]
-    return [_release(run, full, blocked) for full in order]
+    return [_release(run, full, blocked, brake) for full in order]
 
 
-def _release(run: Run, full: str, blocked: str | None) -> Release:
+def _braked(brake: dict, full: str, version: str, found: str | None) -> str | None:
+    """Why the brake stops that version, or None. `found` is what the log says found a patch, and None
+    for any other release. Only the brake that this job computed lets one through: a host writes the
+    ledger's."""
+    if brake["state"] == "off" or found is not None and not found.lower().startswith("planned") \
+            and on_braked_line(brake["computed"], full, version):
+        return None
+    return "the brake is on"
+
+
+def _release(run: Run, full: str, blocked: str | None, brake: dict | None) -> Release:
     tip = run.tips[full]
     entry = {"repo": full, "path": "tag", "commit": tip, "version": None, "pull": None, "step": "none", "state": "",
              "runs": {a: None for a in ARCHITECTURES}, "assets": []}
@@ -491,7 +509,7 @@ def _release(run: Run, full: str, blocked: str | None) -> Release:
         if any(e[0] == WORKFLOW for e in listing(_ok(run.record, path), f"the tree of the tip of {full}")):
             entry["path"] = "candidate"
         try:
-            number, version, tags = _candidate(run, full, tip, tree)
+            number, version, tags, patch = _candidate(run, full, tip, tree)
         except _NoCandidate as why:
             entry["state"] = f"not a candidate: {why}"
             return Release(entry, None)
@@ -501,16 +519,22 @@ def _release(run: Run, full: str, blocked: str | None) -> Release:
         unread = {**entry, "version": None, "pull": None, "step": "none", "runs": {a: None for a in ARCHITECTURES},
                   "assets": [], "state": f"unread: {type(exc).__name__}: {exc}"}
         return Release(unread, f"the release of {full} cannot be read")
-    if entry["step"] != "none" and blocked is not None:
+    name, found = full.rpartition("/")[2], None
+    if patch:
+        found = logged_of(run.patch_log or "", name).get(version[1:], "")
+    blocked = blocked or _braked(brake, full, version, found)
+    if entry["step"] != "none" and found == "":
+        entry.update(step="none", state=f"waiting: {PATCH_LOG} has no row of {name} {version[1:]}", assets=[])
+    elif entry["step"] != "none" and blocked is not None:
         entry.update(step="none", state=f"no release: {blocked}", assets=[])
     finished = entry["state"] == "released" or entry["state"].startswith("refused")
-    hold = not finished and (blocked is None or started)
+    hold = not finished and (blocked is None or started or patch)     # nothing else may carry a patch
     return Release(entry, f"the release of {entry['version']} on {tip[:12]} is not finished" if hold else None)
 
 
-def _candidate(run: Run, full: str, tip: str, tree: str) -> tuple[int, str, list]:
-    """The tip's pull request, the version it releases and the release tags; _NoCandidate when a
-    rule fails."""
+def _candidate(run: Run, full: str, tip: str, tree: str) -> tuple[int, str, list, bool]:
+    """The tip's pull request, the version it releases, the release tags and whether it is a patch;
+    _NoCandidate when a rule fails."""
     record, get = run.record, _Get(run.record)
     tags = [(t.get("name"), _at(t, "commit", "sha")) for t in listed(get, f"repos/{full}/tags?")]
     tags = [(name, sha) for name, sha in tags if type(name) is str and TAG.match(name)]
@@ -547,7 +571,7 @@ def _candidate(run: Run, full: str, tip: str, tree: str) -> tuple[int, str, list
         raise _NoCandidate(f"{version} is on another commit")
     if any(name != version and _numbers(name) >= _numbers(version) for name, _ in tags):
         raise _NoCandidate(f"{version} is not higher than every other release tag")
-    return number, version, tags
+    return number, version, tags, k[0] == "patch"
 
 
 def _at(obj, *keys: str):

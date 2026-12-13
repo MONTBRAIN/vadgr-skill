@@ -78,7 +78,7 @@ def chosen(name: str, path: str, mode: str, constants: dict) -> bool:
     named = (path.startswith(".github/") or path in _OWNERS_FILES or runbooks.PATH.fullmatch(path) is not None
              or path in constants["policy_documents"].get(name, [])
              or (name == register["repo"] and path == register["path"])
-             or (name == plan["repo"] and path in (plan["plans"], plan["progress"]))
+             or (name == plan["repo"] and path in (plan["plans"], plan["progress"], PATCH_LOG))
              or (name == constants["gate_repository"] and path in registries.TABLE)
              or any(path == entry or (entry.endswith("/") and path.startswith(entry))
                     for entry in constants["set_one_code"].get(name, [])))

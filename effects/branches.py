@@ -8,7 +8,9 @@ import re
 # The oracle's, the mode's and the fetch job's pattern, with the ASCII digits alone.
 ITERATION = re.compile(r"\Avadgr/([0-9]+)\.([0-9]+)/(.+)\Z")
 DESIGN = "design"
-_PATCH = re.compile(r"\Apatch-[0-9]+\.[0-9]+\.[0-9]+\Z")
+_N = r"(?:0|[1-9][0-9]{0,17})"
+# The plan reader's pattern of a patch.
+_PATCH = re.compile(rf"\Apatch-([A-Za-z0-9_][A-Za-z0-9_.-]*)-({_N}\.{_N}\.[1-9][0-9]{{0,17}})\Z")
 _BRANCH = re.compile(r"\A[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\Z")
 
 
@@ -31,7 +33,7 @@ def item_id_problem(item: str) -> str | None:
     if item == DESIGN:
         return f"{item} is reserved for the design's branch"
     if item.startswith("patch-") and not _PATCH.match(item):
-        return f"{item} is reserved: an id that starts with patch- is patch-<major>.<minor>.<patch>"
+        return f"{item} is reserved: an id that starts with patch- is patch-<repository>-<the version that it ships>"
     return None
 
 

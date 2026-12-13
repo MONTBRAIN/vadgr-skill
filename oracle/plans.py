@@ -11,6 +11,10 @@ _PHASE = re.compile(r"^## Phase ([0-9]{1,18})\b")     # a longer number, or othe
 _IN_PHASE = "### The iterations in this phase"
 _VERSION = re.compile(r"`(\d+\.\d+\.\d+)`")
 _FENCE = re.compile(r" {0,3}```")
+_N = r"(?:0|[1-9][0-9]{0,17})"
+# A patch is named by the version that it ships, which is never the first of its line.
+PATCH = re.compile(rf"\Apatch-([A-Za-z0-9_][A-Za-z0-9_.-]*)-({_N}\.{_N}\.[1-9][0-9]{{0,17}})\Z")
+_TAG = re.compile(rf"\Av({_N}\.{_N}\.{_N})\Z")
 
 
 @dataclass(frozen=True)
@@ -79,3 +83,43 @@ def iterations(text: str) -> list[Iteration]:
     if not found:
         raise ValueError("PLANS.md names no iteration")
     return found
+
+
+# -- a patch ----------------------------------------------------------------------------------
+
+def patch_named(item: str) -> tuple[str, str] | None:
+    """The repository and the version of an item that is a patch; None for any other item."""
+    named = PATCH.match(item)
+    return None if named is None else (named.group(1), named.group(2))
+
+
+def numbers(version: str) -> tuple[int, ...]:
+    return tuple(int(n) for n in version.split("."))
+
+
+def highest(tags: list) -> str | None:
+    """The highest version among the version tags."""
+    found = [m.group(1) for m in (_TAG.match(t) for t in tags if type(t) is str) if m is not None]
+    return max(found, key=numbers, default=None)
+
+
+def next_patch(tags: list) -> str | None:
+    """The one version that a patch may ship: the highest released one with its third number one
+    higher. None when nothing was released."""
+    top = highest(tags)
+    if top is None:
+        return None
+    major, minor, third = numbers(top)
+    return f"{major}.{minor}.{third + 1}"
+
+
+def patched(order: list[Iteration], name: str, version: str) -> tuple[Iteration, str] | None:
+    """The iteration whose row has the highest version of that repository below that one on the same
+    line, and that version: what the patch is of. None when no row has one."""
+    mine = numbers(version)
+    below = [(numbers(v), it, v) for it in order for v in it.versions.get(name, ())
+             if numbers(v)[:2] == mine[:2] and numbers(v) < mine]
+    if not below:
+        return None
+    _, it, found = max(below, key=lambda b: b[0])
+    return it, found
