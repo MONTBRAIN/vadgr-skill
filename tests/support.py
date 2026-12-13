@@ -115,3 +115,10 @@ def unreadable(ledger, kind: str, body: dict) -> None:
                                                    "at": "2026-12-01T00:00:00Z", "body": body})))
     ledger.commit([ledger.own_file().relative_to(ledger.clone).as_posix()], f"{kind} of a newer host")
     ledger.push()
+
+
+def retirement(ledger, host: str) -> None:
+    """What a conductor wrote of that host, in this clone, with no lease of it."""
+    from ledger.records import Record
+    ledger.write_line(Record.new(ledger.host_id, "retirement", {"host": host, "reason": "x", "by": "owner"}))
+    ledger.commit([ledger.own_file().relative_to(ledger.clone).as_posix()], "retirement")

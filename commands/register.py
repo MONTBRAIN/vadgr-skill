@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+from typing import Sequence
 
 from commands.clones import discard, throwaway
 from ledger import gitcmd
@@ -34,12 +35,13 @@ def heartbeat(url: str, host_id: str, phase: str, reason: str, *, nonce: str = "
             discard(repo)
 
 
-def register(ledger: Ledger, state: str, reason: str, steps: list[dict]) -> str | None:
+def register(ledger: Ledger, state: str, reason: str, steps: list[dict], answers: Sequence[str] = ()) -> str | None:
     """Record the setup state and the results of the steps, each only when it
-    differs from this host's latest one."""
+    differs from this host's latest one. `answers` are the ids of what put the host out before
+    this admission."""
     if state not in STATES:
         raise ValueError(f"{state} is not a setup state")
-    wanted = {"setup-steps": {"steps": steps}, "setup": {"state": state, "reason": reason}}
+    wanted = {"setup-steps": {"steps": steps}, "setup": {"state": state, "reason": reason, **({"answers": list(answers)} if answers else {})}}
     latest = {r.kind: r.body for r in ledger.records(ledger.host_id) if not r.opaque}
     for kind, body in wanted.items():
         if latest.get(kind) != body:

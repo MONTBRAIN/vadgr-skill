@@ -4,12 +4,11 @@ import io
 import json
 import unittest
 from dataclasses import replace
-from datetime import timedelta
 from unittest import mock
 
 from tests.control_support import VERSION_ONE
 from tests.test_effects_run import DOCS, HOST, REPO, HostCase
-from tests.test_fleet_hand import FLEET, MAC, NOW, HandCase
+from tests.test_fleet_hand import MAC, NOW, HandCase
 from tests.test_fleet_verdicts import JudgeCase
 from tests.test_work import rec
 
@@ -153,6 +152,17 @@ class OutTests(OutCase):
         self.assertTrue(self.file.exists())
         self.assertEqual([state for state, _ in self.stops()], ["set", "cleared"])
 
+    def test_a_file_that_an_admission_writes_while_it_reads_stays(self):
+        self.retire()
+        self.file.unlink()
+
+        def late(*_):
+            self.file.write_text("{}", encoding="utf-8")
+            return gone.RETIRED
+        with mock.patch("fleet.gone.why_out", side_effect=late):
+            self.step()
+        self.assertTrue(self.file.exists())
+
     def test_what_cannot_be_read_removes_nothing_and_is_told(self):
         self.retire()
         for broken in ("all_records", "host_map"):
@@ -161,8 +171,10 @@ class OutTests(OutCase):
             self.assertTrue(self.file.exists())
 
     def test_with_no_network_the_last_fetch_holds(self):
+        self.step()
         with mock.patch.object(self.seen, "refresh", side_effect=LedgerUnreachable("down")):
             self.assertIsNone(self.step())
+            self.assertTrue(self.file.exists())
             self.retire()
             self.assertIsNone(self.step())          # it stands in the clone of this host, the conductor here
         self.assertFalse(self.file.exists())
@@ -247,20 +259,24 @@ class AgainTests(HandCase):
 
 
 class DeathTests(JudgeCase):
-    def test_the_open_dates_of_a_host_that_is_not_judged_are_closed(self):
-        for out in ("retired", "off the map"):
-            for kind in ("first-stale", "first-dead", "first-silent", "first-outside"):
-                L.conductor_record(self.mine, kind, {"host": MAC, "state": "open", "date": "2026-11-01T00:00:00Z", "why": "", "ticks": 0, "by": "artifacts"})
-            if out == "retired":
-                L.conductor_record(self.mine, "retirement", {"host": MAC, "reason": "x", "by": "conductor"})
-            else:
-                fleet = {**VERSION_ONE, "hosts": [h for h in VERSION_ONE["hosts"] if h["host_id"] != MAC]}
-                self.owner_writes("hosts.json", json.dumps(fleet), "one less")
-            self.step()
-            self.step()
-            for kind in ("first-stale", "first-dead", "first-silent", "first-outside"):
-                self.assertEqual([b["state"] for b in self.kept(kind)][-1], "closed", (out, kind))
-        self.assertEqual(len(self.kept("first-dead")), 4)
+    KINDS = ("first-stale", "first-dead", "first-silent", "first-outside")
+
+    def closed_once(self):
+        for kind in self.KINDS:
+            L.conductor_record(self.mine, kind, {"host": MAC, "state": "open", "date": "2026-11-01T00:00:00Z", "why": "", "ticks": 0, "by": "artifacts"})
+        self.step()
+        self.step()
+        for kind in self.KINDS:
+            self.assertEqual([b["state"] for b in self.kept(kind)], ["open", "closed"], kind)
+
+    def test_the_open_dates_of_a_retired_host_are_closed(self):
+        L.conductor_record(self.mine, "retirement", {"host": MAC, "reason": "x", "by": "conductor"})
+        self.closed_once()
+
+    def test_the_open_dates_of_a_host_off_the_map_are_closed(self):
+        fleet = {**VERSION_ONE, "hosts": [h for h in VERSION_ONE["hosts"] if h["host_id"] != MAC]}
+        self.owner_writes("hosts.json", json.dumps(fleet), "one less")
+        self.closed_once()
 
     def test_with_no_date_they_wait(self):
         L.conductor_record(self.mine, "first-dead", {"host": MAC, "state": "open", "date": "2026-11-01T00:00:00Z", "why": "", "ticks": 0, "by": "x"})

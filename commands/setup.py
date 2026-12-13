@@ -30,12 +30,12 @@ from ledger import gitcmd  # noqa: E402
 from effects.hook import settings  # noqa: E402
 from commands.launch import supervise  # noqa: E402
 from revival.units import Unit, copy_app, first_pair, keep_path, link_skill  # noqa: E402
-from supervisor.facts import ENABLED_FILE  # noqa: E402
+from fleet.gone import ENABLED_FILE, named_out  # noqa: E402
 from supervisor.pairs import PairStore, SkillClone  # noqa: E402
 from supervisor.config import write_config  # noqa: E402
 
 # Written only when the host is admitted, and read by everything that asks
-# whether this host is enabled: facts.ENABLED_FILE.
+# whether this host is enabled: gone.ENABLED_FILE.
 _WSL_WAITS = "a command line only host waits for an archive of a Linux host"
 
 
@@ -196,7 +196,13 @@ def _admission(context: Context) -> Result:
         for o in outcomes:
             context.ledger.append("admission", {"cell": o.id, "result": o.result, "why": o.why, "head": o.head,
                                                 "seconds": o.seconds, "count": o.count})
-        return register.register(context.ledger, state, reasons[0] if reasons else "", steps)
+        answers = []
+        if state == "admitted":
+            # Read as late as can be: what comes after this record holds.
+            view = LedgerView(context.ledger.clone, control_branch=context.view.control_branch)
+            view.refresh()
+            answers = named_out(view.with_own(context.ledger), context.ledger.host_id)
+        return register.register(context.ledger, state, reasons[0] if reasons else "", steps, answers)
 
     pushed = _written(records)
     if pushed is not None:

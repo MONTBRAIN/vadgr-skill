@@ -578,9 +578,13 @@ class LeadTests(RunCase):
 
     def test_one_that_is_out_does_not(self):
         ticks.write(self.state, ticks.Ticks(TOKEN, 1, "b", self.mono))
-        self.out = True
         self.step()
-        self.assertEqual((self.shown()["holds"], self.mine.lease().sequence), (False, 0))
+        at = self.mine.lease().sequence
+        self.assertTrue(self.lead.holds())
+        self.out = True
+        self.assertFalse(self.lead.holds())              # at once, and not when the lease runs out
+        self.step()
+        self.assertEqual((self.shown()["holds"], self.mine.lease().sequence), (False, at))
 
     def test_one_that_does_nothing_does_not(self):
         self.step()

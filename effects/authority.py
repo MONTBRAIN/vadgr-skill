@@ -7,6 +7,7 @@ from typing import Any
 from commands.view import LedgerView
 from effects.branches import ITERATION, archive_ref, design_branch, item_branch
 from effects.phone import PHONE
+from fleet.gone import why_out
 from ledger.records import Record
 from ledger.store import LedgerUnreachable
 from obligations.named import named
@@ -39,6 +40,9 @@ class Authority:
         return None if halt is None else f"HALT by {halt.who}: {halt.why}"
 
     def why_not(self, kind: str, fields: dict, claim: dict) -> str | None:
+        out = why_out(self._view.host_map(), self._view.all_records(), self._host)
+        if out is not None and (claim != ESCALATION or fields.get("title") != f"{self._host}: enabled"):
+            return out                   # its one issue says that it is off the map
         if claim == ESCALATION:
             same = kind == "issue" and fields["repo"] == self._home_repo and fields["label"] == LABEL
             return None if same else "an escalation is an issue with its label in the home repository"

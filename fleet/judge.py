@@ -9,11 +9,13 @@ from typing import Callable
 from commands.view import LedgerView
 from fleet import verdicts as V
 from fleet.beats import Unread
+from fleet.gone import retired
 from ledger import lease as L
 from ledger.records import Record
 from ledger.store import Ledger, LedgerUnreachable
 
 _FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+_DATED = ("first-outside", "first-stale", "first-silent", "first-dead")
 _DATE = re.compile(r"\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\Z")
 
 
@@ -22,10 +24,6 @@ def newest(records: list[Record], kind: str, host: str) -> dict | None:
     found = [r.body for r in records if r.kind == kind and not r.opaque and r.body.get("host") == host]
     found.sort(key=lambda body: body["date"] if isinstance(body.get("date"), str) and _DATE.match(body["date"]) else "")
     return found[-1] if found and found[-1].get("state") == "open" else None
-
-
-def retired(records: list[Record]) -> set[str]:
-    return {r.body["host"] for r in records if r.kind == "retirement" and not r.opaque and isinstance(r.body.get("host"), str)}
 
 
 def since(body: dict | None, now: datetime | None) -> float | None:
@@ -80,6 +78,11 @@ class Judge:
                     self._say(kind, host, newest(records, kind, host), False, now)
             # What was just closed is read before anybody is judged.
             records = [r for r in self._view.all_records() if r.host != me] + self._ledger.records(me)
+        if now is not None:
+            # A host that is not judged has no death to come back to.
+            for kind in _DATED:
+                for host in sorted({str(r.body.get("host")) for r in records if r.kind == kind and not r.opaque} - {*hosts, me}):
+                    self._say(kind, host, newest(records, kind, host), False, now)
         self.hiding, self.verdicts = [], {}
         self.unreadable = sorted({r.host for r in records if r.opaque and r.kind in ("obligation", "request")} - {None})
         for host in hosts:

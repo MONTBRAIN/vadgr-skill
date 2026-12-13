@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from commands import host as H  # noqa: E402
 from commands.screen import ago, ascii_only  # noqa: E402
 from commands.view import LedgerView  # noqa: E402
-from fleet.judge import retired  # noqa: E402
+from fleet.gone import retired  # noqa: E402
 from ledger.store import LedgerUnreachable  # noqa: E402
 from supervisor.blocked import blocked, next_look  # noqa: E402
 from supervisor.config import read_config  # noqa: E402
@@ -58,7 +58,7 @@ def main(argv: list[str]) -> int:
     parser = H.parser("/vadgr retry")
     parser.add_argument("target", type=_target)
     args = parser.parse_args(argv)
-    host, code = H.opened(args.home)
+    host, code = H.opened(args.home, mapped=True)
     if host is None:
         return code
     code = host.add("retry-requested", {"target": args.target})

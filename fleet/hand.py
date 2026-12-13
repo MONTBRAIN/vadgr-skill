@@ -6,7 +6,8 @@ from datetime import datetime
 from typing import Callable
 
 from commands.view import LedgerView
-from fleet.judge import newest, retired, since
+from fleet.gone import answered, retired
+from fleet.judge import newest, since
 from fleet.verdicts import Verdict
 from gates.items import current
 from ledger import gitcmd
@@ -114,7 +115,8 @@ class Hand:
         gone = retired(records)
         for r in records:
             host = r.body.get("host") if r.kind == "retire-request" and not r.opaque else None
-            if isinstance(host, str) and host in rows and host != self._ledger.host_id and host not in gone:
+            if isinstance(host, str) and host in rows and host != self._ledger.host_id and host not in gone \
+                    and r.id not in answered(records, host):
                 L.conductor_record(self._ledger, "retirement", {"host": host, "reason": str(r.body.get("reason")), "by": "owner"})
                 gone.add(host)
         for host, verdict in verdicts.items():

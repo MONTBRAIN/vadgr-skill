@@ -15,6 +15,7 @@ from commands import probes, screen  # noqa: E402
 from commands.identity import os_hostname  # noqa: E402
 from commands.machine_lock import host_platform  # noqa: E402
 from commands.view import Halt  # noqa: E402
+from fleet.gone import retired  # noqa: E402
 from ledger.records import Lease  # noqa: E402
 from phone.said import holder_words, newest  # noqa: E402
 
@@ -54,6 +55,7 @@ class Network:
     phone: probes.Probe = _NOT_RUN
     foreign: tuple[str, ...] = ()
     holder: str = ""                       # from the bridge host's newest phone record
+    retired: tuple[str, ...] = ()
 
 
 def _state(run: probes.Run, tailnet: probes.Tailnet, hostname: str) -> tuple[str, str]:
@@ -106,7 +108,8 @@ def gather(view, run: probes.Run, phone_probe: Callable[[], probes.Probe]) -> Ne
     foreign = tuple(n.name for n in tailnet.peers if n.name.lower() not in states)
     said = newest(view, host_map)
     return Network(view.halted(), lease, machines, here, bridge, phone_probe() if on_bridge else _NOT_RUN, foreign,
-                   holder_words(said, screen.short) if said is not None else "")
+                   holder_words(said, screen.short) if said is not None else "",
+                   tuple(sorted(retired([r for h in rows for r in view.records(h["host_id"])]))))
 
 
 def _full(machine: MachineState) -> list[str]:
@@ -141,6 +144,7 @@ def render(network: Network, width: int = screen.WIDTH, height: int = screen.HEI
     if here.is_host:
         tail = [f"here: tailnet {here.tailnet.result} github {here.github.result}", f"      agent {here.agent.result}"]
     tail.append(f"phone {network.phone_machine} {network.phone.result} {network.holder}".rstrip())
+    tail += [f"retired: {screen.short(host)}" for host in network.retired]
 
     full = [line for machine in network.machines for line in _full(machine)]
     folded = [_folded(machine) for machine in network.machines]

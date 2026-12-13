@@ -2,7 +2,7 @@ import os
 import unittest
 from unittest import mock
 
-from tests import support  # noqa: F401  puts the skill on the path
+from tests.support import retirement      # it puts the skill on the path
 
 from commands.machine_lock import Holder, MachineLock, read_holder
 
@@ -93,9 +93,10 @@ class AdmissionTests(AdmissionCase):
 
     def test_an_admission_answers_what_put_the_host_out(self):
         self.admitted_by(PASS)
-        led = self.joined("vadgr-macos-01")
-        for kind in ("retire-request", "retirement"):
-            led.append(kind, {"host": "vadgr-win-01", "reason": "x"})
+        led = setup.Ledger(self.tmp / "mac", "vadgr-macos-01", self.url(DOCS))
+        led.create_or_join(None)
+        led.append("retire-request", {"host": "vadgr-win-01", "reason": "x"})
+        retirement(led, "vadgr-win-01")
         led.push()
         named = sorted(r.id for r in led.records("vadgr-macos-01") if r.kind.startswith("retire"))
         self.admitted_by(FAIL, "--readmit")
@@ -133,8 +134,8 @@ class AdmissionTests(AdmissionCase):
     def test_an_admission_that_cannot_be_recorded_enables_nothing(self):
         real = setup.register.register
 
-        def register(ledger, state, reason, steps):
-            return "the ledger push is pending" if state == "admitted" else real(ledger, state, reason, steps)
+        def register(ledger, state, *rest):
+            return "the ledger push is pending" if state == "admitted" else real(ledger, state, *rest)
 
         with mock.patch.object(setup.register, "register", register):
             code, _ = self.admitted_by(PASS)

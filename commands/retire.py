@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from commands import host as H  # noqa: E402
 from commands.view import LedgerView  # noqa: E402
-from fleet.judge import retired  # noqa: E402
+from fleet.gone import answered, retired  # noqa: E402
 from ledger.store import LedgerUnreachable  # noqa: E402
 
 FAILED = 1
@@ -23,7 +23,7 @@ def main(argv: list[str]) -> int:
     reason = " ".join(args.reason.split())
     if not reason:
         parser.error("give the reason")
-    host, code = H.opened(args.home)
+    host, code = H.opened(args.home, mapped=True)
     if host is None:
         return code
     view = LedgerView(host.ledger.clone)
@@ -40,7 +40,8 @@ def main(argv: list[str]) -> int:
         print("already retired")
         return H.OK
     body = {"host": args.host, "reason": reason}
-    if body not in [r.body for r in host.ledger.records(host.host_id) if r.kind == "retire-request" and not r.opaque]:
+    if body not in [r.body for r in host.ledger.records(host.host_id) if r.kind == "retire-request" and not r.opaque
+                    and r.id not in answered(records, args.host)]:
         code = host.add("retire-request", body)
     print(f"asked: the conductor retires {args.host}" if code == H.OK else "asked here; the ledger cannot be reached")
     return code

@@ -47,7 +47,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("words", nargs="*")
     args = parser.parse_args(argv)
     wants = request(args.words, parser) if args.words else None
-    host, code = H.opened(args.home)
+    host, code = H.opened(args.home, mapped=True)
     if host is None:
         return code
     if wants is not None:

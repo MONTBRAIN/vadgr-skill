@@ -43,6 +43,7 @@ class Inputs:
     model: Callable[[], Probe]
     agent: Callable[[], Probe]
     now: Callable[[], datetime]
+    out: Callable[[], str | None] = lambda: None    # why this host is retired, if it is
 
 
 def _time(value: Any) -> datetime | None:
@@ -92,9 +93,11 @@ def check(inputs: Inputs) -> Verdict:
     if host_map is None:
         return refuse(UNREADABLE, "there is no valid host map")
     try:
-        halt, records = inputs.halted(), inputs.records(inputs.host_id)
+        halt, records, out = inputs.halted(), inputs.records(inputs.host_id), inputs.out()
     except Exception as exc:
         return refuse(UNREADABLE, exc)
+    if out is not None:
+        return refuse(NOT_ENABLED, out)
     if halt is not None:
         return refuse(HALTED, f"HALT by {halt.who}: {halt.why}")
     now = inputs.now()
