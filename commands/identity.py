@@ -54,16 +54,27 @@ def identify(host_map: dict, platform: str, hostname: str | None, host_id: str |
     return None, "the host map names no such host on this machine"
 
 
+def _wanted(row: dict) -> dict:
+    return {"schema": 1, "host_id": row["host_id"], "machine_id": row["machine_id"], "platform": row["platform"]}
+
+
+def problem(home: Path, row: dict) -> str | None:
+    """Why the identity that is written is not this host's."""
+    path = Path(home) / IDENTITY_FILE
+    if not path.exists():
+        return f"{IDENTITY_FILE} is not there"
+    try:
+        found = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return f"{IDENTITY_FILE} is there and cannot be read"
+    return None if found == _wanted(row) else f"{IDENTITY_FILE} already names another host"
+
+
 def keep(home: Path, row: dict) -> str | None:
     """Write the identity once. The reason when another one is there."""
-    wanted = {"schema": 1, "host_id": row["host_id"], "machine_id": row["machine_id"], "platform": row["platform"]}
     path = Path(home) / IDENTITY_FILE
     if path.exists():
-        try:
-            found = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return f"{IDENTITY_FILE} is there and cannot be read"
-        return None if found == wanted else f"{IDENTITY_FILE} already names another host"
+        return problem(home, row)
     path.parent.mkdir(parents=True, exist_ok=True)
-    write_durably(path, json.dumps(wanted, indent=2) + "\n")
+    write_durably(path, json.dumps(_wanted(row), indent=2) + "\n")
     return None

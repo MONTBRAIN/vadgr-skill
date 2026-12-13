@@ -212,7 +212,104 @@ class ScreenTests(unittest.TestCase):
         self.assertIn("m2 answers 2 hosts -", out)
 
 
+class OneHostTests(unittest.TestCase):
+    def one(self, name, run=None, view=None, phone=PASS, platform="windows"):
+        self.run = run or FakeRun(peers=ALL)
+        with mock.patch.object(N, "host_platform", lambda: platform):
+            return N.one_host(view or FakeView(), self.run, lambda: phone, name)
+
+    def test_this_host_with_its_connectors(self):
+        view = FakeView(records={"vadgr-win-01": [record("vadgr-win-01", "event", 120)]})
+        got = self.one("win-01", view=view)
+        self.assertEqual((got.code, got.lines), (0, [
+            "vadgr-win-01, windows on m1", "answers", "newest record 2m ago", "conductor #4",
+            "tailnet pass", "github pass", "agent pass"]))
+        self.assertEqual(self.run.pinged, [])
+        self.assertEqual(self.one("vadgr-win-01", view=view).lines, got.lines)
+
+    def test_every_reason_is_whole(self):
+        why = "the service answered with an error that is longer than one line of a phone"
+        run = FakeRun(peers=ALL, login="the-owner", agent=False)
+        got = self.one("win-01", run)
+        text = " ".join(got.lines)
+        self.assertIn("github fail: the login is not the machine account", text)
+        self.assertIn("agent fail: ", text)
+        self.assertNotIn("the-owner", text)
+        with mock.patch.object(P, "answers", lambda run, node: P.Probe("fail", why)):
+            long = self.one("macos-01")
+        self.assertIn(f"silent: {why}", " ".join(long.lines))
+        self.assertTrue(all(len(line) <= 40 for line in got.lines + long.lines))
+
+    def test_another_host_is_asked_alone_and_none_of_its_connectors(self):
+        got = self.one("macos-01")
+        self.assertEqual((got.code, got.lines), (0, ["vadgr-macos-01, macos on m2", "answers", "no record"]))
+        self.assertEqual(self.run.pinged, ["100.64.0.2"])
+
+    def test_any_node_of_the_name_decides(self):
+        run = FakeRun(peers=[node("M2", 2), node("M2", 3)], silent=["100.64.0.2"])
+        self.assertIn("answers", self.one("macos-01", run).lines)
+        silent = FakeRun(peers=[node("M2", 2), node("M2", 3)], silent=["100.64.0.2", "100.64.0.3"])
+        self.assertIn("silent: timed out", self.one("macos-01", silent).lines)
+
+    def test_a_host_that_is_not_there(self):
+        self.assertIn("not on tailnet", self.one("macos-01", FakeRun(peers=[])).lines)
+        self.assertIn("not run: not installed", self.one("macos-01", FakeRun(tailnet=False)).lines)
+
+    def test_wsl_is_not_the_windows_host_of_its_machine(self):
+        self.assertIn("github pass", self.one("win-01").lines)
+        self.assertNotIn("github pass", self.one("wsl-01").lines)
+        self.assertIn("github pass", self.one("wsl-01", platform="wsl").lines)
+
+    def test_without_a_tailnet_this_host_is_known_by_its_own_name(self):
+        with mock.patch.object(N, "os_hostname", lambda platform: "m1"):
+            text = " ".join(self.one("win-01", FakeRun(tailnet=False)).lines)
+        for part in ("not run: not installed", "tailnet fail: not installed", "github pass"):
+            self.assertIn(part, text)
+        with mock.patch.object(N, "os_hostname", lambda platform: None):
+            self.assertNotIn("github", " ".join(self.one("win-01", FakeRun(tailnet=False)).lines))
+
+    def test_the_phone_on_its_own_machine_alone(self):
+        said = {"holder": {"host": "vadgr-linux-01", "cell": "M-PAIR-1"}, "reachable": True, "why": ""}
+        view = FakeView(records={"vadgr-macos-01": [record("vadgr-macos-01", "phone", 30, said)]})
+        got = self.one("macos-01", FakeRun(here="M2", peers=[node("M1", 1)]), view, phone=P.Probe("fail", "no device"), platform="macos")
+        self.assertEqual(got.lines[-2:], ["phone fail: no device", "phone held linux-01 M-PAIR-1"])
+        self.assertEqual(got.facts["phone_holder"], "held linux-01 M-PAIR-1")
+        for name, run, platform in (("macos-01", None, "windows"), ("win-01", None, "windows")):
+            called = []
+            with mock.patch.object(N, "host_platform", lambda: platform):
+                N.one_host(view, run or FakeRun(peers=ALL), lambda: called.append(1) or PASS, name)
+            self.assertEqual(called, [], name)
+
+    def test_halt_comes_first_and_a_record_with_no_time_is_said(self):
+        view = FakeView(halt=Halt("O", "stop"), records={"vadgr-macos-01": [record("vadgr-macos-01", "event", 0, at="soon")]})
+        got = self.one("macos-01", view=view)
+        self.assertEqual((got.lines[0], got.lines[-1]), ("HALT by O: stop", "its newest record has no time"))
+        self.assertEqual((got.facts["halt"], got.facts["phone_holder"]), ({"who": "O", "why": "stop"}, None))
+
+    def test_a_name_that_is_no_host_lists_them(self):
+        got = self.one("mac")
+        self.assertEqual(got.code, 1)
+        self.assertEqual(" ".join(got.lines), "mac is no host. Hosts: win-01, wsl-01, linux-01, macos-01")
+        self.assertEqual(self.run.pinged, [])
+
+    def test_a_whole_id_is_before_a_short_name(self):
+        hosts = [host("vadgr-vadgr-x", "m1", "windows", (20000, 20099)), host("vadgr-x", "m2", "linux", (20000, 20099))]
+        self.assertEqual([self.one(name, view=FakeView(host_map(hosts))).facts.get("host_id")
+                          for name in ("vadgr-x", "vadgr-vadgr-x", "x")], ["vadgr-x", "vadgr-vadgr-x", "vadgr-x"])
+
+    def test_the_facts_are_the_same(self):
+        got = self.one("win-01", FakeRun(peers=ALL, login="x"))
+        self.assertEqual((got.facts["host_id"], got.facts["state"], got.facts["conductor"], got.facts["here"]["github"]),
+                         ("vadgr-win-01", "answers", 4, {"result": "fail", "why": "the login is not the machine account"}))
+
+
 class CommandTests(ControlCase):
+    def test_one_host(self):
+        self.joined("vadgr-win-01")
+        with mock.patch.object(P, "run_tool", FakeRun(peers=ALL)), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(N.main(["--clone", str(self.any_clone()), "--host", "macos-01"]), 0)
+        self.assertEqual(out.getvalue().splitlines()[:2], ["vadgr-macos-01, macos on m2", "answers"])
+
     def run_main(self, clone, run) -> tuple[int, list[str]]:
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), \

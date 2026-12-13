@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import http.client
+import json
 import os
 import re
 import time
@@ -245,12 +246,24 @@ def _fill(command: list[str], home: Path | None) -> list[str]:
     return command if home is None else [part.replace("{home}", home.as_posix()) for part in command]
 
 
-def missing(run: Run, platform: str, step: int, home: Path | None = None) -> list[Missing]:
+def _flutter_kept(home: Path) -> Call:
+    """What Flutter wrote of its own version."""
+    try:
+        held = json.loads((home / "tools" / "flutter" / "bin" / "cache" / "flutter.version.json").read_text(encoding="utf-8"))
+        return Call(0, str(held["flutterVersion"]), "")
+    except (OSError, ValueError, KeyError, TypeError):
+        return Call(None, "", "")
+
+
+def missing(run: Run, platform: str, step: int, home: Path | None = None, *, still: bool = False) -> list[Missing]:
+    """`still` changes nothing: Flutter's own command fetches its SDK on the first run and locks its
+    folder on each, so then its file is read."""
     out = []
     for tool in TOOLS:
         if tool.step != step or not applies(tool, platform):
             continue
-        why = _satisfies(tool, run(_fill(tool.check[platform], home), _CHECK_TIMEOUT_S))
+        why = _satisfies(tool, _flutter_kept(home) if still and tool.name == "flutter"
+                         else run(_fill(tool.check[platform], home), _CHECK_TIMEOUT_S))
         if why:
             install = tool.install[platform]
             commands = [_fill(c, home) for c in install.commands]
