@@ -111,6 +111,7 @@ jobs:
     steps:
 {_START}{_download("review-input", "store")}      - id: review
         shell: bash
+        timeout-minutes: 30
         env:
           ARTIFACT_SHA: ${{{{ needs.fetch.outputs.manifest }}}}
           CLAUDE_CODE_OAUTH_TOKEN: ${{{{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}}}

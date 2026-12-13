@@ -114,7 +114,7 @@ class OwedTests(FetchCase):
     def test_a_run_that_may_review_nothing_gives_nothing(self):
         for name, files in (("HALT", {"HALT": "x"}), ("a folder", {"HALT/why": "x"}),
                             ("L1", {"authority/ceiling.json": json.dumps({"schema": 1, "ceiling": "L1", "frozen": False})}),
-                            ("broken", {"authority/ceiling.json": "x"})):
+                            ("broken", {"authority/ceiling.json": "x"}), ("bytes", {"authority/ceiling.json": b"\xff"})):
             with self.subTest(name=name):
                 self.control(**files)
                 self.assertIsNone(self.fetched())
@@ -183,6 +183,19 @@ class OwedTests(FetchCase):
                 self.evidence(changes)
                 self.assertEqual(self.fetched() is not None, owed)
 
+    def test_a_change_of_the_evidence_folder_that_no_one_is_shown_is_owed_nothing(self):
+        self.only_product()
+        self.keep(self.w.product, "vadgr/4.2/x")
+        head = self.w.on(self.w.product, "vadgr/4.2/x", {"src/a.rs": "2\n", "e2e_evidence/x/run.py": "x\n"}, [self.w.tip])
+        self.gh.lists[f"repos/{VADGR}/{OPEN}"][0]["head"]["sha"] = head
+        self.gh.lists[f"repos/{VADGR}/pulls/5/commits?"] = [{"sha": head, "parents": [{"sha": self.w.tip}]}]
+        self.assertIsNone(self.fetched())
+        self.assertIn("e2e_evidence/", self.said[1])
+
+    def test_an_evidence_pull_request_that_changes_another_file_is_shown_it(self):
+        self.evidence({FOLDER + "a": "x\n", "README.md": "another\n"})
+        self.assertEqual([(e.section, e.path) for e in self.fetched().entries], [("diff", "README.md"), ("evidence", FOLDER + "a")])
+
     def test_an_earlier_fail_on_any_commit_of_the_pull_request_holds(self):
         self.only_product()
         m = self.fetched()
@@ -201,8 +214,10 @@ class OwedTests(FetchCase):
             self.assertIsNotNone(self.fetched())
             summary = dump(Verdict("error", "none", m.diff, m.evidence, "9" * 64))
             self.runs(VADGR, self.w.head).append(check_run("review", APP, self.w.head, "failure", summary, id_=10 + n))
+            self.runs(VADGR, self.w.head)[-1]["completed_at"] = "2026-12-20T00:00:00Z"
         self.assertIsNone(self.fetched())
         self.assertIn("3 errors", self.said[1])
+        self.assertIsNotNone(self.fetched(now="2026-12-21T00:00:00Z"))
 
     def test_one_that_cannot_be_read_does_not_stop_the_next(self):
         self.gh.unread = f"{self.w.evidence}/check-runs?check_name=review"
@@ -244,13 +259,16 @@ class CapTests(FetchCase):
         self.assertEqual((self.used(self.rows(120) + old), self.pages), (120, 3))
         self.assertEqual((self.used(old), self.pages), (0, 1))
 
-    def test_a_list_in_another_order_or_shape_or_too_long_ends_the_reading(self):
+    def test_a_list_in_another_order_or_shape_ends_the_reading(self):
         for rows in (self.rows(1, created_at="2026-12-19T01:00:00Z") + self.rows(1), self.rows(1, created_at=None),
-                     self.rows(1, workflow_run=3), [3], self.rows(2001)):
+                     self.rows(1, workflow_run=3), [3]):
             with self.subTest(rows=len(rows)), self.assertRaises(ValueError):
                 self.used(rows)
         with self.assertRaises(ValueError):
             F.used_today(lambda path: mock.Mock(body=[]), DOCS, "main", "2026-12-20")
+
+    def test_a_branch_that_uploads_without_end_stops_no_review(self):
+        self.assertEqual((self.used(self.rows(3) + self.rows(2500, run={"head_branch": "x"})), self.pages), (3, 20))
 
     def test_at_the_cap_the_run_gives_nothing(self):
         path = f"repos/{DOCS}/actions/artifacts?name=review-input&per_page=100&page=1"

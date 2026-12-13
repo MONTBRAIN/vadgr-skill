@@ -201,9 +201,9 @@ class ShapeTests(unittest.TestCase):
                      and isinstance(n.elts[0], ast.Constant) and n.elts[0].value == "claude"]
             starts += [path.name] * len(lists)
         self.assertEqual(starts, ["ask.py"])
-        tree = ast.parse((SKILL_ROOT / "verify" / "ask.py").read_text(encoding="utf-8"))
-        names = {f"{n.module}.{a.name}" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names}
-        self.assertEqual({n for n in names if n.startswith(("verify.api", "verify.fetch", "verify.guard"))}, set())
+        held = subprocess.run([sys.executable, "-B", "-c", "import sys, verify.ask; print('verify.api' in sys.modules)"],
+                              cwd=SKILL_ROOT, capture_output=True, text=True, check=True)
+        self.assertEqual(held.stdout.strip(), "False")
 
 
 if __name__ == "__main__":

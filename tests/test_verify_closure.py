@@ -1335,11 +1335,13 @@ class ToolRuleTests(unittest.TestCase):
             with self.subTest(one=one):
                 self.assertIn("claude", self.refused(f"subprocess.run({one!r})").lower())
         self.assertNotEqual(self.refused("subprocess.run(['claude', *more])"), "")
+        for one in (["git", "claude", "-p"], ["git", "x", "claude -p y"], ["git", "/usr/bin/claude"]):
+            self.assertIn("claude", self.refused(f"subprocess.run({one!r})"))
         self.assertNotEqual(self.refused(f"subprocess.run({self.LIST!r}, cwd='x')"), "")
 
     def test_shell_text_that_names_claude_is_refused(self):
         line = "claude -p --model fable --effort high --output-format json --tools '' --strict-mcp-config"
-        for text in (line, "claude", "claude --version", "git log && " + line):
+        for text in (line, "claude", "claude --version", "git log && " + line, "git x claude -p", "git x '/a/claude -p y'"):
             with self.subTest(text=text):
                 self.assertIn("claude", self.refused(f"subprocess.run({text!r}, shell=True)"))
 

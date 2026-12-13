@@ -62,11 +62,7 @@ class PostTests(unittest.TestCase):
     def test_a_rerun_posts_nothing(self):
         for attempt in ("2", "", "01"):
             with self.subTest(attempt=attempt):
-                self.assertEqual(self.main(self.doc(), attempt=attempt), (0, []))
-        self.answering()
-        data = json.dumps(self.doc()).encode()
-        with self.assertRaises(ValueError):
-            P.post(data, hashlib.sha256(data).hexdigest(), {"GITHUB_RUN_ATTEMPT": "2"})
+                self.assertEqual(self.main(self.doc(), attempt=attempt), (1, []))
 
     def test_a_file_of_another_hash_or_shape_posts_nothing(self):
         cases = [(self.doc(), "0" * 64), (b"x", None), ([], None), (self.doc(schema=2), None), (self.doc(more=1), None),

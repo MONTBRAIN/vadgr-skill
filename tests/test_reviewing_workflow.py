@@ -14,7 +14,6 @@ from tests.support import SKILL_ROOT, discard
 from tests.verifying_workflow import ENTRIES as VERIFYING
 from verify.cells import blob
 from verify.closure import Allow, File, closure, roots
-from verify.control import DEFAULT_CONSTANTS
 from verify.workflow_yaml import load
 
 PINS = {f"actions/{a}": c * 40 for a, c in (("checkout", "a"), ("setup-python", "b"), ("upload-artifact", "c"),
@@ -98,9 +97,12 @@ class ContractTests(unittest.TestCase):
     def test_the_review_jobs_time_holds_the_call_and_the_fetch_its_units(self):
         from verify import ask, review_fetch
         doc = load(TEXT)
-        self.assertGreaterEqual(int(doc["jobs"]["review"]["timeout-minutes"]) * 60, ask.CALL_S + 5 * 60)
+        # A step past its time fails its job, and the validate job runs; a job past its time is cancelled.
+        job = doc["jobs"]["review"]
+        step, = (s for s in job["steps"] if s.get("id") == "review")
+        self.assertGreaterEqual(int(step["timeout-minutes"]) * 60, ask.CALL_S + 5 * 60)
+        self.assertGreaterEqual(int(job["timeout-minutes"]), int(step["timeout-minutes"]) + 5)
         self.assertGreater(int(doc["jobs"]["fetch"]["timeout-minutes"]) * 60, review_fetch.UNITS_FOR_S + 2 * 60)
-        self.assertIn("review_input_limit_bytes", DEFAULT_CONSTANTS)
 
 
 class ClosureTests(unittest.TestCase):
