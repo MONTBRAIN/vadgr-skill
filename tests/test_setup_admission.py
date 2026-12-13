@@ -111,7 +111,7 @@ class AdmissionTests(AdmissionCase):
 
         def during(work, platform, products):
             led.create_or_join(None)
-            retirement(led, "vadgr-win-01", by="conductor")
+            retirement(led, "vadgr-win-01")
             led.push()
             return PASS
         self.admit = during
@@ -128,19 +128,23 @@ class AdmissionTests(AdmissionCase):
         led.append("retire-request", {"host": "vadgr-win-01", "reason": "before"})
         led.push()
         before = [r.id for r in led.records("vadgr-macos-01") if r.kind == "retire-request"]
+        served = []
 
         def during(work, platform, products):
             led.append("retire-request", {"host": "vadgr-win-01", "reason": "now"})
-            retirement(led, "vadgr-win-01", by="owner")
+            for request in (before[0], led.records("vadgr-macos-01")[-1].id):
+                retirement(led, "vadgr-win-01", request=request)
+                served.append(led.records("vadgr-macos-01")[-1].id)
             led.push()
             return PASS
         self.admit = during
         self.run_setup("--readmit")
         last = [r["body"] for r in self.record() if r["kind"] == "setup"][-1]
-        self.assertEqual((last["state"], last.get("answers")), ("admitted", before))
+        # The request that was there before, and the retirement that it gave, also when that came late.
+        self.assertEqual((last["state"], last.get("answers")), ("admitted", sorted([*before, served[0]])))
 
     def test_a_ledger_that_cannot_be_read_before_the_test_runs_no_cell(self):
-        with mock.patch.object(setup, "_asked", side_effect=LedgerUnreachable("no network")):
+        with mock.patch.object(setup, "_ledger_now", side_effect=LedgerUnreachable("no network")):
             code, _ = self.admitted_by(PASS)
         self.assertEqual((code == 0, self.calls, self.enabled()), (False, [], False))
         self.assertIn("no network", self.reasons(10)[0])

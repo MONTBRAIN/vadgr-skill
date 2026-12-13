@@ -117,7 +117,7 @@ class Hand:
             host = r.body.get("host") if r.kind == "retire-request" and not r.opaque else None
             if isinstance(host, str) and host in rows and host != self._ledger.host_id and host not in gone \
                     and r.id not in answered(records, host):
-                L.conductor_record(self._ledger, "retirement", {"host": host, "reason": str(r.body.get("reason")), "by": "owner"})
+                L.conductor_record(self._ledger, "retirement", {"host": host, "reason": str(r.body.get("reason")), "by": "owner", "request": r.id})
                 gone.add(host)
         for host, verdict in verdicts.items():
             age = since(newest(records, "first-dead", host), now)

@@ -151,7 +151,7 @@ def main(evidence: Path) -> int:
         time.sleep(5)
         cell("E2E-FL5 the owner's retire", "a request from another host is done at once by the conductor although that host lives; a second "
              "one finds it retired", {"asked": asked, "again": again, "retirement": mine("retirement", LINUX)},
-             asked["exit"] == 0 and done and again["out"] == "already retired" and [b["by"] for b in mine("retirement", LINUX)] == ["owner"])
+             asked["exit"] == 0 and done and again["out"].endswith("is retired already") and [b["by"] for b in mine("retirement", LINUX)] == ["owner"])
 
         enabled = other / "enabled"
         out_now = until(lambda: not enabled.exists(), 60)

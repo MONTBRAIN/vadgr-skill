@@ -305,7 +305,8 @@ class RetireTests(HandCase):
         self.of(LINUX).push()
         self.step()
         self.step()
-        self.assertEqual([(b["host"], b["by"], b["reason"]) for b in self.kept("retirement")], [(MAC, "owner", "sold")])
+        (asked,) = [r.id for r in self.of(LINUX).records(LINUX) if r.kind == "retire-request"]
+        self.assertEqual(self.kept("retirement"), [{"host": MAC, "reason": "sold", "by": "owner", "request": asked, "lease": [1, 1]}])
 
     def test_a_request_for_the_conductor_itself_or_for_no_host_does_nothing(self):
         for name in (HOST, "vadgr-none-01", 5):
@@ -333,15 +334,20 @@ class CommandTests(HandCase):
         self.run_it(MAC, "gone")
         self.assertEqual(len(self.kept("retire-request")), 2)
 
-    def test_twice_is_once(self):
-        self.run_it(MAC, "gone")
-        self.assertEqual(self.run_it(MAC, "gone")[0], 0)
-        self.assertEqual(len(self.kept("retire-request")), 1)
+    def test_typed_twice_it_is_retired_once(self):
+        for _ in range(2):
+            self.assertEqual(self.run_it(MAC, "gone")[0], 0)
+        self.step()
+        self.assertEqual(len(self.kept("retirement")), 1)
 
-    def test_a_retired_host_stays_retired(self):
-        L.conductor_record(self.mine, "retirement", {"host": MAC, "reason": "x", "by": "owner"})
-        self.assertEqual(self.run_it(MAC, "gone"), (0, "already retired"))
-        self.assertEqual(self.kept("retire-request"), [])
+    def test_what_is_typed_of_a_retired_host_is_recorded(self):
+        """An admission may run on it now, and this word is newer than that one."""
+        L.conductor_record(self.mine, "retirement", {"host": MAC, "reason": "x", "by": "conductor"})
+        for _ in range(2):
+            self.assertEqual(self.run_it(MAC, "gone"), (0, "asked again: vadgr-macos-01 is retired already"))
+        self.assertEqual(self.kept("retire-request"), [{"host": MAC, "reason": "gone"}] * 2)
+        self.step()
+        self.assertEqual(len(self.kept("retirement")), 1)
 
     def test_a_host_that_is_not_there_or_no_reason(self):
         self.assertEqual(self.run_it("vadgr-none-01", "gone")[0], 1)

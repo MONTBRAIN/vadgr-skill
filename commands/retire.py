@@ -8,7 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from commands import host as H  # noqa: E402
-from commands.gone import answered, retired  # noqa: E402
+from commands.gone import retired  # noqa: E402
 from commands.view import LedgerView  # noqa: E402
 from ledger.store import LedgerUnreachable  # noqa: E402
 
@@ -36,14 +36,10 @@ def main(argv: list[str]) -> int:
     if args.host not in [h["host_id"] for h in rows]:
         print(f"the host map does not name {args.host}")
         return FAILED
-    if args.host in retired(records):
-        print("already retired")
-        return H.OK
-    body = {"host": args.host, "reason": reason}
-    if body not in [r.body for r in host.ledger.records(host.host_id) if r.kind == "retire-request" and not r.opaque
-                    and r.id not in answered(records, args.host)]:
-        code = host.add("retire-request", body)
-    print(f"asked: the conductor retires {args.host}" if code == H.OK else "asked here; the ledger cannot be reached")
+    # Each word is recorded, also of a retired host: an admission may run on it now, and answers what is older.
+    code = host.add("retire-request", {"host": args.host, "reason": reason})
+    said = f"asked again: {args.host} is retired already" if args.host in retired(records) else f"asked: the conductor retires {args.host}"
+    print(said if code == H.OK else "asked here; the ledger cannot be reached")
     return code
 
 

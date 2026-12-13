@@ -265,6 +265,20 @@ class AgainTests(HandCase):
         self.assertEqual(gone.retired(self.hand._records()), {MAC})
 
 
+class OwnerTests(HandCase):
+    def test_a_word_that_is_typed_while_a_retired_host_is_admitted_retires_it(self):
+        L.conductor_record(self.mine, "retirement", {"host": MAC, "reason": "dead", "by": "conductor"})
+        before = set(gone.named_out(self.mine.records(HOST), MAC))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(retire.main([MAC, "sold", "--home", str(self.home)]), 0)
+        self.of(MAC).fetch()
+        self.of(MAC).append("setup", {"state": "admitted", "reason": "", "answers": gone.answers(self.mine.records(HOST), MAC, before)})
+        self.of(MAC).push()
+        self.step()
+        self.assertEqual([b["by"] for b in self.kept("retirement")], ["conductor", "owner"])
+        self.assertEqual(gone.retired(self.hand._records()), {MAC})
+
+
 class DeathTests(JudgeCase):
     KINDS = ("first-stale", "first-dead", "first-silent", "first-outside")
 

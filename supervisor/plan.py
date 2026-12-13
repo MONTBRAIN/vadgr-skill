@@ -133,7 +133,7 @@ def defects(records: list[Record]) -> tuple[list[Defect], list[str]]:
     """Each defect as its newest record has it, the oldest defect first, and the ids of the records that cannot be read."""
     newest: dict[tuple, Record] = {}
     for r in sorted((r for r in records if r.kind == "defect" and not r.opaque), key=place):
-        newest[(r.body.get("key"), r.body.get("repo"))] = r
+        newest[(str(r.body.get("key")), str(r.body.get("repo")))] = r
     found, bad = [], []
     for r in newest.values():
         texts, lists = [r.body.get(k) for k in ("key", "repo", "at")], [r.body.get(k) for k in ("kinds", "sources")]
@@ -156,6 +156,11 @@ def asks(defect: Defect, tags: tuple[str, ...], after: frozenset[str]) -> bool:
             if of is not None and (top is None or numbers(top) <= of):
                 return True
     return False
+
+
+def given(records: list[Record]) -> set[str]:
+    """Each defect and request that a finding ever named."""
+    return {str(r.body.get("finding")) for r in records if r.kind in ("finding", "owner-finding") and not r.opaque}
 
 
 def in_hand(records: list[Record], gone: set[str]) -> dict[str, str]:
@@ -183,8 +188,9 @@ def fix(order: list[Iteration], records: list[Record], repo: str, tags: tuple[st
     def there(item: str, new: dict | None) -> Fix | str:
         if item in _unread(records):
             return f"the assignment of {item} cannot be read"
-        if _state(records, item) == "ready":          # it can merge at any time, and no gate would read the finding
-            return f"{item} is ready, so the one after it takes the fix"
+        state = _state(records, item)
+        if state in ("ready", *_MERGED):              # it can merge at any time, and no gate would read the finding
+            return f"{item} is {state}, so the one after it takes the fix"
         return Fix(item, given[item][-1]["epoch"], None) if item in given else Fix(item, 1, new)
 
     if _planned(order, name, version):

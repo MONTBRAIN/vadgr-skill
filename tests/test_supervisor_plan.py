@@ -156,7 +156,7 @@ class DefectTests(unittest.TestCase):
         self.assertEqual(bad, [])                                     # of a schema that is not known: the judge tells that one
 
     def test_one_that_cannot_be_read_is_named_and_hides_no_other(self):
-        for key, bad in (("sources", "x"), ("sources", [5]), ("kinds", None), ("at", 5), ("repo", None)):
+        for key, bad in (("sources", "x"), ("sources", [5]), ("kinds", None), ("at", 5), ("repo", None), ("repo", ["vadgr"]), ("key", {"a": 1})):
             one = defect("k")
             one.body[key] = bad
             found, unread = P.defects([one, defect("other")])
@@ -185,6 +185,11 @@ class FixTests(unittest.TestCase):
             self.assertEqual(isinstance(self.of(there, blocked), str), held, before)
         self.assertIn("ready", self.of(gave("vadgr-1.1.1", minor="1.1.1"), at("vadgr-1.1.1", "ready", minor="1.1.1"), order=order))
         self.assertEqual(self.of(there, at("patch-vadgr-1.1.1", "proving", minor="1.1.1")), P.Fix("patch-vadgr-1.1.1", 1, None))
+
+    def test_one_that_merged_and_waits_for_nothing_takes_no_more(self):
+        """Its release is gone from the line of the product, as when the default branch was set back."""
+        for state in ("merged", "released", "closed"):
+            self.assertIn(state, self.of(gave("patch-vadgr-1.1.1", minor="1.1.1"), at("patch-vadgr-1.1.1", state, minor="1.1.1")))
 
     def test_a_version_of_the_plan(self):
         order = (ROW, it(9, 2, vadgr=["1.1.1"]))
