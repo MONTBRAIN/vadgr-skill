@@ -12,8 +12,8 @@ gate passes.**
 
 ## `planned`
 
-`SKILL/gates/items.py plan --item --epoch --phase --iteration --repo --minor` starts it, from
-`PLANS.md` and never from your own idea. Write every design document of the iteration in a
+`SKILL/gates/items.py plan --item <id> --epoch <n>` starts it: the assignment names its iteration,
+its repository and its minor. Write every design document of the iteration in a
 worktree of the documents, with research of today. Its branch is `vadgr/<phase>.<iteration>/design`,
 and the branch of an implementation is `vadgr/<phase>.<iteration>/<item>`: in an A iteration a gate
 refuses any other. These are the iteration branches. You never name one: `PY SKILL/supervisor/work.py

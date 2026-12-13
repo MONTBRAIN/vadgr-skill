@@ -14,9 +14,21 @@ from ledger import lease as L
 from ledger.records import Record
 from ledger.store import Ledger, LedgerUnreachable
 from obligations.named import Asked, named
+from supervisor.plan import values
 from supervisor.preflight import held_stop
 
 STOPS = ("owner", "budget", "not-enabled", "usage-limit", "cannot-start")
+
+
+def unfit(records: list[Record], host: str, now: datetime) -> str | None:
+    """Why that host can take no more work now."""
+    mine = [r for r in records if r.host == host]
+    state = [r.body.get("state") for r in mine if r.kind == "setup" and not r.opaque]
+    if state[-1:] != ["admitted"]:
+        return "it is not admitted"
+    if host in retired(records):
+        return "it is retired"
+    return next((f"it holds a {kind} stop" for kind in STOPS if held_stop(mine, kind, now) is not None), None)
 
 
 class Hand:
@@ -80,12 +92,8 @@ class Hand:
         """Who can take more work now."""
         now, me, found = self._date(), self._ledger.host_id, []
         for host in self._rows():
-            mine = [r for r in records if r.host == host]
-            state = [r.body.get("state") for r in mine if r.kind == "setup" and not r.opaque]
             well = host == me or (host in verdicts and verdicts[host].name in ("idle", "healthy"))
-            if now is None or not well or state[-1:] != ["admitted"] or host in retired(records):
-                continue
-            if not any(held_stop(mine, kind, now) is not None for kind in STOPS):
+            if now is not None and well and unfit(records, host, now) is None:
                 found.append(host)
         return found
 
@@ -125,7 +133,8 @@ class Hand:
             if able and isinstance(b.get("host"), str) and self._gone(b["host"], verdicts, records):
                 new = min(able, key=lambda h: (load[h], h))
                 load[new] += 1
-                L.conductor_record(self._ledger, "assignment", {"item": item, "host": new, "epoch": b["epoch"] + 1, "repos": b.get("repos", [])})
+                L.conductor_record(self._ledger, "assignment", {"item": item, "host": new, "epoch": b["epoch"] + 1, "repos": b.get("repos", []),
+                                                                **(values(records, item) or {})})
 
     def _asked(self, verdicts: dict[str, Verdict]) -> None:
         # A record that nobody can read names no host, so it is in no host's way.

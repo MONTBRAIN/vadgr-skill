@@ -125,8 +125,8 @@ def reclone(home: Path, host_id: str, config: Config) -> Callable[[Path], str | 
     return again
 
 
-def escalate(ledger: Ledger, runner: Runner | None, home_repo: str, now) -> Callable[[str, str], None]:
-    untold: set[str] = set()      # recorded, with no issue yet: a caller tries again each minute
+def escalate(ledger: Ledger, runner: Runner | None, home_repo: str, now, recorded: set[str] = frozenset()) -> Callable[[str, str], None]:
+    untold = set(recorded)        # recorded, with no issue yet: a caller tries again each minute
 
     def write(condition: str, why: str) -> None:
         # The reason changes and may name a path, so the issue, which is found again
