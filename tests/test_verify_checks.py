@@ -121,8 +121,8 @@ class CiTests(unittest.TestCase):
     def test_green_moved_into_set_one_and_the_host_reads_the_one_object(self):
         from gates import delivery
         self.assertEqual(GREEN, ("success", "skipped", "neutral"))
-        self.assertIs(delivery.GREEN, GREEN)
-        self.assertFalse(hasattr(delivery, "_GREEN"))
+        self.assertIs(delivery.checks.ci_row, ci_row)      # the one reader of GREEN
+        self.assertFalse(hasattr(delivery, "GREEN") or hasattr(delivery, "_GREEN"))
 
 
 class ReviewTests(unittest.TestCase):
