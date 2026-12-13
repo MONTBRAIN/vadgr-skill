@@ -9,10 +9,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from commands.gone import OFF_MAP, out_here
+from commands.view import LedgerView
 from ledger import gitcmd
 from ledger.store import Ledger, PushOutcome
 
-RETRY_WINDOW_S = 120.0
 OK, NO_HOST, UNREADABLE = 0, 5, 7
 
 
@@ -36,6 +36,10 @@ class Host:
         return OK if self.ledger.push() is PushOutcome.PUSHED else UNREADABLE
 
 
+def push_retry_s(clone: Path) -> float:
+    return LedgerView(clone).constants()["ledger_push_retry_s"]
+
+
 def load(home: Path) -> Host | None:
     try:
         obj = json.loads((Path(home) / "host.json").read_text(encoding="utf-8"))
@@ -51,7 +55,7 @@ def load(home: Path) -> Host | None:
         url = gitcmd.run(clone, "remote", "get-url", "origin", timeout=60).stdout.strip()
     except gitcmd.GitError:
         return Host(Path(home), host_id, None)
-    ledger = Ledger(clone, host_id, url, retry_window_s=RETRY_WINDOW_S, lock_path=Path(home) / "ledger.lock")
+    ledger = Ledger(clone, host_id, url, retry_window_s=push_retry_s(clone), lock_path=Path(home) / "ledger.lock")
     return Host(Path(home), host_id, ledger)
 
 

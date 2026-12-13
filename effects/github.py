@@ -23,6 +23,7 @@ _PAGE, _PAGES = 100, 20
 _FORBIDDEN = {"master", "main", "control", "ledger"}
 
 UNKNOWN = "unknown"
+NOBODY = "-"                 # an issue with no assignee: the settings of the owner cannot be read
 
 
 class Unreadable(Exception):
@@ -42,6 +43,8 @@ def _checked(fields: dict) -> None:
         raise ValueError(f"{fields['owner']!r} is not an account name")
     if "base" in fields and (not _BRANCH.match(fields["base"]) or ".." in fields["base"]):
         raise ValueError(f"{fields['base']!r} is not a branch")
+    if fields.get("assignee", NOBODY) != NOBODY and not _LOGIN.match(fields["assignee"]):
+        raise ValueError(f"{fields['assignee']!r} is not an account name")
     if "label" in fields and not _LABEL.match(fields["label"]):
         raise ValueError(f"{fields['label']!r} is not a label")
     if "host" in fields and not is_host_id(fields["host"]):
@@ -221,10 +224,10 @@ GITHUB: dict[str, Kind] = {k.name: k for k in (
     _kind("comment", ("repo", "number", "body"),
           _marker_look("comment", lambda f: f"repos/{f['repo']}/issues/{f['number']}/comments"),
           lambda t, f: _api("POST", f"repos/{f['repo']}/issues/{f['number']}/comments", f"body={_marked('comment', f)}")),
-    _kind("issue", ("repo", "label", "title", "body"),
+    _kind("issue", ("repo", "label", "assignee", "title", "body"),
           _marker_look("issue", lambda f: f"repos/{f['repo']}/issues?labels={f['label']}&state=all"),
           lambda t, f: _api("POST", f"repos/{f['repo']}/issues", f"title={f['title']}", f"body={_marked('issue', f)}",
-                            f"labels[]={f['label']}")),
+                            f"labels[]={f['label']}", *([f"assignees[]={f['assignee']}"] if f["assignee"] != NOBODY else []))),
     _kind("close-issue", ("repo", "number"), _closed_look("issues"),
           lambda t, f: _api("PATCH", f"repos/{f['repo']}/issues/{f['number']}", "state=closed")),
 )}
