@@ -122,6 +122,8 @@ class Pin:
         records = self._records()
         want, why = wanted(pin, pairs, self._clone, records, self._host)
         said += [why] if why else []
+        if pin is not None and want == pin and self._flag.counts(want):
+            self._flag.remove()          # the owner wants it here, whatever it counts
         mine = pin is None and bound(records, want) == self._host and not passed(records, want) and not bad(records, want)
         if want != self._running:
             why = self._failed[1] if self._failed is not None and self._failed[0] == want else \
@@ -177,7 +179,7 @@ class Pin:
     def limit(self) -> None:
         """The failed-start limit, on a pair that never completed a tick here. The launcher alone comes
         back from a canary, since it has the count."""
-        if self._running is None or self._flag.counts(self._running):
+        if self._running is None or self._flag.of(self._running) is not None:
             return
         previous = self._store.previous()
         if previous is not None:

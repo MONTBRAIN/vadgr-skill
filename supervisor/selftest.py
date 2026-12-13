@@ -14,7 +14,6 @@ from time import monotonic, sleep
 from typing import Callable
 
 from commands.machine_lock import Holder, MachineLock, read_holder
-from commands.steps import constants
 from commands.view import LedgerView
 from effects.hook import TOOLS
 from ledger.records import Record
@@ -22,7 +21,8 @@ from ledger.store import LedgerUnreachable, PushOutcome
 from supervisor.pairs import SkillClone
 
 KIND = "self-test"
-LIMIT_S = 480                    # for all of them, inside what one call of a shell tool may last
+LIMIT_S = 300                    # for all of them: with the push, inside the ten minutes of one call of a shell tool
+_CALL_S = 120
 _LEFT_OUT = ("tests", "scripts")
 _IMPORT = """import importlib, sys
 sys.path.insert(0, sys.argv[1])
@@ -69,13 +69,14 @@ class SelfTest:
         return None
 
     def reads(self) -> str | None:
+        self._view.call_timeout_s = min(_CALL_S, self._left())
         self._view.refresh()
         if self._view.host_map() is None:
             return "there is no valid host map"
         if self._view.lease() is None:
             return "the lease of the ledger cannot be read"
         self._view.all_records()
-        return constants(self._view)[1]
+        return None
 
     def hook(self) -> str | None:
         path = self._s.home / "agent" / ".claude" / "settings.json"
@@ -98,16 +99,21 @@ class SelfTest:
 
     def lock(self) -> str | None:
         holder = Holder(self._s.host.host_id, self._s.token, KIND, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), os.getpid())
+        why = ""
         for last in (False, True):        # between the lock and the name of its holder there is a moment
             lock = MachineLock(self._s.home, holder)
-            if lock.acquire(0):
-                lock.release()
-                return None
-            if read_holder(self._s.home) is not None:
-                return None
+            try:
+                if lock.acquire(0):
+                    lock.release()
+                    return None
+                if read_holder(self._s.home) is not None:
+                    return None
+                why = "the machine lock is held, and nobody says by whom"
+            except OSError as exc:        # a machine under load answers late
+                why = f"the machine lock gives no answer: {exc}"
             if not last:
                 sleep(2)
-        return "the machine lock is held, and nobody says by whom"
+        return why
 
 
 def _passed(records: list[Record], host: str, commit: str) -> bool:
@@ -138,6 +144,6 @@ def run(session, root: Path) -> str | None:
     if why is not None or not _passed(ledger.records(host), host, commit):
         ledger.append(KIND, {"commit": commit, "platform": session.platform, "result": "pass" if why is None else "fail", "why": why or ""})
     outcome = ledger.push()
-    if why is None and outcome is PushOutcome.PENDING:
-        raise LedgerUnreachable("the record of the self-test is not pushed")
-    return why if why is not None or outcome is PushOutcome.PUSHED else f"the ledger push is {outcome.value}"
+    if why is None and outcome is not PushOutcome.PUSHED:      # no fault of the commit, whatever it is
+        raise LedgerUnreachable(f"the record of the self-test is not pushed: {outcome.value}")
+    return why

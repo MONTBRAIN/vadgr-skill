@@ -300,7 +300,7 @@ class CanaryTests(HandoverCase):
         with mock.patch.object(self.h, "request", lambda *a: seen.append(self.flag.read()) or real(*a)):
             for _ in range(2):
                 self.assertIsNone(self.pin.step())
-        self.assertEqual(seen[0], {"schema": 1, "commit": self.merge, "fencing": 4, "date": "2026-12-13T12:00:00Z", "done": False, "told": False})
+        self.assertEqual(seen[0], {"schema": 1, "commit": self.merge, "fencing": 4, "date": "2026-12-13T12:00:00Z", "done": False})
         self.assertEqual((self.h.target, self.h.kind), (self.merge, "pin"))
 
     def test_one_of_another_host_waits_until_it_passed_and_has_no_flag(self):
@@ -315,6 +315,19 @@ class CanaryTests(HandoverCase):
         self.said, self.named = self.mine, self.merge
         self.assertIsNone(self.pin.step())
         self.assertEqual((self.h.target, self.flag.read()), (self.merge, None))
+
+    def test_a_pin_on_the_commit_that_still_counts_ends_the_count(self):
+        self.flag.write(self.two, 1, "d")
+        self.named = self.side                                # no commit that the owner merged
+        self.pin.step()
+        self.assertTrue(self.flag.counts(self.two))
+        self.named = self.two
+        self.assertIsNone(self.pin.step())
+        self.assertIsNone(self.flag.read())
+        self.flag.write(self.two, 1, "d")
+        self.flag.done()                                      # what it has counted is still said
+        self.pin.step()
+        self.assertTrue(self.flag.of(self.two)["done"])
 
     def test_with_no_time_of_github_nothing_starts(self):
         self.said, self.now = self.mine, None
@@ -346,7 +359,7 @@ class CanaryTests(HandoverCase):
         self.store.write(Pairs(self.two, [], self.one))
         self.flag.write(self.one, 1, "d")                     # failed here, and not said yet
         self.assertIn("not in the ledger", self.pin.step())
-        self.flag.write(self.two, 1, "d")                     # still counted, and another one is bound to this host
+        self.flag.write(self.side, 1, "d")                    # of one that never ran here
         self.assertIsNone(self.pin.step())
         self.assertEqual((self.flag.read()["commit"], self.h.target), (self.merge, self.merge))
 
@@ -390,6 +403,9 @@ class CanaryTests(HandoverCase):
         self.pin.completed()
         self.pin.limit()
         self.assertEqual((self.store.read().order, self.h.target), ([self.one], None))
+        self.flag.done()                                      # it counted its ticks, and the ledger does not have it yet
+        self.pin.limit()
+        self.assertIsNone(self.h.target)
         self.flag.write(self.merge, 1, "d")                   # of another commit
         self.pin.limit()
         self.assertEqual(self.h.target, self.one)

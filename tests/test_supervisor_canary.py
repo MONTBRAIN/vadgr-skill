@@ -38,9 +38,22 @@ class BoundTests(unittest.TestCase):
             self.assertEqual([C.bound(records, c) for c in (X, Y, Z)], [MAC, WSL, None])
 
     def test_the_lowest_that_took_it_and_none_once_a_judgement_is_there(self):
-        rows = [said(X, "taken", WSL), said(X, "taken", MAC), said(Y, "taken", HOST)]
+        rows = [said(X, "taken", WSL, date=DATE), said(X, "taken", MAC, date=DATE), said(Y, "taken", HOST)]
         self.assertEqual(C.bound(rows, X), MAC)
+        later = said(X, "taken", WSL, date="2026-12-13T12:00:01Z")
+        self.assertEqual(C.bound([*rows, later], X), MAC)           # a second after the other: both did not see it
         self.assertEqual(C.bound([*rows, judged(X, WSL)], X), WSL)
+
+    def test_one_that_took_it_over_names_the_one_before(self):
+        rows = [judged(X, MAC, date=DATE)]
+        first = said(X, "taken", WSL, date="2026-12-14T12:00:00Z", after=f"{MAC} {DATE}")
+        back = said(X, "taken", MAC, date="2026-12-15T12:00:00Z", after=f"{WSL} 2026-12-14T12:00:00Z")
+        for more, want in (([first], WSL), ([back], MAC), ([back, first], MAC), ([first, said(X, "taken", LINUX, date=DATE, after=f"{MAC} {DATE}")], LINUX)):
+            self.assertEqual(C.bound([*rows, *more], X), want)
+        self.assertEqual(C.binding([*rows, back, first], X), (MAC, "2026-12-15T12:00:00Z"))
+        self.assertEqual(C.bound([*rows, first, judged(X, HOST, (2, 1), date="2026-12-15T12:00:00Z")], X), HOST)
+        self.assertEqual(C.bound([said(X, "taken", MAC, date=DATE), said(X, "taken", WSL, date=DATE, after=f"{MAC} {DATE}"),
+                                  said(X, "taken", MAC, date=DATE, after=f"{WSL} {DATE}")], X), MAC)      # it ends
 
     def test_passed_is_the_word_of_the_bound_host_alone(self):
         rows = [judged(X, HOST), said(X, "passed", MAC)]
@@ -146,10 +159,13 @@ class FlagFileTests(SkillCase):
         flag = Flag(self.home)
         self.assertEqual((flag.read(), flag.counts(X)), (None, False))
         flag.write(X, 7, DATE)
-        self.assertEqual(flag.read(), {"schema": 1, "commit": X, "fencing": 7, "date": DATE, "done": False, "told": False})
+        self.assertEqual(flag.read(), {"schema": 1, "commit": X, "fencing": 7, "date": DATE, "done": False})
         self.assertEqual([flag.counts(c) for c in (X, Y, None)], [True, False, False])
-        flag.told(), flag.done()
-        self.assertEqual((flag.of(X)["done"], flag.of(X)["told"], flag.of(Y), flag.counts(X)), (True, True, None, False))
+        self.assertEqual(flag.told(X), False)
+        flag.tell(X)
+        self.assertEqual((flag.read()["done"], flag.told(X), flag.told(Y)), (False, True, False))      # the launcher writes it too
+        flag.done()
+        self.assertEqual((flag.of(X)["done"], flag.of(Y), flag.counts(X)), (True, None, False))
         flag.remove()
         flag.done()
         self.assertIsNone(flag.read())
@@ -159,7 +175,7 @@ class FlagFileTests(SkillCase):
         flag.write(X, 7, DATE)
         good = flag.read()
         path = self.home / "revival" / "canary"
-        for change in ({"schema": 2}, {"commit": "main"}, {"fencing": "7"}, {"fencing": True}, {"date": 1}, {"done": 1}, {"told": None}):
+        for change in ({"schema": 2}, {"commit": "main"}, {"fencing": "7"}, {"fencing": True}, {"date": 1}, {"done": 1}):
             path.write_text(json.dumps({**good, **change}))
             self.assertIsNone(flag.read(), change)
         path.write_text("{")
@@ -189,11 +205,16 @@ class ChoreCase(SkillCase):
 class ResultTests(ChoreCase):
     def setUp(self):
         super().setUp()
-        self.flag, self.proofs = Flag(self.home), []
+        self.flag, self.proofs, self.fetches = Flag(self.home), [], True
         self.chore = self.make()
 
+    def fetched(self):
+        if self.fetches:
+            self.view.refresh()
+        return self.view.all_records()
+
     def make(self, running="two"):
-        return Result(self.flag, self.store, getattr(self, running) if running else None, self.mine,
+        return Result(self.flag, self.store, getattr(self, running) if running else None, self.mine, records=self.fetched,
                       prove=lambda: self.proofs.append(self.flag.read() is not None), raise_it=lambda c, why: self.told.append((c, why)),
                       date=lambda: self.now, window_s=86400, interval_s=120, monotonic=lambda: self.mono)
 
@@ -221,6 +242,23 @@ class ResultTests(ChoreCase):
         self.assertEqual((self.proofs, self.flag.read()["done"], self.seen()), ([], True, []))
         self.make().step()                              # a new supervisor after a cut
         self.assertEqual((self.own(), self.flag.read(), self.proofs), ([{"commit": self.two, "result": "passed"}], None, [True]))
+
+    def test_the_flag_stays_until_this_host_has_fetched_its_word(self):
+        self.fetches = False
+        self.flag.write(self.two, 1, DATE)
+        self.flag.done()
+        for _ in range(2):
+            self.assertIsNone(self.chore.step())
+        self.assertEqual((self.flag.read()["done"], self.proofs, len(self.own())), (True, [], 1))
+        self.fetches = True
+        self.chore.step()
+        self.assertEqual((self.flag.read(), self.proofs, len(self.own())), (None, [True], 1))
+
+    def test_one_that_counted_its_ticks_passed_also_when_another_commit_runs_now(self):
+        self.flag.write(self.one, 1, DATE)
+        self.flag.done()
+        self.assertIsNone(self.chore.step())
+        self.assertEqual((self.seen(), self.flag.read(), self.proofs), ([(HOST, self.one, "passed")], None, []))
 
     def test_a_cut_after_the_push_says_it_no_second_time(self):
         self.flag.write(self.two, 1, DATE)
@@ -263,6 +301,13 @@ class ResultTests(ChoreCase):
             self.assertEqual(len(self.told), n, seconds)
         self.assertEqual((self.told[0][0], self.seen(), self.flag.counts(self.two)), ("canary-late", [], True))
 
+    def test_it_is_told_once_over_a_restart_too(self):
+        self.flag.write(self.two, 1, DATE)
+        self.now = NOW + timedelta(seconds=90000)
+        for _ in range(2):
+            self.make().step()
+        self.assertEqual(len(self.told), 1)
+
     def test_github_is_asked_for_the_time_once_per_interval(self):
         asked = []
         self.chore._date = lambda: asked.append(1)
@@ -289,7 +334,7 @@ class AloneTests(ChoreCase):
 
     def make(self, ledger=None, view=None, running="two"):
         return Alone(ledger or self.mine, view or self.view, self.store, self.clone, getattr(self, running) if running else None,
-                     silent=lambda: self.windows, passes=lambda: self.passes, date=lambda: self.now, window_s=self.WINDOW, monotonic=lambda: self.mono)
+                     silent=lambda: self.windows, passes=lambda: self.passes, date=lambda: self.now, window_s=self.WINDOW, canary_s=86400, monotonic=lambda: self.mono)
 
     def after(self, windows, chore=None):
         chore = chore or self.chore
@@ -373,6 +418,49 @@ class AloneTests(ChoreCase):
         self.view.refresh()
         self.after(9)
         self.assertEqual(self.own(), [])
+
+    def say(self, host, commit, result, **more):
+        other = self.joined(host)
+        other.append("canary", {"commit": commit, "result": result, **more})
+        other.push()
+        self.view.refresh()
+
+    def test_the_host_of_the_last_bad_one_comes_last(self):
+        self.say(LINUX, self.two, "taken", date=DATE)
+        self.say(LINUX, self.two, "bad", why="x")
+        self.after(2)
+        self.assertEqual(self.own(), [])
+        self.windows, self.mono = 3, self.mono + self.WINDOW          # only vadgr-macos-01 comes before it now
+        self.chore.step()
+        self.assertEqual(len(self.own()), 1)
+
+    def test_one_that_took_it_and_says_nothing_for_a_window_is_waited_for_no_more(self):
+        self.say(LINUX, self.merge, "taken", date=DATE)
+        self.now = NOW + timedelta(seconds=86399)
+        self.after(9)
+        self.assertEqual(self.own(), [])
+        self.now = NOW + timedelta(seconds=86400)
+        self.chore.step()
+        self.assertEqual(len(self.own()), 1)
+        self.view.refresh()
+        self.assertEqual(C.bound(self.view.all_records(), self.merge), HOST)
+        self.assertEqual(self.mine.records(HOST)[-1].body["after"], f"{LINUX} {DATE}")
+        self.chore.step()
+        self.assertEqual(len(self.own()), 1)
+        self.now = NOW + timedelta(seconds=2 * 86400)                # it said nothing either, and nobody else is there
+        self.chore.step()
+        self.assertEqual(len(self.own()), 2)
+
+    def test_one_that_a_conductor_bound_and_that_says_nothing_is_taken_over(self):
+        conductor = self.joined(WSL)
+        conductor.fetch()
+        L.claim(conductor, conductor.remote_lease().fencing_number)
+        L.conductor_record(conductor, "judgement", {"what": "canary", "commit": self.merge, "host": MAC, "date": DATE})
+        self.view.refresh()
+        self.now = NOW + timedelta(seconds=86400)
+        self.after(9)
+        self.view.refresh()
+        self.assertEqual(C.bound(self.view.all_records(), self.merge), HOST)
 
     def test_one_that_is_not_pushed_yet_is_taken_once(self):
         with mock.patch.object(type(self.mine), "push", lambda _: PushOutcome.PENDING):
