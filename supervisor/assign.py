@@ -52,7 +52,11 @@ def assign(args, host: H.Host, config) -> dict:
     why = Authority(view, host.host_id, config.home_repo).halted()      # it fetches
     if why is not None:
         return _refused(why)
-    found = [r.body for r in view.all_records() if r.kind == "assignment" and r.body.get("item") == args.item]
+    rows = [r for r in view.all_records() if r.kind == "assignment" and r.body.get("item") == args.item]
+    if any(r.opaque for r in rows):
+        # A newer host may hold it, so it is neither taken nor believed.
+        return _refused(f"an assignment of {args.item} cannot be read")
+    found = [r.body for r in rows]
     newest = max((b["epoch"] for b in found if type(b.get("epoch")) is int), default=0)
     if found:
         holders = {b.get("host") for b in found if b.get("epoch") == newest}
