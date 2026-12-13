@@ -91,6 +91,17 @@ def parse_lines(text: str) -> list[Record]:
     return [Record.from_line(line) for line in text.split("\n") if line.strip()]
 
 
+def in_order(records: list[Record]) -> list[Record]:
+    """The oldest first. Those of one host keep the order of its file, whatever its clock did
+    between them; a time only places them among those of the other hosts."""
+    reached: dict[str | None, str] = {}
+    timed = []
+    for r in records:
+        reached[r.host] = max(reached.get(r.host, ""), r.at or "")
+        timed.append((reached[r.host], r))
+    return [r for _, r in sorted(timed, key=lambda one: one[0])]
+
+
 # -- the brake that conductors record ---------------------------------------------------
 
 def place(record: Record) -> tuple[int, int]:

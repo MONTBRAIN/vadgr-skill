@@ -8,7 +8,7 @@ import hashlib
 import re
 
 from verify.parts import PLATFORMS, Runbook
-from verify.records import Record
+from verify.records import Record, in_order
 
 SHA = re.compile(r"\A[0-9a-f]{64}\Z")
 BLOB = re.compile(r"\A[0-9a-f]{40}\Z")
@@ -39,8 +39,8 @@ def _rows(records: list[Record], item: str, platform: str) -> list[dict]:
         if not all(isinstance(r.body.get(k), t) for k, t in _FIELDS.items()):
             raise ValueError(f"a result of {item} cannot be read")
         if r.body["platform"] == platform:
-            found.append((r.at or "", r.body))
-    return [body for _, body in sorted(found, key=lambda row: row[0])]
+            found.append(r)
+    return [r.body for r in in_order(found)]
 
 
 def _newest(records: list[Record], item: str) -> tuple[int | None, str | None]:
@@ -70,9 +70,9 @@ def archive(records: list[Record], item: str, qualified: str) -> Record | None:
     builders = {r.body.get("host") for r in records if r.kind == "obligation" and not r.opaque and r.host == who
                 and r.body.get("epoch") == epoch
                 and r.body.get("what") == "wsl-archive" and r.body.get("item") == item and r.body.get("qualified") == qualified}
-    found = sorted((r.at or "", n, r) for n, r in enumerate(records) if r.kind == "archive" and not r.opaque and r.host in builders
-                   and r.body.get("item") == item and r.body.get("qualified") == qualified and _whole_archive(r.body, qualified))
-    return found[-1][2] if found else None
+    found = in_order([r for r in records if r.kind == "archive" and not r.opaque and r.host in builders
+                      and r.body.get("item") == item and r.body.get("qualified") == qualified and _whole_archive(r.body, qualified)])
+    return found[-1] if found else None
 
 
 def newest_results(records: list[Record], item: str, platform: str, qualified: str) -> dict[str, dict]:
