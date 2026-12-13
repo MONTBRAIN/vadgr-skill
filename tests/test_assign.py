@@ -11,6 +11,7 @@ from tests.test_effects_run import HOST, OTHER, TokenCase
 from tests.test_verify_mode import it
 
 from commands.machine_lock import host_platform
+from effects.kinds import key
 from effects.runner import Result
 from gates.desk import Unjudged
 from gates.findings import still_open
@@ -34,7 +35,7 @@ class AssignCase(TokenCase):
     def setUp(self):
         super().setUp()
         self.entry()
-        self.order, self.released, self.unread, self.issues, self.texts, self.made = [FIRST, SECOND], set(), "", [], [], "done"
+        self.order, self.released, self.unread, self.issues, self.texts, self.keys, self.made = [FIRST, SECOND], set(), "", [], [], [], "done"
         self.shipped = {repo: Shipped(("v0.9.9",), frozenset(), ()) for repo in (*SETTINGS["products"], "ORG/vadgr-cloud")}
         self.lease(holds=True)
         self.admit(self.mine)
@@ -44,6 +45,7 @@ class AssignCase(TokenCase):
             def perform(_, kind, fields, reason, claim):
                 self.issues.append((kind, fields["title"]))
                 self.texts.append(fields["body"])
+                self.keys.append(key(kind, fields))
                 return Result(self.made, "no network", "k")
 
         def current(home, view, api, now):
@@ -396,14 +398,14 @@ class PatchTests(PatchCase):
         self.call(how="--check")
         self.assertEqual([b["hash"] == "" for b in self.bodies("judgement", "product-unread") if b["told"]], [False, True])
 
-    def test_an_issue_that_is_tried_again_keeps_its_text(self):
+    def test_an_issue_that_is_tried_again_is_the_same_one(self):
         self.made = "failed"
         for answer, seconds in (("502", 0), ("503", 3600), ("504", 3700)):
             with self.after(seconds), mock.patch.object(assign, "shipped", mock.Mock(side_effect=ValueError(answer))), \
                     mock.patch.object(assign, "github_time", lambda api: datetime(2027, 1, 10 + seconds // 3700, tzinfo=timezone.utc)):
                 self.lease(holds=True, mono=1000.0 + seconds)
                 self.call(how="--check")
-        self.assertEqual((len(self.texts), len(set(self.texts))), (2, 1))
+        self.assertEqual((len(self.issues), len(set(self.keys))), (2, 1))
         self.assertIn("ORG/vadgr: 503", self.texts[0])
 
     def test_one_reading_between_begins_the_hour_again(self):
@@ -608,14 +610,13 @@ class StoppedTests(AssignCase):
         self.released, self.order = {("vadgr", "1.0.0"), ("vadgr", "1.1.0")}, [FIRST]
         self.call()
         self.assertEqual((len(self.issues), len(set(self.judged()))), (3, 3))
-        # An issue is found again by its text, so another reading on the same day has another one.
-        self.assertEqual(len(set(self.texts)), 3)
+        self.assertEqual(len(set(self.keys)), 3)                 # another reading on the same day has another issue
 
     def test_an_issue_that_was_not_made_is_tried_again_with_no_second_record(self):
         self.order, self.made = [], "refused"
         for _ in range(2):
             self.assertEqual(self.call()["issue"], "no network")
-        self.assertEqual((len(self.issues), len(set(self.texts)), len(self.bodies("escalation")), self.judged()), (2, 1, 1, []))
+        self.assertEqual((len(self.issues), len(set(self.keys)), len(self.bodies("escalation")), self.judged()), (2, 1, 1, []))
         self.assertEqual([b["told"] for b in self.bodies("judgement", "plan-stopped")], [False])
         self.assertIsNotNone(State(self.home).read(P.READ))          # once in each interval, not in each tick
         self.made = "done"

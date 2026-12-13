@@ -35,7 +35,7 @@ class WakeTests(unittest.TestCase):
         self.chore = self.new()
 
     def new(self):
-        return W.Wake(State(self.home), self, host_id=ME, docs=lambda: DOCS, records=lambda: self.records, halted=lambda: self.halt,
+        return W.Wake(State(self.home), self, host_id=ME, docs=DOCS, records=lambda: self.records, halted=lambda: self.halt,
                       run=lambda args, timeout_s: self.calls.append(args), interval_s=120, monotonic=lambda: self.mono, start=self.start)
 
     def get(self, path):
@@ -43,8 +43,8 @@ class WakeTests(unittest.TestCase):
             return Answer(None, None, {})
         if path == f"repos/{DOCS}":
             return Answer(200, {"default_branch": "master"}, {})
-        self.assertEqual(path, f"repos/{REPO}/actions/runs?status=completed&per_page=50")
-        return Answer(200, {"workflow_runs": [{"id": n, "event": event} for n, event in self.runs]}, {})
+        self.assertEqual(path, f"repos/{REPO}/actions/runs?status=completed&per_page=100")
+        return Answer(200, {"workflow_runs": [{"updated_at": at, "event": event, "head_branch": branch} for at, event, branch in self.runs]}, {})
 
     def start(self, work):
         done = Future()
@@ -87,7 +87,7 @@ class WakeTests(unittest.TestCase):
 
     def test_only_the_host_that_holds_it_now(self):
         for records in ([given(OTHER), state("ready")], [given(), state("ready"), given(OTHER, 2)], [state("ready")],
-                        [given(), given(epoch=2), state("ready")]):
+                        [given(), given(epoch=2), state("ready")], [given(), given(OTHER), state("ready")]):
             self.records = records
             self.steps()
         self.assertEqual(self.calls, [])
@@ -95,19 +95,24 @@ class WakeTests(unittest.TestCase):
         self.steps()
         self.assertEqual(len(self.calls), 1)
 
-    def test_during_a_release_each_run_that_ends_wakes_it_and_one_of_a_pull_request_does_not(self):
+    def test_during_a_release_each_candidate_and_release_that_ends_wakes_it(self):
         self.records = [given(), state("merged")]
         self.steps()
         self.assertEqual(len(self.calls), 1)
-        self.runs = [(9, "pull_request"), (7, "workflow_dispatch"), (5, "push")]
+        self.runs = [("T09", "pull_request", "x"), ("T07", "workflow_dispatch", "master"), ("T05", "push", "v0.5.0")]
         self.steps()
         self.assertEqual(len(self.calls), 2)
-        self.runs = [(12, "pull_request"), *self.runs]
-        self.steps()
-        self.assertEqual(len(self.calls), 2)
-        self.runs = [(13, "push"), *self.runs]
+        for other in (("T12", "pull_request", "v1"), ("T12", "push", "master"), ("T12", "schedule", "master"), ("T12", "push", "vadgr-x"),
+                      ("T12", "push", None)):
+            self.runs.insert(0, other)
+            self.steps()
+            self.assertEqual(len(self.calls), 2, other)
+        self.runs.insert(0, ("T13", "push", "v0.6.0"))
         self.steps()
         self.assertEqual(len(self.calls), 3)
+        self.runs.append(("T14", "workflow_dispatch", "master"))          # begun before the others, and the last to end
+        self.steps()
+        self.assertEqual(len(self.calls), 4)
 
     def test_halt_wakes_nothing_and_its_end_does(self):
         self.halt = "stop all"
@@ -117,11 +122,9 @@ class WakeTests(unittest.TestCase):
         self.steps()
         self.assertEqual(len(self.calls), 1)
 
-    def test_github_that_does_not_answer_is_said_once_and_asked_again(self):
+    def test_github_that_does_not_answer_is_asked_again(self):
         self.broken = True
-        said = self.steps(3)
-        self.assertEqual((said[0], self.calls), (None, []))
-        self.assertIn("no workflow can be woken", said[1])
+        self.assertEqual((self.steps(3), self.calls), ([None] * 3, []))
         self.broken = False
         self.steps()
         self.assertEqual(len(self.calls), 1)

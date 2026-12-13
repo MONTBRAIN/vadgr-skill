@@ -128,7 +128,7 @@ class AuthorityTests(HostCase):
         self.assertIsNotNone(self.why("submit-review", {**self.REVIEW, "findings": "0"}))       # it was no pass
 
     def test_an_escalation_is_an_issue_in_the_home_repository_and_nothing_else(self):
-        good = {"repo": DOCS, "label": "vadgr-escalation", "assignee": "-", "title": "t", "body": "b"}
+        good = {"repo": DOCS, "label": "vadgr-escalation", "title": "t", "of": "d", "assignee": "-", "body": "b"}
         self.assertIsNone(self.why("issue", good, ESCALATION))
         self.assertIsNotNone(self.why("issue", {**good, "repo": REPO}, ESCALATION))
         self.assertIsNotNone(self.why("issue", {**good, "label": "bug"}, ESCALATION))

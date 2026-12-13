@@ -20,7 +20,7 @@ FIELDS = {
     "submit-review": {"repo": REPO, "number": "7", "head": SHA, "host": "vadgr-win-01", "gate": "code-review", "findings": "2",
                       "model": "claude-fable-5-2"},
     "comment": {"repo": REPO, "number": "7", "body": "hello"},
-    "issue": {"repo": REPO, "label": "escalation", "assignee": "owner-1", "title": "t", "body": "b"},
+    "issue": {"repo": REPO, "label": "escalation", "title": "t", "of": "2026-12-13", "assignee": "owner-1", "body": "b"},
     "close-issue": {"repo": REPO, "number": "7"},
 }
 
@@ -261,6 +261,16 @@ class TextTests(KindCase):
         self.api.answers[path] = [{"number": 5, "body": "b\n\n" + self.marker("issue")}]
         self.assertEqual((self.state("issue"), self.look("issue").detail), ("done", "#5"))
         self.assertIn("labels[]=escalation", self.command("issue"))
+
+    def test_an_issue_is_found_again_by_its_title_and_its_occasion_and_not_by_its_text(self):
+        path, fields = f"repos/{REPO}/issues?labels=escalation&state=all&per_page=100&page=1", FIELDS["issue"]
+        self.api.answers[path] = [{"number": 5, "body": "what GitHub\r\nmade of it\r\n\r\n" + self.marker("issue") + "\r\n"}]
+        for other in ({"body": "another text"}, {"assignee": "-"}):
+            self.assertEqual(KINDS["issue"].look(self.tools, {**fields, **other}).state, "done", other)
+            self.assertEqual(key("issue", {**fields, **other}), key("issue", fields))
+        for other in ({"of": "2026-12-14"}, {"title": "t2"}):
+            self.assertEqual(KINDS["issue"].look(self.tools, {**fields, **other}).state, "absent", other)
+        self.assertNotEqual(key("comment", {**FIELDS["comment"], "body": "another"}), key("comment", FIELDS["comment"]))
 
     def test_an_issue_is_assigned_to_an_account_or_to_nobody(self):
         self.assertIn("assignees[]=owner-1", self.command("issue"))
