@@ -49,6 +49,11 @@ class SkillFileTests(unittest.TestCase):
         for flag in set(re.findall(r"(--[a-z][a-z-]+)", self.text)):
             self.assertIn(flag, helps)
 
+    def test_it_sends_a_session_to_what_is_blocked_first(self):
+        text = " ".join(self.text.split())
+        self.assertIn("items.py look --item <id>", text)
+        self.assertLess(text.index("items.py look"), text.index("3. Take one next action"))
+
     def test_a_session_never_has_to_find_its_home(self):
         self.assertNotIn("--home", self.text)
 
@@ -59,7 +64,7 @@ class SkillFileTests(unittest.TestCase):
 class ItemFileTests(unittest.TestCase):
     """The same for the file that a session reads before it works on an item."""
 
-    SCRIPTS = {"gates/items.py": ("plan", "move", "step", "show"), "gates/review.py": ("ask", "take", "close"),
+    SCRIPTS = {"gates/items.py": ("plan", "move", "step", "show", "look"), "gates/review.py": ("ask", "take", "close"),
                "obligations/cells.py": ("record", "approve", "own-cells", "every-platform", "closing-passes", "evidence"),
                "obligations/handoff.py": ("open", "request", "collect"), "obligations/archive.py": (), "obligations/owed.py": (),
                "gates/repo.py": (), "gates/plan.py": (), "gates/delivery.py": (), "phone/use.py": (),
@@ -89,6 +94,12 @@ class ItemFileTests(unittest.TestCase):
                 self.assertIn(word, self.text, (script, word))
         for flag in set(re.findall(r"(--[a-z][a-z-]+)", self.text)):
             self.assertIn(flag, helps)
+
+    def test_it_tells_the_four_hands_that_only_the_owner_has(self):
+        from supervisor.blocked import OWNER
+        for word in OWNER:
+            self.assertIn(f"`{word}`", self.text)
+        self.assertIn("--owner", self.text)
 
     def test_it_tells_how_the_iteration_branch_is_pushed_and_handed_over(self):
         steps = ("Re-apply each place that `work.py inherit` names", "Close the pull requests of the earlier epoch",

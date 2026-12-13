@@ -2,7 +2,7 @@ import contextlib
 import io
 import json
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 from tests.test_effects_run import HOST, OTHER, PLATFORM, REPO, RunCase
@@ -164,6 +164,32 @@ class BeginTests(TickCase):
         self.assign(item="item-2", host=OTHER, epoch=2)
         self.assign(item="item-3", host=OTHER, epoch=1)
         self.assertEqual([a["item"] for a in self.call("begin")[1]["assignments"]], ["item-1"])
+
+    def blocked_since(self, age_s):
+        """The item of this host is blocked for that long."""
+        then = datetime.now(timezone.utc) - timedelta(seconds=age_s)
+        with mock.patch("verify.records._utc_now", lambda: then.strftime("%Y-%m-%dT%H:%M:%SZ")):
+            self.mine.append("item", {"item": "item-1", "epoch": 3, "state": "blocked", "head": "", "from": "planned", "why": "no phone",
+                                      "phase": 0, "iteration": 14, "repo": REPO, "minor": "0.9.9"})
+
+    def test_what_is_blocked_is_looked_at_again_after_the_interval(self):
+        interval = DEFAULT_CONSTANTS["reprobe_interval_s"]
+        self.assertEqual(self.call("begin")[1]["blocked"], [])
+        self.blocked_since(interval - 60)
+        self.assertEqual(self.call("begin")[1]["blocked"], [])
+
+    def test_a_block_whose_push_failed_is_there_and_so_is_a_look(self):
+        # Neither record is pushed: this host reads its own from its own clone.
+        self.blocked_since(DEFAULT_CONSTANTS["reprobe_interval_s"] + 5)
+        row, = self.call("begin")[1]["blocked"]
+        self.assertEqual((row["item"], row["cell"], row["why"], row["owner"]), ("item-1", "", "no phone", ""))
+        self.mine.append("look", {"item": "item-1", "epoch": 3, "cell": "", "found": "still none", "owner": "phone"})
+        self.assertEqual(self.call("begin")[1]["blocked"], [])
+
+    def test_a_request_to_retry_makes_no_look_come_sooner(self):
+        self.blocked_since(60)
+        self.mine.append("retry-requested", {"target": "item-1"})
+        self.assertEqual(self.call("begin")[1]["blocked"], [])
 
     def test_the_children_and_how_each_ended(self):
         self.entry("child", kind="review", item="item-1", duration_s=60)

@@ -10,10 +10,12 @@ from tests.control_support import ControlCase
 from tests.support import git
 
 from commands import halt, host, retry, stop
+from ledger.lease import conductor_record as lease_record
 from ledger.records import Lease
 from ledger.store import Ledger
 from owner import control as owner_control
 from owner import halt as owner_halt
+from supervisor.blocked import Blocked
 
 HOST = "vadgr-win-01"
 NOW = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
@@ -123,6 +125,47 @@ class StopTests(HostCase):
 
 
 class RetryTests(HostCase):
+    def blocked(self, item="item-1", age_s=1200, host_id=HOST, **look):
+        """An item that is blocked for a day, and the last look at it."""
+        def at(seconds):
+            return mock.patch("verify.records._utc_now", lambda: (NOW - timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        with at(86400):
+            lease_record(self.mine, "assignment", {"item": item, "epoch": 1, "host": host_id, "repos": []})
+            self.mine.append("item", {"item": item, "epoch": 1, "state": "blocked", "head": "", "from": "planned", "why": "no screen", "phase": 0,
+                                      "iteration": 14, "repo": "ORG/vadgr", "minor": "0.9.9"})
+        if look:
+            with at(age_s):
+                self.mine.append("look", {"item": item, "epoch": 1, "cell": "", "found": "", "owner": "", **look})
+
+    def test_one_that_waits_for_the_owner_says_so(self):
+        self.blocked(found="no phone is connected", owner="phone")
+        code, out = self.run_it(retry, "item-1")
+        self.assertEqual((code, out), (6, ["asked", "item-1 waits for you, phone: no phone is connected", "looked 20m ago, next look in 40m"]))
+        self.assertEqual(self.on_remote("retry-requested"), [{"target": "item-1"}])
+
+    def test_one_that_waits_for_nobody_is_asked(self):
+        self.blocked(found="the build is red")
+        self.assertEqual(self.run_it(retry, "item-1"), (0, ["asked", "item-1 is blocked: the build is red", "looked 20m ago, next look in 40m"]))
+
+    def test_one_that_is_due_says_now(self):
+        self.blocked()
+        self.assertEqual(self.run_it(retry, "item-1"), (0, ["asked", "item-1 is blocked: no screen", "looked 1d ago, next look now"]))
+
+    def test_one_that_is_not_blocked(self):
+        self.blocked()
+        self.assertEqual(self.run_it(retry, "item-2"), (0, ["asked", "item-2 is not blocked"]))
+
+    def test_a_cell_in_two_items_waits_when_one_of_them_does(self):
+        rows = [Blocked(name, "A1", HOST, why, owner, "2026-11-30T11:00:00Z") for name, why, owner in (("i1", "red", ""), ("i2", "no phone", "phone"))]
+        with mock.patch.object(retry, "blocked", lambda records: rows):
+            code, out = self.run_it(retry, "A1")
+            self.assertEqual((code, out[1::2]), (6, ["i1 A1 is blocked: red", "i2 A1 waits for you, phone: no phone"]))
+            self.assertEqual(self.run_it(retry, "i1")[0], 0)
+
+    def test_the_text_of_a_record_is_printed_as_ascii(self):
+        self.blocked(found="no \x1b[31mphone", owner="phone")
+        self.assertIn("no ?[31mphone", self.run_it(retry, "item-1")[1][1])
+
     def test_each_call_is_one_event(self):
         for _ in range(2):
             self.assertEqual(self.run_it(retry, "item-1")[0], 0)

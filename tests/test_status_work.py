@@ -63,6 +63,16 @@ class ScreenTests(unittest.TestCase):
             "ceiling L4, brake -",
             "lessons open: 0"])
 
+    def test_what_waits_for_the_owner_is_under_needs_you(self):
+        def looked(owner, item_="i1", name="", host_id=WIN, age_s=50, found="no phone"):
+            return rec("look", {"item": item_, "epoch": 1, "cell": name, "found": found, "owner": owner}, host_id, age_s)
+        rows = *admitted(), assigned(), item("i1", "blocked"), assigned("i2"), item("i2", minor="0.5.1"), ask(name="i2"), cell("A", "blocked", name="i2")
+        self.assertFalse([l for l in screen(*rows) if "NEEDS" in l])
+        out = screen(*rows, looked("phone"), looked("prompt", "i2", "A2", MAC, found="accept the screen prompt"))
+        self.assertEqual(out[:3], ["NEEDS YOU: 2", "vadgr 0.4.9: no phone", "vadgr 0.5.1 A2: accept the screen prompt"])
+        for later in (looked("", age_s=10), item("i1", "proving", age_s=10), rec("retirement", {"host": WIN, "reason": "r", "by": "owner"}, age_s=10)):
+            self.assertFalse([l for l in screen(*rows, looked("phone"), later) if "NEEDS" in l], later.kind)
+
     def test_two_things_that_one_host_owes_of_one_item_are_one_line(self):
         out = screen(*admitted(), assigned(), item(), ask(LINUX, ("A",), platform="linux", definitions={"A": {"A1": "d"}}), ask(LINUX, (), "wsl-archive", "linux"))
         self.assertIn("owes: linux-01 1 cell, wsl-archive compu", out)

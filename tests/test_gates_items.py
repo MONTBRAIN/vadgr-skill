@@ -9,6 +9,7 @@ from tests.test_effects_run import HOST, OTHER, REPO, TokenCase
 
 from gates import items, mode
 from ledger.control import MODE
+from supervisor.blocked import OWNER
 from gates.items import REQUIRED, STATES, TRANSITIONS
 
 TOKEN, HEAD, NEXT = "a" * 32, "1" * 40, "2" * 40
@@ -64,6 +65,48 @@ class ItemCase(TokenCase):
 
     def state(self):
         return self.call("show", "--item", "item-1")[1]["item"]
+
+
+class LookTests(ItemCase):
+    def setUp(self):
+        super().setUp()
+        self.plan()
+        self.assertEqual(self.move("blocked", head=None, why="no phone")[0], 0)
+
+    def look(self, *more, found="no phone yet", item="item-1"):
+        return self.call("look", "--item", item, "--found", found, *more)
+
+    def looks(self):
+        return [r.body for r in self.mine.records(HOST) if r.kind == "look"]
+
+    def test_what_a_look_found_is_recorded(self):
+        self.assertEqual(self.look()[:1], (0,))
+        self.assertEqual(self.look("--owner", "phone")[0], 0)
+        self.assertEqual(self.looks(), [{"item": "item-1", "epoch": 3, "cell": "", "found": "no phone yet", "owner": owner} for owner in ("", "phone")])
+        self.assertEqual(self.state()["state"], "blocked")
+
+    def test_the_four_words_and_no_fifth(self):
+        for owner in OWNER:
+            self.assertEqual(self.look("--owner", owner)[0], 0, owner)
+        with self.assertRaises(SystemExit):
+            self.look("--owner", "nobody")
+        self.assertEqual(len(self.looks()), 4)
+
+    def test_what_is_no_row_of_this_host_is_refused(self):
+        self.assertEqual(self.look("--cell", "A1")[1]["result"], "refused")
+        self.assertEqual(self.look(item="item-2")[1]["result"], "refused")
+        self.move("planned", head=None)
+        self.assertEqual(self.look()[1]["result"], "refused")
+        self.assertEqual(self.looks(), [])
+
+    def test_the_text_is_ascii_and_short(self):
+        self.assertEqual(self.look(found="  no\n telef\u00f3no \u00a7 " + "x" * 200)[0], 0)
+        self.assertEqual(self.looks()[0]["found"], "no telefono ? " + "x" * 106)
+        self.assertEqual(self.look(found=" \n ")[1]["result"], "refused")
+
+    def test_another_hosts_item(self):
+        self.assign(epoch=4, host=OTHER)
+        self.assertEqual(self.look()[1]["result"], "refused")
 
 
 class PlanTests(ItemCase):
