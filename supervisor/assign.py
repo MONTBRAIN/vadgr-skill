@@ -14,7 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from time import monotonic
 
@@ -38,7 +38,7 @@ from supervisor import plan as P  # noqa: E402
 from supervisor.config import read_config  # noqa: E402
 from supervisor.lead import believed  # noqa: E402
 from supervisor.machine import boot_id  # noqa: E402
-from supervisor.process import escalate, owner_of  # noqa: E402
+from supervisor.process import issue, owner_of  # noqa: E402
 from supervisor.shipped import Shipped, shipped  # noqa: E402
 from supervisor.spend import github_time  # noqa: E402
 from supervisor.state import State  # noqa: E402
@@ -67,12 +67,6 @@ class _Teller:
         names = newest.body.get(field) if newest is not None else None
         return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
 
-    def _recorded(self, what: str, why: str) -> tuple[datetime, str]:
-        """When and why, as the reading was recorded, whoever conducted, so that its issue is one."""
-        found = [(datetime.fromisoformat(r.at), str(r.body.get("why"))) for r in self._view.with_own(self._ledger)
-                 if r.kind == "escalation" and not r.opaque and r.body.get("condition") == what]
-        return max(found, default=(self._now, why))
-
     def _judge(self, body: dict) -> None:
         outcome = L.conductor_record(self._ledger, "judgement", body)
         if outcome is not PushOutcome.PUSHED:
@@ -91,10 +85,8 @@ class _Teller:
                 newest = self._newest(what)
         if not why or newest.body.get("told") is True:
             return
-        when, why = self._recorded(what, why)
         try:
-            escalate(self._ledger, self._runner(), self._repo, lambda: when, lambda: owner_of(self._view), recorded=True,
-                     reading=newest.id[-8:])(what, why)
+            issue(self._runner(), self._ledger.host_id, self._repo, owner_of(self._view), what, why, f"reading {newest.id[-8:]}")
         except RuntimeError as exc:
             self.untold = str(exc)
             return

@@ -30,6 +30,10 @@ class Unreadable(Exception):
     pass
 
 
+def is_login(name: str) -> bool:
+    return bool(_LOGIN.match(name))
+
+
 def _checked(fields: dict) -> None:
     if not _REPO.match(fields["repo"]):
         raise ValueError(f"{fields['repo']!r} is not a repository")
@@ -102,8 +106,12 @@ def _same(a: str, b: str) -> bool:
     return a.replace("\r\n", "\n") == b.replace("\r\n", "\n")
 
 
+def _marker(name: str, fields: dict) -> str:
+    return f"<!-- vadgr {key(name, fields)} -->"
+
+
 def _marked(name: str, fields: dict) -> str:
-    return f"{fields['body']}\n\n<!-- vadgr {key(name, fields)} -->"
+    return f"{fields['body']}\n\n{_marker(name, fields)}"
 
 
 def _api(method: str, path: str, *values: str) -> list[str]:
@@ -180,11 +188,11 @@ def _review_look(tools, f: dict) -> Found:
 
 def _marker_look(name: str, path: Callable[[dict], str]) -> Callable[[Any, dict], Found]:
     def look(tools, f: dict) -> Found:
-        wanted = _marked(name, f)
+        wanted = _marker(name, f)
         for r in _rows(tools, path(f)):
             if "body" not in r:
                 raise Unreadable("a body is missing")
-            if isinstance(r["body"], str) and _same(r["body"].rstrip(), wanted):
+            if isinstance(r["body"], str) and r["body"].rstrip().endswith(f"\n{wanted}"):      # a quote of it has "> " before it
                 return _done(f"#{r['number']}" if "number" in r else "")
         return _ABSENT
     return look
@@ -224,7 +232,7 @@ GITHUB: dict[str, Kind] = {k.name: k for k in (
     _kind("comment", ("repo", "number", "body"),
           _marker_look("comment", lambda f: f"repos/{f['repo']}/issues/{f['number']}/comments"),
           lambda t, f: _api("POST", f"repos/{f['repo']}/issues/{f['number']}/comments", f"body={_marked('comment', f)}")),
-    _kind("issue", ("repo", "label", "assignee", "title", "body"),
+    _kind("issue", ("repo", "label", "title", "of", "assignee", "body"),
           _marker_look("issue", lambda f: f"repos/{f['repo']}/issues?labels={f['label']}&state=all"),
           lambda t, f: _api("POST", f"repos/{f['repo']}/issues", f"title={f['title']}", f"body={_marked('issue', f)}",
                             f"labels[]={f['label']}", *([f"assignees[]={f['assignee']}"] if f["assignee"] != NOBODY else []))),
