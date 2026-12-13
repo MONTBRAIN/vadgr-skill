@@ -15,12 +15,12 @@ from ledger.records import Record
 from oracle.answers import PAGE, PAGES, body
 from verify import checks
 from verify.records import current, in_order
-from verify.review import CAUSES
+from verify.review import CAUSES, FINDINGS
 from verify.verdict import Verdict, read
 
 GATES = ("review", "review-docs")
 CAP = "cap"
-_ARTIFACT, _FORM, _DETAIL = "verdict", "%Y-%m-%dT%H:%M:%SZ", 4000
+_ARTIFACT, _FORM, _TEXT = "verdict", "%Y-%m-%dT%H:%M:%SZ", 4000
 # The validate and post jobs run for at most 5 minutes each; the rest is the queue's.
 _BEFORE = timedelta(hours=1)
 _DONE = ("merged", "released", "closed")
@@ -44,6 +44,8 @@ def _said(row: dict, commit: str) -> Said:
     if verdict.verdict == "error" and title not in [f"error: {cause}" for cause in CAUSES]:
         raise ValueError("the review check names no cause of its error")
     datetime.strptime(str(row["completed_at"]), _FORM)
+    if type(row.get("id")) is not int:
+        raise ValueError("the review check has no id")
     return Said(commit, row["completed_at"], row["id"], str(title), output["summary"], verdict)
 
 
@@ -57,9 +59,10 @@ def newest(rows: list, app: int, head: str) -> Said | None:
     return _said(next(r for r in rows if r.get("id") == chosen), head)
 
 
-def standing(rows: dict[str, list], app: int) -> list[Said]:
-    """Each fail after the newest pass, over the commits of a pull request. A pass proves that the
-    input had left every fail before it. A check that cannot be read says nothing here."""
+def standing(rows: dict[str, list], app: int, now: Said | None) -> list[Said]:
+    """Each fail after the newest pass, over the commits of a pull request, and `now`, the head's
+    newest, when it is one: an older head's review can end after it. A pass proves that the input
+    had left every fail before it. A check that cannot be read says nothing here."""
     found = []
     for commit, runs in rows.items():
         for row in checks.reviews(runs, app, commit):
@@ -69,7 +72,8 @@ def standing(rows: dict[str, list], app: int) -> list[Said]:
                 continue
     found.sort(key=lambda s: (s.at, s.number))
     passes = [n for n, s in enumerate(found) if s.verdict.verdict == "pass"]
-    return [s for s in found[passes[-1] + 1 if passes else 0:] if s.verdict.verdict == "fail"]
+    left = [s for s in found[passes[-1] + 1 if passes else 0:] if s.verdict.verdict == "fail"]
+    return left if now is None or now.verdict.verdict != "fail" or now in left else [*left, now]
 
 
 # -- the reasons ------------------------------------------------------------------------
@@ -92,7 +96,7 @@ def _taken(text: str, full: str, said: Said) -> list[list[str]] | None:
     """The reasons of a verdict file when it is the one of that check."""
     try:
         doc = json.loads(text)
-        if (doc["repositories"][doc["repo"]], doc["head"], doc["summary"]) != (full, said.commit, said.summary):
+        if (doc["repo"], doc["head"], doc["summary"]) != (full, said.commit, said.summary):
             return None
         reasons = doc["reasons"]
     except (ValueError, KeyError, TypeError, RecursionError):
@@ -135,25 +139,33 @@ def copied(records: list[Record], item: str, said: Said) -> bool:
 
 def bodies(item: str, epoch: int, said: Said, why: list[list[str]] | None) -> list[dict]:
     on = " and ".join(said.verdict.on)
-    rows = why or [[on, on, f"The review failed on {on}, and its reasons are gone."]]
+    rows = (why or [[on, on, f"The review failed on {on}, and its reasons are gone."]])[:FINDINGS]
     return [{"item": item, "epoch": epoch, "finding": _name(n, said), "gate": GATES[0], "head": said.commit, "kind": "read",
-             "title": "the review check", "where": where, "detail": detail[:_DETAIL], "observed": 0, "on_demand": False}
+             "title": "the review check", "where": where[:_TEXT], "detail": detail[:_TEXT], "observed": 0, "on_demand": False}
             for n, (_, where, detail) in reversed(list(enumerate(rows, 1)))]
 
 
 # -- what status shows ------------------------------------------------------------------
 
 def lines(records: list[Record], today: str) -> list[str]:
-    """Each review that is refused now, of an item before its merge. An error and the cap are of
-    their day: the next one asks again."""
-    newest_of: dict[tuple[str, str], Record] = {}
+    """Each pull request whose review is refused now, of an item before its merge and of its epoch.
+    An error and the cap are of their day: the next one asks again."""
+    newest_of: dict[tuple[str, str, str], Record] = {}
     for r in in_order([r for r in records if r.kind == "gate" and not r.opaque and r.body.get("gate") in GATES]):
-        newest_of[(str(r.body.get("item")), r.body["gate"])] = r
+        newest_of[(str(r.body.get("item")), r.body["gate"], str(r.body.get("pr")))] = r
     out = []
-    for (name, gate), r in sorted(newest_of.items()):
-        item, why = current(records, name), str(r.body.get("why"))
-        passing = why == CAP or why.startswith("error: ")
-        if item is not None and item.state not in _DONE and r.body.get("result") == "refused" and (
-                not passing or (r.at or "")[:10] == today):
-            out.append(f"{gate} {name} {why}")
+    for (name, gate, number), r in sorted(newest_of.items()):
+        why = str(r.body.get("why"))
+        old = (why == CAP or why.startswith("error: ")) and (r.at or "")[:10] != today
+        if r.body.get("result") == "refused" and not old and _under_way(records, name, r.body.get("epoch")):
+            out.append(f"{gate} {name} #{number} {why}")
     return out
+
+
+def _under_way(records: list[Record], name: str, epoch: object) -> bool:
+    """Also an item that cannot be read: a fail is not hidden for that."""
+    try:
+        item = current(records, name)
+    except ValueError:
+        return True
+    return item is not None and item.epoch == epoch and item.state not in _DONE

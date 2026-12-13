@@ -183,7 +183,7 @@ class CheckTests(ReviewedCase):
         self.assertEqual(self.docs_gate()["result"], "pass")
         self.runs(DOCS_HEAD, self.check(sha=DOCS_HEAD), repo=DOCS_REPO)
         self.assertEqual(self.docs_gate()["why"], "fail on diff")
-        self.assertEqual([(g["gate"], g["head"]) for g in self.recorded()], [("review-docs", DOCS_HEAD)] * 2)
+        self.assertEqual([(g["gate"], g["head"], g["pr"]) for g in self.recorded()], [("review-docs", DOCS_HEAD, "3")] * 2)
         self.assertEqual([(f["gate"], f["head"]) for f in self.found()], [("review", DOCS_HEAD)])
 
 

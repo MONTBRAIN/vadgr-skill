@@ -139,6 +139,7 @@ class Delivery:
         return self._reviewed(settings_of(self.desk.view)["docs"])
 
     def _reviewed(self, repo: str) -> str:
+        self.more = {"pr": self.number}       # the documents have two of an item
         pull = self.pull(repo)
         if pull.get("state") != "open":
             raise Unjudged(f"#{self.number} is not open")
@@ -152,7 +153,7 @@ class Delivery:
             now, unread = None, str(exc)
         if now is not None and now.verdict.verdict == "pass":
             return ""
-        fails = self._fails(repo, app, rows)
+        fails = self._fails(repo, app, rows, now)
         if unread is not None:
             raise Unjudged(unread)
         if now is not None:
@@ -172,12 +173,12 @@ class Delivery:
             raise Unjudged("not every check was listed")
         return rows
 
-    def _fails(self, repo: str, app: int, rows: list[dict]) -> list[reviewed.Said]:
+    def _fails(self, repo: str, app: int, rows: list[dict], now: reviewed.Said | None) -> list[reviewed.Said]:
         """The fails that still stand on the pull request, each copied to the ledger."""
         commits = [c.get("sha") for c in listed(self.api, f"repos/{repo}/pulls/{self.number}/commits?")]
         if len(commits) >= checks.COMMITS or self.head not in commits:
             raise Unjudged("the commits of the pull request cannot be read whole")
-        fails = reviewed.standing({c: rows if c == self.head else self._whole(repo, c) for c in commits}, app)
+        fails = reviewed.standing({c: rows if c == self.head else self._whole(repo, c) for c in commits}, app, now)
         records, docs = self.desk.view.all_records(), settings_of(self.desk.view)["docs"]
         for said in fails:
             if not reviewed.copied(records, self.item.item, said):
