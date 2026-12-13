@@ -29,12 +29,15 @@ def name_of(record: Record) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
-def _whole(r: Record) -> None:
+def whole(r: Record) -> None:
+    """Raises for one that nobody can act on."""
     b = r.body
     if r.opaque or not all(isinstance(b.get(k), str) for k in _TEXTS) or type(b.get("epoch")) is not int or not _HEAD.match(b["head"]) \
-            or not _PLACE.match(b["repo"]) or not _PLACE.match(b["branch"]) or ".." in b["branch"] + b["repo"]:
+            or not _PLACE.match(b["repo"]) or not _PLACE.match(b["branch"]) or ".." in b["branch"] + b["repo"] \
+            or not isinstance(b.get("refused", []), list):
         raise ValueError("a request to a host cannot be read")
     if r.kind == "obligation" and (b.get("platform") not in PLATFORMS or not isinstance(b.get("parts"), list)
+                                   or not all(isinstance(p, str) for p in b["parts"])
                                    or not isinstance(b.get("definitions", {}), dict)):
         raise ValueError("an obligation cannot be read")
 
@@ -47,7 +50,7 @@ def named(records: list[Record], me: str) -> list[Asked]:
     rebuild: dict[tuple, Record] = {}
     for r in records:
         if r.kind in ("obligation", "request") and (r.opaque or moved.get(name_of(r), r.body.get("host")) == me):
-            _whole(r)
+            whole(r)
             place = (r.kind, r.body["item"], r.body["what"], r.body.get("platform"))
             if _rebuild(records, r):
                 rebuild[place] = r
