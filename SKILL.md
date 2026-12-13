@@ -36,9 +36,9 @@ Then repeat this tick, for as long as the answers let you:
    - `go`: read its answer. A `reconciled` entry that is `blocked` or `refused` is work that
      waits for a person: do not repeat it. One that is `failed` or `waiting` is tried again
      by the runner itself, later each time: do not repeat it either.
-     For each thing in `blocked`, look at its cause before anything else. When it is gone, move the
-     item back to the state that it was in, after `plan` when it came from another host, or run the
-     cell again. When it is still there, record
+     For each thing in `blocked` that is `due`, look at its cause before anything else. When it is
+     gone, move the item back to the state that it was in, after `plan` when it came from another
+     host, or run the cell again. When it is still there, record
      `PY SKILL/gates/items.py look --item <id> --found <text>`, with `--cell <id>` for a cell, as
      `SKILL/ITEM.md` says. It is due again one interval later.
 2. `PY SKILL/supervisor/work.py list`. For each worktree that is `lost`, run
@@ -47,9 +47,8 @@ Then repeat this tick, for as long as the answers let you:
    worktree whose `resume` is true, run `work.py resume --key <key>`. Review every file in `applied` and `kept_aside` before you
    use that worktree. A `blocked` answer is left for the next tick.
 3. Take one next action: of what `begin` lists as `asked`, or of your assignments, as
-   `SKILL/ITEM.md` says. A part in the `blocked` of an `asked` is none: step 1 names it when it is
-   due. Read that file once in this session before the first one. Before anything that lasts longer
-   than ten minutes, run
+   `SKILL/ITEM.md` says. What is in `blocked` and not `due` is none. Read that file once in this
+   session before the first one. Before anything that lasts longer than ten minutes, run
    `tick.py declare --kind own-build --item <id> --seconds <n>`. With neither there is nothing
    to do. An assignment that is `astray` is no more in the plan: move its item to `blocked` with that
    reason, and back when the mark is gone.

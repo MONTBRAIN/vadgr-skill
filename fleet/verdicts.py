@@ -93,9 +93,11 @@ def owes(records: list[Record], host: str) -> bool:
         of = by_item(records)
         for item, _ in _mine(records, host):
             its = of(item)
+            now = current(its, item)
+            if now is not None and now.state == "blocked":
+                continue
             if still_open(its, item):
                 return True
-            now = current(its, item)
             if now is not None and now.state in ("gated", "proving") and _waits(its, item, blocked):
                 continue
             if now is None or now.state in _WORKING:

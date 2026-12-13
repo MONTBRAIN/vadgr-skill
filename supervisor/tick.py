@@ -101,9 +101,11 @@ def asked(records: list[Record], host_id: str) -> list[dict]:
         return [{"what": "unreadable", "why": str(exc)}]
 
 
-def _to_look_at(s: Session, records: list[Record], now: datetime) -> list[dict]:
-    """What this host has blocked and has not looked at for an interval."""
-    return [asdict(row) for row in due(blocked(records, s.host.host_id), now, s.constants["reprobe_interval_s"])]
+def _blocked(s: Session, records: list[Record], now: datetime) -> list[dict]:
+    """What this host has blocked, and whether it is time to look at the cause again."""
+    rows = blocked(records, s.host.host_id)
+    late = due(rows, now, s.constants["reprobe_interval_s"])
+    return [{**asdict(row), "due": row in late} for row in rows]
 
 
 def _children(s: Session) -> list[dict]:
@@ -142,7 +144,7 @@ def begin(s: Session) -> dict:
     view = LedgerView(s.host.ledger.clone, control_branch=s.config.control_branch)
     records = view.with_own(s.host.ledger)          # with one of its own whose push failed
     got["assignments"], got["asked"] = _assignments(s, view), asked(records, s.host.host_id)
-    got["blocked"] = _to_look_at(s, records, view.now())
+    got["blocked"] = _blocked(s, records, view.now())
     got["children"] = _children(s)
     return got
 
