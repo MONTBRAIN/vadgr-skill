@@ -334,7 +334,7 @@ class AstrayTests(AssignCase):
         self.call()
         self.order = [FIRST, SECOND]
         self.assertEqual(self.call()["astray"], [])
-        self.assertEqual((len(self.issues), self.judged()), (1, [["vadgr-1.0.0"], []]))
+        self.assertEqual((len(self.issues), len(self.bodies("escalation")), self.judged()), (1, 1, [["vadgr-1.0.0"], []]))
         self.order = self.renamed
         self.call()
         self.assertEqual((len(self.issues), len(set(self.texts)), len(self.judged())), (2, 2, 3))      # on one day too
