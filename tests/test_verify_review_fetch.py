@@ -178,7 +178,8 @@ class OwedTests(FetchCase):
     def test_evidence_in_no_folder_two_folders_or_one_with_no_version_is_owed_nothing(self):
         for changes, owed in (({"README.md": "x\n"}, False), ({FOLDER + "a": "x", "e2e_evidence/vadgr-0.6.0/a": "x"}, False),
                               ({"e2e_evidence/vadgr-7/a": "x"}, False), ({"e2e_evidence/vadgr-0.7/a": "x"}, False),
-                              ({"e2e_evidence/a": "x"}, False), ({"e2e_evidence/vadgr-computer-use-0.7.9/a": "x"}, True)):
+                              ({"e2e_evidence/a": "x"}, False), ({"e2e_evidence/vadgr-0.7.0": "x"}, False),
+                              ({FOLDER + "a": "x", "e2e_evidence/vadgr-0.4.1": "x"}, False), ({"e2e_evidence/vadgr-computer-use-0.7.9/a": "x"}, True)):
             with self.subTest(changes=changes):
                 self.evidence(changes)
                 self.assertEqual(self.fetched() is not None, owed)
@@ -226,8 +227,11 @@ class OwedTests(FetchCase):
         self.assertIn("#9 of ORG/docs cannot be read", self.said[0])
 
     def test_the_time_of_the_units_stops_the_reading(self):
-        ticks = iter([0.0] + [1e6] * 10_000)
-        self.assertIsNone(self.fetched(clock=lambda: next(ticks)))
+        def at(seconds):
+            ticks = iter([0.0])
+            return self.fetched(clock=lambda: next(ticks, seconds))
+        self.assertIsNotNone(at(419))
+        self.assertIsNone(at(421))
         self.assertTrue(self.said and all("not read whole: time" in line for line in self.said))
 
 
