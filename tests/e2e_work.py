@@ -1,7 +1,8 @@
 """Live e2e: the calls of a session as processes, against bare repositories
 that stand for the upstream, the fork and the snapshot store, with the supervisor's own
 process taking the snapshots. The cut is a supervisor killed, a worktree torn, and
-another boot id on disk.
+another boot id on disk. Then one item works for longer than it may. `tick.py begin` asks the real
+GitHub for this login's rate limit, and nothing else of it.
 
     python tests/e2e_work.py --evidence <dir>
 """
@@ -24,6 +25,7 @@ from supervisor.process import Clone, Config, write_config  # noqa: E402
 from supervisor.sessions import Sessions  # noqa: E402
 from supervisor.state import State  # noqa: E402
 from tests.pair_world import HOST, SKILL, World, head  # noqa: E402
+from tests.set_one import full_constants  # noqa: E402
 
 # Cut in two, so that no scanner takes this file for one that holds a credential.
 SECRET = "ghp_" + "A1b2" * 9
@@ -46,13 +48,19 @@ def main(evidence: Path) -> int:
     upstream, fork, store = (w.work / f"{n}.git" for n in ("upstream", "fork", "store"))
     state = State(w.home)
 
-    def call(*a: str) -> dict:
+    def call(*a: str, script: str = "supervisor/work.py") -> dict:
         nonce, token = state.read_text("nonce"), state.read_text("main-token")
-        got = w.run(str(SKILL / "supervisor" / "work.py"), *a, "--nonce", nonce, "--token", token, "--home", str(w.home))
+        got = w.run(str(SKILL / script), *a, "--nonce", nonce, "--token", token, "--home", str(w.home))
         try:
             return {"exit": got["exit"], **json.loads(got["out"])}
         except ValueError:
             return got
+
+    def tick(*a: str) -> dict:
+        return call(*a, script="supervisor/tick.py")
+
+    def gate(*a: str) -> dict:
+        return call(*a, "--item", "item-3", script="gates/items.py")
 
     def refs() -> dict:
         # The snapshots only: the supervisor's heartbeat ref is in the store too.
@@ -188,6 +196,44 @@ def main(evidence: Path) -> int:
              mine["exit"] == 1 and row.get("lost") is True and gone["exit"] == 0 and text == "half done" and not path.exists()
              and ("abandoned", archive) in told and len(told) == 1 + len(snapshots)
              and all(ref.startswith(f"refs/vadgr/wip/{two['key']}/") for ref in snapshots))
+
+        L.conductor_record(w.ledger, "assignment", {"item": "item-3", "host": HOST, "epoch": 1, "repos": ["ORG/vadgr"], "phase": 0,
+                                                    "iteration": 14, "repo": "ORG/vadgr", "minor": "0.9.9"})
+        declared = "declare", "--kind", "own-build", "--item", "item-3", "--seconds", "600"
+        planned = gate("plan", "--epoch", "1")
+        tick("begin")
+        idle = tick("finish"), w.recorded("worked")
+        began = tick("begin")
+        gate("step", "--name", "analyze", "--note", "read the code")
+        time.sleep(5)
+        ended = tick("finish", "--busy")
+        charged = w.recorded("worked")
+        cell("E2E-WK7 a tick is charged", "a tick that did nothing costs nothing, and one that recorded a step costs its item the seconds of the tick",
+             {"planned": planned.get("state"), "idle": idle[1], "began": began.get("state"), "ended": ended.get("state"), "charged": charged},
+             planned.get("state") == "planned" and idle[0]["exit"] == 0 and idle[1] == [] and began.get("state") == "go"
+             and [(b["item"], b["epoch"]) for b in charged] == [("item-3", 1)] and 5 <= charged[0]["seconds"] < 120)
+
+        tick("begin")
+        first, again = tick(*declared), tick(*declared)
+        gate("step", "--name", "red", "--note", "a test that fails")
+        step = tick(*declared)
+        w.ledger.append("gate", {"item": "item-3", "epoch": 1, "gate": "suites", "head": "a" * 40, "result": "fail"})
+        new = tick(*declared)
+        cell("E2E-WK8 a chain of declarations", "a second one is refused, also after a step, until this host has a new result",
+             {"first": first.get("state"), "again": again, "after_a_step": step.get("state"), "after_a_result": new.get("state")},
+             (first["exit"], again["exit"], step["exit"], new["exit"]) == (0, 1, 1, 0) and again.get("state") == "refused")
+
+        limit = {**full_constants(), "supervisor_cycle_s": 2, "wip_snapshot_interval_s": 5}
+        w.owner_writes("constants.json", json.dumps({**limit, "item_working_clock_s": 1}))
+        stopped, twice = (next((b for b in tick("begin").get("blocked", []) if b["item"] == "item-3"), {}) for _ in range(2))
+        blocks = [b["from"] for b in w.recorded("item") if b["item"] == "item-3" and b["state"] == "blocked"]
+        kept = gate("move", "--to", "planned")
+        w.owner_writes("constants.json", json.dumps(limit))
+        freed = gate("move", "--to", "planned")
+        cell("E2E-WK9 over the limit", "the next tick blocks the item once for the owner, it does not come back by itself, and it does when the "
+             "owner raises the constant", {"blocked": {k: stopped.get(k) for k in ("why", "owner")}, "blocks": blocks, "kept": kept, "freed": freed},
+             stopped.get("owner") == "change" and "item_working_clock_s" in stopped.get("why", "") and twice.get("owner") == "change"
+             and blocks == ["planned"] and kept["exit"] == 1 and freed["exit"] == 0 and freed.get("state") == "planned")
     finally:
         left = w.end()
         result = {"run_id": run_id, "started": started, "finished": datetime.now(timezone.utc).isoformat(),
@@ -195,7 +241,7 @@ def main(evidence: Path) -> int:
                   "cells": cells}
         (out / "results.json").write_text(w.hidden(result).replace(SECRET, "<secret>"), encoding="utf-8", newline=chr(10))
         print(run_id, "clean" if left == 0 else "SUPERVISORS LEFT", flush=True)
-    return 0 if len(cells) == 6 and all(c["result"] == "pass" for c in cells) and left == 0 else 1
+    return 0 if len(cells) == 9 and all(c["result"] == "pass" for c in cells) and left == 0 else 1
 
 
 if __name__ == "__main__":
