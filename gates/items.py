@@ -31,10 +31,11 @@ from ledger import gitcmd  # noqa: E402
 from ledger.store import PushOutcome  # noqa: E402
 from supervisor.blocked import OWNER, blocked  # noqa: E402
 from supervisor.config import Config, read_config  # noqa: E402
+from supervisor.limits import over  # noqa: E402
 from supervisor.plan import values  # noqa: E402
 from supervisor.tokens import main_problem  # noqa: E402
 from supervisor.worktrees import holds, refreshed  # noqa: E402
-from verify.records import ITEM_ID, STATES, TRANSITIONS, Item, current  # noqa: E402
+from verify.records import ITEM_ID, STATES, TRANSITIONS, Item, Record, current  # noqa: E402
 from verify.verdict import MODEL  # noqa: E402
 
 # What the script wants to see recorded, for the item, the epoch and the head.
@@ -80,12 +81,41 @@ class Items:
         if not holds(self.view, self.host.host_id, item, epoch):
             raise Refused(f"this host does not hold epoch {epoch} of {item}")
 
+    def _over(self, item: Item) -> str:
+        """Why that item is over a limit, as it would be then. Its own work counts before it is pushed."""
+        records = self.view.with_own(self.host.ledger)
+        return over([*records, Record("", self.host.host_id, "item", "", item.body())], item.item, self.view.constants())
+
+    def _stop(self, item: Item, why: str) -> None:
+        """The owner ends it, by raising the constant."""
+        if item.state != "blocked":
+            self.host.ledger.append("item", replace(item, state="blocked", from_=item.state, why=why).body())
+        self.host.ledger.append("look", {"item": item.item, "epoch": item.epoch, "cell": "", "found": why, "owner": "change"})
+        self._pushed()
+
+    def limited(self, name: str, epoch: int) -> None:
+        """Blocks an item of this host that is over a limit, once, also while no push goes through."""
+        item = current(self.view.with_own(self.host.ledger), name)
+        why = self._over(item) if item is not None and item.epoch == epoch and item.state != "blocked" else ""
+        if why:
+            self._stop(item, why)
+
+    def _enter(self, was: Item, item: Item) -> dict:
+        why = self._over(item)
+        if why:
+            self._stop(was if was.state == "blocked" else item, why)
+            raise Refused(why)
+        return self._write(item)
+
     def _write(self, item: Item) -> dict:
         self.host.ledger.append("item", item.body())
+        self._pushed()
+        return {"result": "done", "state": item.state, "head": item.head}
+
+    def _pushed(self) -> None:
         outcome = self.host.ledger.push()
         if outcome is not PushOutcome.PUSHED:
             raise Refused(f"the ledger push is {outcome.value}")
-        return {"result": "done", "state": item.state, "head": item.head}
 
     def plan(self, item: str, epoch: int) -> dict:
         if not ITEM_ID.match(item):
@@ -135,9 +165,7 @@ class Items:
             raise Refused("a step is of a planned item, and says what was done")
         self._mine(name, item.epoch)
         self.host.ledger.append("step", {"item": name, "epoch": item.epoch, "step": step, "note": note})
-        outcome = self.host.ledger.push()
-        if outcome is not PushOutcome.PUSHED:
-            raise Refused(f"the ledger push is {outcome.value}")
+        self._pushed()
         return {"result": "done", "step": step}
 
     def look(self, name: str, cell: str, found: str, owner: str) -> dict:
@@ -150,9 +178,7 @@ class Items:
         if not cell:
             self._mine(name, epoch)          # a look at the block of another host would end with `plan`
         self.host.ledger.append("look", {"item": name, "epoch": epoch, "cell": cell, "found": found, "owner": owner})
-        outcome = self.host.ledger.push()
-        if outcome is not PushOutcome.PUSHED:
-            raise Refused(f"the ledger push is {outcome.value}")
+        self._pushed()
         return {"result": "done", "found": found}
 
     def move(self, name: str, to: str, head: str, why: str) -> dict:
@@ -169,14 +195,14 @@ class Items:
         if item.state == "blocked":
             if to != item.from_ and not (to == "implementing" and to in TRANSITIONS.get(item.from_, ()) and why):
                 raise Refused(f"a blocked item returns to {item.from_}, or to implementing for a finding")
-            return self._write(replace(item, state=to, from_="", why=why))
+            return self._enter(item, replace(item, state=to, from_="", why=why))
         if to not in TRANSITIONS.get(item.state, ()):
             raise Refused(f"{name} does not move from {item.state} to {to}")
         required = REQUIRED.get((item.state, to))
         if not required:
             if not why:
                 raise Refused("a move back says why")
-            return self._write(replace(item, state=to, why=why))
+            return self._enter(item, replace(item, state=to, why=why))
         if not _HEAD.match(head):
             raise Refused("give the whole commit that the gates ran on")
         if item.state in _ON_GATED_HEAD and head != item.head:
@@ -188,7 +214,7 @@ class Items:
             missing += [f"step {step}" for step in STEPS if step not in self._steps(name)]
         if missing:
             raise Refused("not every gate passed on that head", missing)
-        return self._write(replace(item, state=to, head=head, why=why))
+        return self._enter(item, replace(item, state=to, head=head, why=why))
 
     def show(self, name: str) -> dict:
         item = current(self.records, name)

@@ -2,7 +2,7 @@
 JSON answer on standard output.
 
     tick.py begin                    go, wait, end or leave
-    tick.py declare --kind <kind> --item <id> --seconds <n>
+    tick.py declare --kind <kind> --item <id> --seconds <n>     declared, refused or leave
     tick.py finish [--busy] [--assignable] [--unassigned]       wait, exit or leave
     tick.py wait --seconds <n>       done, waiting or leave
     each with --nonce <n> --token <t>
@@ -27,10 +27,13 @@ from commands.view import LedgerView  # noqa: E402
 from effects.run import runner_of  # noqa: E402
 from ledger import lease as L  # noqa: E402
 from ledger.records import Record  # noqa: E402
+from fleet.verdicts import ARTIFACTS  # noqa: E402
+from gates.items import Items, Refused  # noqa: E402
 from obligations.named import named  # noqa: E402
 from supervisor import children, exits, facts, lead, ticks  # noqa: E402
 from supervisor.blocked import blocked, due, parts, stopped  # noqa: E402
 from supervisor.handover import REQUEST  # noqa: E402
+from supervisor.limits import changed  # noqa: E402
 from supervisor.plan import READ, told  # noqa: E402
 from supervisor.machine import boot_id  # noqa: E402
 from supervisor.preflight import UNREADABLE, check  # noqa: E402
@@ -39,7 +42,7 @@ from supervisor.sessions import Sessions  # noqa: E402
 from supervisor.state import State  # noqa: E402
 from supervisor.tokens import main_problem  # noqa: E402
 
-UNREACHABLE = "unreachable"
+UNREACHABLE, MARK, DECLARED = "unreachable", "tick-mark", "declared"
 _RETRY_S, _POLL_S = 60, 5
 # Below what one call of a shell tool may last.
 _LONGEST_WAIT_S = 540
@@ -124,6 +127,68 @@ def _plan_due(s: Session, conducts: bool) -> bool:
                          or monotonic() - last["mono"] >= s.constants["reprobe_interval_s"])
 
 
+def _mark(s: Session) -> dict | None:
+    """What the last `begin` or `finish` of this host kept, or None when it cannot be read."""
+    mark = s.state.read(MARK) or {}
+    doing, names = mark.get("doing"), mark.get("names")
+    whole = (mark.get("schema") == 1 and type(mark.get("mono")) in (int, float) and type(mark.get("open")) is bool
+             and isinstance(mark.get("newest"), (str, type(None))) and isinstance(names, list) and all(isinstance(n, str) for n in names)
+             and (doing is None or isinstance(doing, dict) and isinstance(doing.get("item"), str) and type(doing.get("until")) in (int, float)))
+    return mark if whole else None
+
+
+def _since(own: list[Record], mark: dict | None) -> list[str]:
+    """The items that this host did something for since that mark: what is a sign of work to the
+    conductor is what is charged."""
+    at = [n for n, r in enumerate(own) if mark is not None and r.id == mark["newest"]]
+    found = list(mark["names"]) if mark is not None else []
+    for r in own[at[0] + 1:] if at else ():
+        name = str(r.body.get("key")).split("/")[1:2] if r.kind == "snapshot" else [r.body.get("item")]
+        found += [n for n in name if r.kind in ARTIFACTS and not r.opaque and isinstance(n, str)]
+    return found
+
+
+def _charge(s: Session, cut_off: bool) -> list[str]:
+    """Writes what the tick since the mark cost each item that it was for, in equal parts. Gives the
+    items of a snapshot that came after the last tick: they are for the next one."""
+    mark, ledger = _mark(s), s.host.ledger
+    names = _since(ledger.records(ledger.host_id), mark)
+    if mark is None or not mark["open"] or mark.get("boot") != s.boot:
+        return names if mark is not None else []
+    spent, doing = monotonic() - mark["mono"], mark["doing"]
+    if cut_off:
+        # No longer than the supervisor lets it live.
+        most = s.constants["stuck_threshold_s"] + s.constants["supervisor_restart_past_stuck_s"]
+        if doing is not None:
+            most = max(most, doing["until"] - mark["mono"] + s.constants["supervisor_restart_past_declared_s"])
+        spent = min(spent, most)
+    mine = {b["item"]: b["epoch"] for b in _assignments(s, LedgerView(ledger.clone, control_branch=s.config.control_branch))}
+    names = set(names) | ({doing["item"]} if doing is not None and doing["item"] in mine else set())
+    for name in sorted(names & set(mine)):
+        if int(spent / len(names)) > 0:
+            ledger.append("worked", {"item": name, "epoch": mine[name], "seconds": int(spent / len(names))})
+    return []
+
+
+def _set_mark(s: Session, names: list[str], is_open: bool) -> None:
+    own = s.host.ledger.records(s.host.ledger.host_id)
+    s.state.write(MARK, {"schema": 1, "boot": s.boot, "mono": monotonic(), "newest": own[-1].id if own else None, "names": names,
+                         "doing": None, "open": is_open})
+
+
+def _limit(s: Session, assignments: list[dict]) -> None:
+    """Blocks each item that is over a limit. One that cannot be blocked now is tried at the next tick."""
+    try:
+        work = Items(s.home, s.host, s.config)
+    except Refused:
+        return
+    for one in assignments:
+        try:
+            work.limited(one["item"], one["epoch"])
+        except (Refused, ValueError):
+            continue
+
+
 def begin(s: Session) -> dict:
     ready = Probe("pass", "")
     inputs = facts.inputs(s.home, s.host.host_id, s.config.control_branch, run=run_tool, model=lambda: ready,
@@ -145,20 +210,30 @@ def begin(s: Session) -> dict:
     if claimable is not None:
         got["claimed"] = L.claim(s.host.ledger, claimable).value
     view = LedgerView(s.host.ledger.clone, control_branch=s.config.control_branch)
+    got["assignments"], names = _assignments(s, view), _charge(s, cut_off=True)
+    _limit(s, got["assignments"])
+    _set_mark(s, names, is_open=True)
     records = view.with_own(s.host.ledger)          # with one of its own whose push failed
-    got["assignments"], got["asked"] = _assignments(s, view), asked(records, s.host.host_id)
+    got["asked"] = asked(records, s.host.host_id)
     got["blocked"] = _blocked(s, records, view.now())
     got["children"] = _children(s)
     return got
 
 
 def declare(s: Session, kind: str, item: str, seconds: int) -> dict:
-    now = monotonic()
+    now, mark = monotonic(), _mark(s)
+    done = changed(s.host.ledger.records(s.host.host_id))
+    if (s.state.read(DECLARED) or {}).get("changed") == done:
+        return {"state": "refused", "why": "this host brought about nothing new since its last declaration"}
+    s.state.write(DECLARED, {"schema": 1, "changed": done})
+    if mark is not None:
+        s.state.write(MARK, {**mark, "doing": {"item": item, "until": now + seconds}})
     ticks.write(s.state, replace(s.ticks, boot=s.boot or "", doing=ticks.Doing(kind, item, now, now + seconds)))
     return {"state": "declared"}
 
 
 def finish(s: Session, busy: bool, assignable: bool, unassigned: bool) -> dict:
+    _set_mark(s, _charge(s, cut_off=False), is_open=False)
     s.ticks = replace(s.ticks, completed=s.ticks.completed + 1, boot=s.boot or "", mono=monotonic(), assignable=assignable,
                       unassigned=unassigned, doing=None)
     ticks.write(s.state, s.ticks)
@@ -223,7 +298,7 @@ def main(argv: list[str]) -> int:
     else:
         got = wait(session, args.seconds)
     print(json.dumps(got))
-    return 1 if got["state"] in ("leave", "end") else 0
+    return 1 if got["state"] in ("leave", "end", "refused") else 0
 
 
 if __name__ == "__main__":

@@ -18,6 +18,11 @@ may make. The owner reads your `--found` on a telephone, so say in one short lin
 `--owner` for what another host, a service or you can end. A `blocked` item that came to you from
 another host needs `plan` first, and then you can look at it or move it.
 
+An item has limits: `item_attempts_per_state` entries in a state, `cross_platform_fix_rounds` rounds of
+a cell that fails on another platform, and `item_working_clock_s` of work. The scripts count. A `move`
+over one of them is `refused`, and the item is `blocked` for the owner, who alone can raise the
+constant. When it is due, try the same `move` again. So find the cause before you send a fix.
+
 ## `planned`
 
 `SKILL/gates/items.py plan --item <id> --epoch <n>` starts it: the assignment names its iteration,

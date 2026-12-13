@@ -222,27 +222,26 @@ class StateTests(unittest.TestCase):
 class ChangedTests(unittest.TestCase):
     def test_what_a_host_brought_about_and_nothing_else(self):
         life = Life()
-        base = limits.changed(life.rows, WIN)
+        base = limits.changed(life.rows)
         gate = rec("gate", {"item": "i1", "epoch": 1, "gate": "suites", "head": head(1), "result": "fail"})
         done = [gate, rec("closure", {"item": "i1", "finding": "f1", "fix": "x"}), cell(host=WIN, platform="windows", result="fail")]
         seen = {base}
         for row in done:
             life.rows.append(row)
-            seen.add(limits.changed(life.rows, WIN))
-        seen.add(limits.changed(life.to("implementing").rows, WIN))
+            seen.add(limits.changed(life.rows))
+        seen.add(limits.changed(life.to("implementing").rows))
         self.assertEqual(len(seen), 5)
-        now = limits.changed(life.rows, WIN)
+        now = limits.changed(life.rows)
         life.rows += [replace(row, id=f"again{n}") for n, row in enumerate(done)]
         life.to("blocked", from_="implementing").to("implementing")
-        life.rows += [rec("step", {"item": "i1", "epoch": 1, "step": "red", "note": "n"}), rec("worked", {"item": "i1", "epoch": 1, "seconds": 5}),
-                      rec("gate", gate.body, MAC), rec("gate", {**gate.body, "head": head(2)}, MAC), rec("gate", {}, opaque=True)]
-        self.assertEqual(limits.changed(life.rows, WIN), now)
+        life.rows += [rec("step", {"item": "i1", "epoch": 1, "step": "red", "note": "n"}), rec("worked", {"item": "i1", "epoch": 1, "seconds": 5}), rec("gate", {}, opaque=True)]
+        self.assertEqual(limits.changed(life.rows), now)
 
     def test_another_result_or_head_is_a_change(self):
         gate = {"item": "i1", "epoch": 1, "gate": "suites", "head": head(1), "result": "fail"}
         rows = [rec("gate", gate)]
         for more in ({"result": "pass"}, {"head": head(2)}, {"gate": "lint"}, {"item": "i2"}):
-            self.assertNotEqual(limits.changed(rows, WIN), limits.changed([*rows, rec("gate", {**gate, **more})], WIN), more)
+            self.assertNotEqual(limits.changed(rows), limits.changed([*rows, rec("gate", {**gate, **more})]), more)
 
 
 if __name__ == "__main__":
