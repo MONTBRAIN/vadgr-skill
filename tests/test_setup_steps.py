@@ -203,7 +203,7 @@ class FullRunTests(StepsCase):
         other.append("canary", {"commit": bad, "result": "taken", "date": "2026-12-13T12:00:00Z"})
         other.append("canary", {"commit": bad, "result": "bad", "why": "x"})
         other.push()
-        discard(self.home / "revival")           # a host that never ran a pair
+        discard(self.home / "supervisor")        # a host that never ran a pair
         self.run_setup()
         self.assertEqual(PairStore(self.home, SkillClone(self.skill)).read().installed, good)
 
