@@ -396,6 +396,16 @@ class PatchTests(PatchCase):
         self.call(how="--check")
         self.assertEqual([b["hash"] == "" for b in self.bodies("judgement", "product-unread") if b["told"]], [False, True])
 
+    def test_an_issue_that_is_tried_again_keeps_its_text(self):
+        self.made = "failed"
+        for answer, seconds in (("502", 0), ("503", 3600), ("504", 3700)):
+            with self.after(seconds), mock.patch.object(assign, "shipped", mock.Mock(side_effect=ValueError(answer))), \
+                    mock.patch.object(assign, "github_time", lambda api: datetime(2027, 1, 10 + seconds // 3700, tzinfo=timezone.utc)):
+                self.lease(holds=True, mono=1000.0 + seconds)
+                self.call(how="--check")
+        self.assertEqual((len(self.texts), len(set(self.texts))), (2, 1))
+        self.assertIn("ORG/vadgr: 503", self.texts[0])
+
     def test_one_reading_between_begins_the_hour_again(self):
         for seconds, repos in ((0, ["ORG/vadgr"]), (3000, []), (3700, ["ORG/vadgr"]), (7000, ["ORG/vadgr"])):
             with self.after(seconds), self.without(*repos):

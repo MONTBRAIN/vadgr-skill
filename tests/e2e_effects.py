@@ -132,7 +132,7 @@ def worker(home: Path, branch: str, host: str) -> dict:
         "review_none": look("submit-review", number="206", head=pull["head"]["sha"], host="vadgr-none-01", gate="code-review",
                             findings="0", model="claude-fable-5-2"),
         "comment_none": look("comment", number="206", body="no such comment"),
-        "issue_none": look("issue", label="vadgr-escalation", title="x", body="x"),
+        "issue_none": look("issue", label="vadgr-escalation", assignee="-", title="x", body="x"),
         "no_repository": KINDS["comment"].look(t, {"repo": "MONTBRAIN/no-such", "number": "1", "body": "x"}).state,
     }
     out["state_of_206"] = pull["state"]
