@@ -24,7 +24,7 @@ def answer(code: int, out="", why="") -> Call:
 
 
 def fixed(call: Call):
-    return lambda args, timeout_s: call
+    return lambda args, timeout_s, cwd=None: call
 
 
 TAILNET = {"BackendState": "Running",
@@ -174,6 +174,30 @@ class AgentTests(unittest.TestCase):
     def test_absent_and_late(self):
         for call in (ABSENT, LATE):
             self.assertEqual(P.agent(fixed(call)), P.Probe("fail", call.why))
+
+
+class FableTests(unittest.TestCase):
+    NO, OFF = "this login gets no answer from Fable", "this login cannot use Fable"
+
+    def test_exactly_one_fable_model_passes(self):
+        for used, why in (({"claude-fable-5-2": {}}, ""), ({"claude-opus-5-5": {}}, self.OFF), ({}, self.OFF),
+                          ({"claude-fable-5-2": {}, "claude-haiku-5-5": {}}, self.OFF), ({"claude-fable-5-2 x": {}}, self.OFF)):
+            got = P.fable(fixed(answer(0, {"is_error": False, "modelUsage": used})))
+            self.assertEqual(got, P.Probe("fail" if why else "pass", why), used)
+
+    def test_no_answer_is_not_a_login_that_cannot(self):
+        good = {"is_error": False, "modelUsage": {"claude-fable-5-2": {}}}
+        for call in (answer(0, "text"), answer(0, []), answer(0, {"is_error": False}), answer(0, {**good, "modelUsage": []}),
+                     answer(0, {**good, "is_error": True}), answer(1, good), answer(0, {"modelUsage": good["modelUsage"]})):
+            self.assertEqual(P.fable(fixed(call)), P.Probe("fail", self.NO), call)
+        for call in (ABSENT, LATE):
+            self.assertEqual(P.fable(fixed(call)), P.Probe("fail", call.why))
+
+    def test_it_asks_the_alias_with_no_tool_and_keeps_no_session(self):
+        seen = []
+        P.fable(lambda args, timeout_s, cwd=None: (seen.append((args, cwd)), ABSENT)[1], "/empty")
+        self.assertEqual(seen, [(["claude", "-p", "Answer with the one word: ready", "--model", "fable", "--output-format", "json",
+                                  "--no-session-persistence", "--strict-mcp-config", "--tools", ""], "/empty")])
 
 
 class FakeAdb:

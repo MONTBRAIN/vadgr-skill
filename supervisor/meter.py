@@ -1,5 +1,5 @@
-"""The status line of the sessions: it keeps the cost that the agent itself reports, at
-every message. It never fails a status line, so it prints something and
+"""The status line of the sessions: it keeps the cost that the agent itself reports, and where
+its transcript is, at every message. It never fails a status line, so it prints something and
 exits 0 whatever it reads.
 
     Claude Code gives the session's state on standard input.
@@ -34,7 +34,9 @@ def main(argv: list[str]) -> int:
         session, usd = obj["session_id"], obj["cost"]["total_cost_usd"]
         if not SESSION.match(session) or not is_usd(usd):
             raise ValueError
-        State(home).write(f"{FOLDER}/{session}", {"schema": 1, "session": session, "usd": usd})
+        at = obj.get("transcript_path")
+        State(home).write(f"{FOLDER}/{session}", {"schema": 1, "session": session, "usd": usd,
+                                                  "transcript": at if isinstance(at, str) else ""})
         print(f"vadgr ${usd:.2f}")
     except (ValueError, KeyError, TypeError, OSError, RecursionError):
         print("vadgr")

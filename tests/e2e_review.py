@@ -1,7 +1,7 @@
 """Live e2e: the planning gates on clones of the real documents and
 the real product, and a real background session that reads SKILL.md, reviews a design with
-planted faults and gives its findings. The child runs the cheapest model under an
-allow-list of tools. The forks and the ledger are local; nothing is pushed to GitHub. It
+planted faults and gives its findings. The child runs on Fable, as a review does, under an
+allow-list of tools, and one more runs the cheapest model, whose review does not count. The forks and the ledger are local; nothing is pushed to GitHub. It
 stops and removes exactly the sessions of its own folder.
 
     python tests/e2e_review.py --evidence <dir> --phase <n> --iteration <n>
@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -25,6 +26,7 @@ sys.path.insert(0, str(SKILL))
 
 from commands.clones import remove_tree  # noqa: E402
 from commands.machine_lock import host_platform  # noqa: E402
+from commands import probes  # noqa: E402
 from commands.probes import run_tool  # noqa: E402
 from effects.hook import settings  # noqa: E402
 from ledger import lease as L  # noqa: E402
@@ -37,7 +39,7 @@ from supervisor.children import Children  # noqa: E402
 from supervisor.loop import Supervisor  # noqa: E402
 from supervisor.preflight import Verdict  # noqa: E402
 from supervisor.process import Clone, Config, write_config  # noqa: E402
-from supervisor.sessions import Entry, Sessions  # noqa: E402
+from supervisor.sessions import REVIEW, Entry, Sessions  # noqa: E402
 from tests.pair_world import head  # noqa: E402
 
 DOCS, PRODUCT = "https://github.com/MONTBRAIN/vadgr-docs.git", "https://github.com/MONTBRAIN/vadgr.git"
@@ -83,10 +85,13 @@ A test that `lookup` returns a stored answer.
 
 
 class Reviewer(AgentCli):
-    """The real prompt, with the cheapest model and an allow-list in place of no permissions."""
+    """The real prompt and options of a review, and an allow-list in place of no permissions."""
 
-    def start(self, prompt, cwd):
-        call = self._run(["claude", "--bg", "--model", "haiku", "--permission-mode", "manual", "--strict-mcp-config",
+    model = "fable"
+
+    def start(self, prompt, cwd, more=()):
+        more = [self.model if one == "fable" else one for one in more]
+        call = self._run(["claude", "--bg", *more, "--permission-mode", "manual", "--strict-mcp-config",
                           "--allowedTools", "Bash", "PowerShell", "Read", "Glob", "Grep", "Write", "Skill", "--", prompt], 120, cwd=cwd)
         found = _STARTED.search(call.out)
         return (found.group(1), "") if call.code == 0 and found else (None, call.why or "no id")
@@ -213,6 +218,11 @@ def main(evidence: Path) -> int:
              and all(g["result"] == "pass" for g in good.values()) and moved["exit"] == 0)
 
         unreviewed = move("implementing", first)
+        can, cannot = probes.fable(run_tool, str(work)), probes.fable(
+            lambda args, *a, **kw: run_tool(["haiku" if one == "fable" else one for one in args], *a, **kw), str(work))
+        cell("E2E-RV0 the question of setup", "this login can use Fable, and an answer of another model is told from none",
+             {"fable": asdict(can), "another": asdict(cannot)},
+             can == probes.Probe("pass", "") and cannot == probes.Probe("fail", "this login cannot use Fable"))
 
         def reviewed(limit_s: float) -> tuple[dict, str, float]:
             t0, asked = time.monotonic(), call("gates/review.py", "ask", "--gate", "design-review", "--key", key, "--duration", "900")
@@ -228,6 +238,17 @@ def main(evidence: Path) -> int:
                 time.sleep(3)
             return got, brief, round(time.monotonic() - t0)
 
+        cli.model = "haiku"
+        other, _, seconds = reviewed(1500)
+        cli.model = "fable"
+        (over,) = [json.loads(p.read_text(encoding="utf-8")) for p in (home / "supervisor" / "child-outcomes").iterdir()]
+        cell("E2E-RV1b a review that another model wrote", "its outcome names the model that answered, it is asked again, and "
+             "nothing of it is recorded",
+             {"outcome": over, "taken": other, "seconds": seconds},
+             over["state"] == "ended" and len(over["models"]) == 1 and "haiku" in over["models"][0] and other["result"] == "again"
+             and over["models"][0] in other["why"] and not any(r.kind in ("gate", "finding") and r.body.get("gate") == "design-review"
+                                                               for r in ledger.records(HOST)))
+
         tries, report = [], {}
         while len(tries) < 2 and report.get("result") != "pass":
             report, brief, seconds = reviewed(1500)
@@ -235,12 +256,13 @@ def main(evidence: Path) -> int:
         found = [r.body for r in ledger.records(HOST) if r.kind == "finding"]
         text = " ".join(f"{f['title']} {f['where']} {f['detail']}" for f in found).lower()
         planted = {"one value for two facts": "none" in text, "the endpoint that nothing gives": "answer-vault" in text}
-        cell("E2E-RV2 a fresh session reviews", "a real session with no context of the author reads the head, answers every "
-             "question and finds the planted faults",
-             {"tries": tries, "planted": planted, "findings": [{k: f[k] for k in ("kind", "title", "where", "observed", "on_demand")}
+        by = [r.body["model"] for r in ledger.records(HOST) if r.kind == "gate" and r.body.get("gate") == "design-review"]
+        cell("E2E-RV2 a fresh session reviews", "a real session on Fable with no context of the author reads the head, answers "
+             "every question and finds the planted faults, and the record names the model",
+             {"tries": tries, "by": by, "planted": planted, "findings": [{k: f[k] for k in ("kind", "title", "where", "observed", "on_demand")}
                                                                for f in found],
               "the author is named in the brief": TOKEN in brief, "before": unreviewed.get("missing")},
-             report.get("result") == "pass" and all(planted.values()) and TOKEN not in brief
+             report.get("result") == "pass" and by == [report["model"]] and by[0].startswith("claude-fable-") and all(planted.values()) and TOKEN not in brief
              and unreviewed["exit"] == 1 and "design-review" in unreviewed["missing"])
 
         held = move("implementing", first)
@@ -254,10 +276,10 @@ def main(evidence: Path) -> int:
         closed = [call("gates/review.py", "close", "--key", key, "--finding", f["finding"], "--fix", fixed)["result"] for f in found]
         unseen = move("implementing", fixed)
         cell("E2E-RV3 closed, and not yet reviewed", "with a finding open nothing moves; the fix closes it, and the head of the fix "
-             "has no review of its own",
+             "has no review of its own, nor the owner's",
              {"held": held.get("missing"), "closed": closed, "unseen": unseen.get("missing")},
-             bool(found) and held["missing"] == [f"finding {f['finding']}" for f in found] and set(closed) == {"done"}
-             and unseen["missing"] == ["design-review"])
+             bool(found) and held["missing"] == ["owner-design", *(f"finding {f['finding']}" for f in found)] and set(closed) == {"done"}
+             and unseen["missing"] == ["design-review", "owner-design"])
 
         second, again, tries2 = {}, "", []
         while len(tries2) < 2 and second.get("result") != "pass":
@@ -268,10 +290,26 @@ def main(evidence: Path) -> int:
             call("gates/review.py", "close", "--key", key, "--finding", one, "--reply", "The fixture is a probe and is not built.")
         went = move("implementing", fixed)
         cell("E2E-RV4 the fixed head", "a second fresh session is told how each finding closed and reviews the new head; with "
-             "nothing open the item moves to implementing",
+             "nothing open the item waits for the owner's review alone",
              {"tries": tries2, "new_findings": len(more), "told": [f["finding"] in again for f in found], "moved": went},
-             second.get("result") == "pass" and all(f["finding"] in again for f in found) and went["exit"] == 0
-             and went["state"] == "implementing")
+             second.get("result") == "pass" and all(f["finding"] in again for f in found) and went["missing"] == ["owner-design"])
+
+        sid, why = cli.start("Use the Agent tool once to find which files are in this folder. With no such tool, answer only NOAGENT.",
+                             str(folder), REVIEW)
+        helped, t0 = None, time.monotonic()
+        while helped is None and time.monotonic() - t0 < 300:
+            time.sleep(5)
+            row = next((r for r in cli.listing() or [] if r.id == sid), None)
+            helped = row if row is not None and row.state == "done" else None
+        at = Path((supervisor.state.read(f"cost/{helped.session_id}") or {"transcript": ""})["transcript"]) if helped else None
+        said = at.read_text(encoding="utf-8") if at is not None and at.is_file() else ""
+        rows = [c for line in said.splitlines() for m in [json.loads(line)] if m.get("type") == "assistant"
+                for c in m["message"]["content"]]
+        cell("E2E-RV6 no helper", "a session with the options of a review has no tool that starts another agent",
+             {"why": why, "texts": [c["text"][:80] for c in rows if c["type"] == "text"], "tools": [c["name"] for c in rows
+                                                                                                    if c["type"] == "tool_use"],
+              "helpers": at is not None and at.with_suffix("").joinpath("subagents").exists()},
+             any("NOAGENT" in c.get("text", "") for c in rows) and not at.with_suffix("").joinpath("subagents").exists())
 
         cell("E2E-RV5 nothing is left", "the trees of the reviews are gone, the worktree of the item is as its author left it, and "
              "no session of another folder was touched",
@@ -298,7 +336,7 @@ def main(evidence: Path) -> int:
         text = text.replace(json.dumps(os.path.expanduser("~"))[1:-1], "<user>").replace(Path.home().as_posix(), "<user>")
         (out / "results.json").write_text(text + "\n", encoding="utf-8", newline=chr(10))
         print(run_id, "removed" if removed else "SESSIONS LEFT", flush=True)
-    return 0 if len(cells) == 5 and all(c["result"] == "pass" for c in cells) and removed else 1
+    return 0 if len(cells) == 8 and all(c["result"] == "pass" for c in cells) and removed else 1
 
 
 if __name__ == "__main__":

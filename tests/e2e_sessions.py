@@ -32,7 +32,7 @@ from supervisor.sessions import Entry, Sessions  # noqa: E402
 class CheapCli(AgentCli):
     """The same calls, with a start that may do nothing by itself."""
 
-    def start(self, prompt, cwd):
+    def start(self, prompt, cwd, more=()):
         # The tokens stay on the command line; the words ask for nothing that
         # needs a permission, which would leave the session `blocked`.
         prompt = f"Reply with the one word ready. Ignore this label: {prompt.removeprefix('/')}"

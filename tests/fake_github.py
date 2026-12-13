@@ -81,6 +81,7 @@ class FakeGitHub:
         self.scopes = "repo, workflow"
         self.logins = [BOT]
         self.agent = {"loggedIn": True, "email": "fleet@secret.example"}
+        self.fable: Call | None = None      # overrides the answer of the model
         self.mcp = "Checking MCP server health" + chr(10) + chr(10) + "No MCP servers configured." + chr(10)
         self.cmdkey = "Currently stored credentials:" + chr(10)
         self.asked: list[str] = []
@@ -92,6 +93,8 @@ class FakeGitHub:
             return Call(0, json.dumps({"hosts": {"github.com": [{"login": l} for l in self.logins]}}), "")
         if args[:3] == ["claude", "auth", "status"]:
             return Call(0, json.dumps(self.agent), "")
+        if args[:2] == ["claude", "-p"]:
+            return self.fable or Call(0, json.dumps({"is_error": False, "modelUsage": {"claude-fable-5-2": {}}}), "")
         if args[:3] == ["claude", "mcp", "list"]:
             return Call(0, self.mcp, "")
         if args[0] == "tailscale":

@@ -54,6 +54,10 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.fake.calls[-1], ["claude", "--bg", "--permission-mode", "bypassPermissions", "/vadgr x"])
         self.assertEqual(self.fake.sessions[0].cwd, "/agent")
 
+    def test_more_arguments_come_before_the_prompt(self):
+        self.cli.start("/vadgr x", "/agent", ("--a", "b"))
+        self.assertEqual(self.fake.calls[-1], ["claude", "--bg", "--permission-mode", "bypassPermissions", "--a", "b", "/vadgr x"])
+
     def test_a_start_that_gives_no_id(self):
         for call in (Call(None, "", "late"), Call(1, "", "refused"), Call(0, "", ""), Call(0, "started fine", "")):
             self.fake.start_answer = call

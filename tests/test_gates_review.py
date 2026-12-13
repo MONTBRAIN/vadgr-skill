@@ -47,13 +47,17 @@ class ReviewCase(PlanCase):
         self.assertEqual((code, got["result"]), (0, "asked"), got)
         return got["review"]
 
-    def said(self, rid, findings=(), state="ended", gate="design-review", **kw):
+    def anew(self):
+        """No try of this head is counted."""
+        self.state.remove(f"reviews-again/design-review-{self.head}-0")
+
+    def said(self, rid, findings=(), state="ended", gate="design-review", models=("claude-fable-5-2",), **kw):
         """What the supervisor and the child leave in their files."""
         self.state.write(f"{children.ANSWERS}/{rid}", {"schema": 1, "state": "started", "why": "", "token": CHILD})
         body = {"schema": 1, "head": self.head, "answers": {n: f"I read {n}." for n in review.questions(gate)}, "findings": findings}
         self.state.write_text(f"{children.FINDINGS}/{CHILD}", json.dumps({**body, **kw}))
         if state:
-            self.state.write(f"{children.OUTCOMES}/{CHILD}", {"schema": 1, "state": state})
+            self.state.write(f"{children.OUTCOMES}/{CHILD}", {"schema": 1, "state": state, "models": models and list(models)})
 
     def finding(self, **kw):
         return {"kind": "read", "title": "an unnamed seam", "where": "design/x.md:12", "detail": "It separates nothing.",
@@ -163,7 +167,7 @@ class TakeTests(ReviewCase):
         self.said(rid, state=None)
 
         def child(*a):
-            self.state.write(f"{children.OUTCOMES}/{CHILD}", {"schema": 1, "state": "ended"})
+            self.state.write(f"{children.OUTCOMES}/{CHILD}", {"schema": 1, "state": "ended", "models": ["claude-fable-5-2"]})
         with mock.patch.object(review.tokens, "child", child):
             self.assertEqual(self.take(rid)[1]["result"], "pass")
 
@@ -178,9 +182,102 @@ class TakeTests(ReviewCase):
             rid = self.ask()
             self.said(rid, **kw)
             got = self.take(rid)[1]
-            self.assertEqual(got["result"], "again", (n, got))
+            self.assertEqual(got["result"], "blocked" if n % 3 == 2 else "again", (n, got))
             self.assertEqual(self.take(rid)[1]["result"], "error")            # it is gone
+            if n % 3 == 2:
+                self.anew()
         self.assertEqual((self.records_of("gate"), self.records_of("finding")), ([], []))
+
+    def test_the_record_and_the_answer_name_the_model(self):
+        rid = self.ask()
+        self.said(rid, [self.finding()])
+        code, got = self.take(rid)
+        self.assertEqual((code, got["model"], got["gate"], len(got["findings"])), (0, "claude-fable-5-2", "design-review", 1))
+        self.assertEqual([g["model"] for g in self.records_of("gate")], ["claude-fable-5-2"])
+
+    def test_a_review_that_another_model_wrote_is_asked_again(self):
+        for n, models in enumerate((("claude-opus-5-5",), ("claude-fable-5-2", "claude-opus-5-5"), ("claude-fable-5-1", "claude-fable-5-2"),
+                                    ("claude-fable-5-2 x",), ("x-claude-fable-5-2",), ("claude-fable-5-2\n",), ())):
+            rid = self.ask()
+            self.said(rid, [self.finding()], models=models)
+            code, got = self.take(rid)
+            self.assertEqual((code, got["result"]), (1, "blocked" if n % 3 == 2 else "again"), models)
+            self.assertTrue(all(repr(m) in got["why"] for m in models), got)
+            if n % 3 == 2:
+                self.anew()
+        self.assertEqual((self.records_of("gate"), self.records_of("finding")), ([], []))
+
+    def test_a_review_whose_model_cannot_be_read_is_blocked_and_gone(self):
+        for more in ({"models": None}, {}, {"models": "claude-fable-5-2"}, {"models": [5]}):
+            rid = self.ask()
+            self.said(rid)
+            self.state.write(f"{children.OUTCOMES}/{CHILD}", {"schema": 1, "state": "ended", **more})
+            code, got = self.take(rid)
+            self.assertEqual((code, got["result"]), (1, "blocked"), more)
+            self.assertEqual(self.take(rid)[1]["result"], "error")            # it is gone
+            self.assertEqual(self.asked_again()[1]["result"], "blocked")      # a new one would not be read either
+            self.anew()
+        self.assertEqual(self.records_of("gate"), [])
+
+    def asked_again(self):
+        return self.review("ask", "--gate", "design-review", "--key", self.key, "--duration", "900")
+
+    def test_the_third_that_is_no_review_is_blocked_and_a_good_one_counts_anew(self):
+        def bad():
+            rid = self.ask()
+            self.said(rid, state="overdue")
+            return self.take(rid)[1]
+        self.assertEqual([bad()["result"] for _ in range(2)], ["again", "again"])
+        self.reviewed()
+        self.assertEqual([bad()["result"] for _ in range(2)], ["again", "again"])
+        last = bad()
+        self.assertEqual(last["result"], "blocked")
+        self.assertIn("overdue", last["why"])
+        before = len(list(self.state.path(children.REQUESTS).iterdir()))
+        code, got = self.asked_again()
+        self.assertEqual((code, got["result"]), (1, "blocked"))
+        self.assertIn("3 reviews", got["why"])
+        self.assertEqual(len(list(self.state.path(children.REQUESTS).iterdir())), before)        # no session is paid
+
+    def test_after_the_block_there_is_one_more_each_day(self):
+        self.clock = 1_000_000.0
+        with mock.patch.object(review, "time", lambda: self.clock):
+            for _ in range(3):
+                rid = self.ask()
+                self.said(rid, state="overdue")
+                self.take(rid)
+            self.clock += 86_399
+            self.assertEqual(self.asked_again()[1]["result"], "blocked")
+            self.clock += 1
+            rid = self.ask()
+            self.said(rid, state="overdue")
+            self.assertEqual(self.take(rid)[1]["result"], "blocked")
+            self.assertEqual(self.asked_again()[1]["result"], "blocked")
+            self.clock -= 500_000                            # the clock of this host went back
+            rid = self.ask()
+            self.said(rid)
+            self.assertEqual(self.take(rid)[1]["result"], "pass")
+            self.assertEqual(self.asked_again()[1]["result"], "asked")
+
+    def test_a_count_that_cannot_be_read_is_none(self):
+        for odd in ({"count": "x", "at": 0}, {"count": None}, {}, {"count": 5, "at": "x"}):
+            self.state.write(f"reviews-again/design-review-{self.head}-0", {"schema": 1, **odd})
+            rid = self.ask()
+            self.said(rid, state="overdue")
+            self.assertEqual(self.take(rid)[1]["result"], "again", odd)
+
+    def test_the_tries_of_another_head_are_its_own(self):
+        for n in range(4):
+            rid = self.ask()
+            self.said(rid, state="overdue")
+            self.assertEqual(self.take(rid)[1]["result"], "again", n)
+            if n == 1:
+                self.head = self.write({"more.md": "x"})
+
+    def test_how_it_ended_is_said_before_the_model(self):
+        rid = self.ask()
+        self.said(rid, state="overdue", models=None)
+        self.assertEqual(self.take(rid)[1]["result"], "again")
 
     def test_one_that_is_no_text_of_json(self):
         rid = self.ask()
@@ -188,8 +285,8 @@ class TakeTests(ReviewCase):
         self.state.write_text(f"{children.FINDINGS}/{CHILD}", "It looks good to me.")
         self.assertEqual(self.take(rid)[1]["result"], "again")
 
-    def test_a_child_that_was_refused_or_failed(self):
-        for state in ("refused", "failed"):
+    def test_a_child_that_never_ran_is_no_try(self):
+        for state in ("refused", "failed") * 3:
             rid = self.ask()
             self.state.write(f"{children.ANSWERS}/{rid}", {"schema": 1, "state": state, "why": "no", "token": ""})
             self.assertEqual(self.take(rid)[1]["result"], "again", state)

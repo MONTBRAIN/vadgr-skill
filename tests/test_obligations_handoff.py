@@ -511,7 +511,7 @@ class RequestTests(HandoffCase):
         state.write(f"{children.ANSWERS}/{rid}", {"schema": 1, "state": "started", "why": "", "token": child})
         state.write_text(f"{children.FINDINGS}/{child}", json.dumps({
             "schema": 1, "head": self.head, "answers": {n: "I read it." for n in review.questions("code-review")}, "findings": []}))
-        state.write(f"{children.OUTCOMES}/{child}", {"schema": 1, "state": "ended"})
+        state.write(f"{children.OUTCOMES}/{child}", {"schema": 1, "state": "ended", "models": ["claude-fable-5-2"]})
         self.assertEqual(self.mac.call(review, "take", "--review", rid)[1]["result"], "pass")
         (one,) = [r.body for r in self.mac.ledger.records(MAC) if r.kind == "gate"]
         self.assertEqual((one["gate"], one["head"], one["epoch"]), ("code-review", self.head, 4))
@@ -519,7 +519,9 @@ class RequestTests(HandoffCase):
 
     def test_another_gate_or_another_head_answers_no_review(self):
         self.request()
-        for body in ({"gate": "ci", "head": self.head}, {"gate": "code-review", "head": "f" * 40}):
+        model = {"model": "claude-fable-5-2"}
+        for body in ({"gate": "ci", "head": self.head, **model}, {"gate": "code-review", "head": "f" * 40, **model},
+                     {"gate": "code-review", "head": self.head}, {"gate": "code-review", "head": self.head, "model": "claude-opus-5-5"}):
             self.mac.ledger.append("gate", {"item": "item-1", "epoch": 4, "result": "pass", "why": "", **body})
         self.mac.ledger.push()
         self.assertEqual([r["what"] for r in self.mac.open()], ["code-review"])
@@ -547,7 +549,7 @@ class RequestTests(HandoffCase):
         self.assertEqual(self.mac.call(review, "take", "--review", rid)[1]["result"], "live")
         state, child = State(self.mac.home), "c" * 32
         state.write(f"{children.ANSWERS}/{rid}", {"schema": 1, "state": "started", "why": "", "token": child})
-        state.write(f"{children.OUTCOMES}/{child}", {"schema": 1, "state": "ended"})
+        state.write(f"{children.OUTCOMES}/{child}", {"schema": 1, "state": "ended", "models": ["claude-fable-5-2"]})
         self.assertEqual(self.mac.call(review, "take", "--review", rid)[1]["result"], "error")
 
 

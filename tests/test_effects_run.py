@@ -96,9 +96,34 @@ class AuthorityTests(HostCase):
 
     def test_a_review_names_this_host(self):
         self.assign()
+        self.reviewed()
         for host, ok in ((HOST, True), (OTHER, False)):
-            fields = {"repo": REPO, "number": "5", "head": "h", "host": host, "body": "b"}
-            self.assertEqual(self.why("submit-review", fields) is None, ok)
+            self.assertEqual(self.why("submit-review", {**self.REVIEW, "host": host}) is None, ok)
+
+    REVIEW = {"repo": REPO, "number": "5", "head": "h", "host": HOST, "gate": "design-review", "findings": "2", "model": "claude-fable-5-2"}
+
+    def reviewed(self, by=None, **more):
+        ledger = by or self.mine
+        ledger.append("gate", {"item": "item-1", "epoch": 3, "gate": "design-review", "head": "h", "result": "pass",
+                               "why": "2 findings", "model": "claude-fable-5-2", **more})
+        ledger.push()
+
+    def test_a_review_says_what_this_hosts_record_of_it_says(self):
+        self.assign()
+        self.assertIn("record", self.why("submit-review", self.REVIEW))
+        self.reviewed(by=self.joined(OTHER))
+        self.assertIsNotNone(self.why("submit-review", self.REVIEW))
+        self.reviewed()
+        self.assertIsNone(self.why("submit-review", self.REVIEW))
+        for field, value in (("head", "g"), ("gate", "code-review"), ("findings", "0"), ("model", "claude-fable-5-1")):
+            self.assertIsNotNone(self.why("submit-review", {**self.REVIEW, field: value}), field)
+        self.reviewed(item="item-2", why="0 findings")
+        self.assertIsNotNone(self.why("submit-review", {**self.REVIEW, "findings": "0"}))       # of another item
+        self.reviewed(why="0 findings")
+        self.assertIsNone(self.why("submit-review", {**self.REVIEW, "findings": "0"}))          # the newest one counts
+        self.assertIsNotNone(self.why("submit-review", self.REVIEW))
+        self.reviewed(why="0 findings", result="fail")
+        self.assertIsNotNone(self.why("submit-review", {**self.REVIEW, "findings": "0"}))       # it was no pass
 
     def test_an_escalation_is_an_issue_in_the_home_repository_and_nothing_else(self):
         good = {"repo": DOCS, "label": "vadgr-escalation", "title": "t", "body": "b"}

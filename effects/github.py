@@ -8,6 +8,7 @@ from typing import Any, Callable
 
 from effects.kind import Found, Kind, key
 from ledger.records import is_host_id
+from verify.verdict import MODEL
 
 _REPO = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*$")
 _NUMBER = re.compile(r"^[1-9][0-9]*$")
@@ -15,6 +16,8 @@ _BRANCH = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]*$")
 _COMMIT = re.compile(r"\A[0-9a-f]{40}\Z")
 _LOGIN = re.compile(r"\A[A-Za-z0-9](?:[A-Za-z0-9_-]{0,38})\Z")      # managed users carry an underscore
 _LABEL = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.:-]{0,49}\Z")
+_REVIEWS = ("design-review", "code-review")
+_COUNT = re.compile(r"\A(0|[1-9][0-9]{0,2})\Z")
 _PAGE, _PAGES = 100, 20
 # Never the target of a host, at any level.
 _FORBIDDEN = {"master", "main", "control", "ledger"}
@@ -43,6 +46,12 @@ def _checked(fields: dict) -> None:
         raise ValueError(f"{fields['label']!r} is not a label")
     if "host" in fields and not is_host_id(fields["host"]):
         raise ValueError(f"{fields['host']!r} is not a host id")
+    if "gate" in fields and fields["gate"] not in _REVIEWS:
+        raise ValueError(f"{fields['gate']!r} is not a review")
+    if "findings" in fields and not _COUNT.match(fields["findings"]):
+        raise ValueError(f"{fields['findings']!r} is not a count of findings")
+    if "model" in fields and not MODEL.fullmatch(fields["model"]):
+        raise ValueError(f"{fields['model']!r} is not a Fable model")
     branch = fields.get("branch")
     if branch is not None and (not _BRANCH.match(branch) or ".." in branch or branch in _FORBIDDEN
                                or branch.startswith("owner/")):
@@ -153,14 +162,15 @@ def _closed_look(what: str) -> Callable[[Any, dict], Found]:
     return look
 
 
-def _signature(f: dict) -> str:
-    return f"reviewing host: {f['host']}"
+def _said(f: dict) -> str:
+    """Fixed words, since a finding can name a private document and the pull request is public."""
+    return f"{f['gate']}: {f['findings']} findings\n\nreviewing host: {f['host']}\nmodel: {f['model']}"
 
 
 def _review_look(tools, f: dict) -> Found:
     for r in _rows(tools, f"repos/{f['repo']}/pulls/{f['number']}/reviews"):
         state, commit, body = _text(r, "state"), _text(r, "commit_id"), _text(r, "body")
-        if state == "COMMENTED" and commit == f["head"] and body.rstrip().splitlines()[-1:] == [_signature(f)]:
+        if state == "COMMENTED" and commit == f["head"] and _same(body.rstrip(), _said(f)):
             return _done()
     return _ABSENT
 
@@ -205,9 +215,9 @@ GITHUB: dict[str, Kind] = {k.name: k for k in (
           lambda t, f: _api("PATCH", f"repos/{f['repo']}/pulls/{f['number']}", f"title={f['title']}", f"body={f['body']}")),
     _kind("close-pull-request", ("repo", "number"), _closed_look("pulls"),
           lambda t, f: _api("PATCH", f"repos/{f['repo']}/pulls/{f['number']}", "state=closed")),
-    _kind("submit-review", ("repo", "number", "head", "host", "body"), _review_look,
+    _kind("submit-review", ("repo", "number", "head", "host", "gate", "findings", "model"), _review_look,
           lambda t, f: _api("POST", f"repos/{f['repo']}/pulls/{f['number']}/reviews", "event=COMMENT",
-                            f"commit_id={f['head']}", f"body={f['body']}\n\n{_signature(f)}")),
+                            f"commit_id={f['head']}", f"body={_said(f)}")),
     _kind("comment", ("repo", "number", "body"),
           _marker_look("comment", lambda f: f"repos/{f['repo']}/issues/{f['number']}/comments"),
           lambda t, f: _api("POST", f"repos/{f['repo']}/issues/{f['number']}/comments", f"body={_marked('comment', f)}")),
