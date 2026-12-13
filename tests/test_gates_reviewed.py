@@ -2,7 +2,9 @@ import contextlib
 import io
 import json
 import unittest
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from tests.test_effects_run import HOST, REPO
@@ -15,7 +17,9 @@ from gates import delivery, items, review, reviewed
 from gates.findings import still_open
 from ledger.records import Record
 from verify.checks import COMMITS
-from verify.verdict import Verdict, dump
+from verify.judge import verdict_file
+from verify.review import FINDINGS, Outcome
+from verify.verdict import Verdict, dump, read
 
 APP, NOW = 77, "2026-12-13T12:00:00Z"
 EARLY, OLD = "1" * 40, "2" * 40
@@ -81,9 +85,10 @@ class ReviewedCase(DeliveryCase):
             "artifacts": [{"name": "verdict", "created_at": at, "expired": gone, "workflow_run": {"id": run}} for run, at, gone in rows]}
 
     def verdict(self, run, reasons=(("diff", "src/x.txt", "It is wrong."),), **kw):
-        doc = {"schema": 1, "repositories": {"vadgr": REPO, "docs": DOCS_REPO}, "repo": "vadgr", "head": self.head, "cause": None,
-               "summary": summary(), "reasons": [list(r) for r in reasons], **kw}
-        self.files[str(run)] = json.dumps(doc)
+        """As the workflow writes it, with what a test puts in place of its parts."""
+        of = SimpleNamespace(repositories={"vadgr": REPO, "docs": DOCS_REPO}, repo=REPO, head=self.head)
+        doc = json.loads(verdict_file(of, Outcome(read(summary()), None, tuple(reasons))))
+        self.files[str(run)] = json.dumps({**doc, **kw})
 
     def tool(self, args, timeout_s, cwd=None):
         self.calls.append(args)
@@ -140,9 +145,10 @@ class CheckTests(ReviewedCase):
             self.assertEqual((got["result"], got["why"]), ("error", "no review yet"), rows)
 
     def test_with_no_review_app_there_is_no_answer(self):
-        self.runs(self.head, self.check("pass"))
         self.api.answers[f"repos/{REPO}/rules/branches/main"] = []
-        self.assertEqual(self.result("review"), "error")
+        for row in (self.check("pass"), {**self.check("pass"), "app": None}):
+            self.runs(self.head, row)
+            self.says("error", "the rules name no review app")
 
     def test_the_cap_of_the_day(self):
         self.runs(self.head)
@@ -204,6 +210,20 @@ class EarlierTests(ReviewedCase):
         self.says("error", "no review yet")
         self.assertEqual(self.found(), [])
 
+    def test_the_time_of_the_checks_orders_them_and_not_the_commits(self):
+        self.commits(EARLY, OLD, self.head)
+        self.runs(EARLY, self.check(sha=EARLY, at="2026-12-13T09:00:00Z", number=1))
+        self.runs(OLD, self.check("pass", sha=OLD, at="2026-12-13T08:00:00Z", number=2))
+        self.runs(self.head)
+        self.assertEqual(self.result("review"), "refused")
+
+    def test_the_heads_own_fail_is_copied_when_an_older_head_passed_after_it(self):
+        self.commits(EARLY, self.head)
+        self.runs(EARLY, self.check("pass", sha=EARLY, at="2026-12-13T11:00:00Z"))
+        self.runs(self.head, self.check())
+        self.says("refused", "fail on diff")
+        self.assertEqual([f["head"] for f in self.found()], [self.head])
+
     def test_its_findings_are_pushed_also_when_the_head_cannot_be_read(self):
         self.commits(EARLY, self.head)
         self.runs(EARLY, self.check(sha=EARLY))
@@ -213,7 +233,7 @@ class EarlierTests(ReviewedCase):
 
     def test_an_earlier_check_that_does_not_read_is_passed_over(self):
         self.commits(EARLY, self.head)
-        self.runs(EARLY, self.check(sha=EARLY, summary="x"), self.check(sha=EARLY, status="queued"))
+        self.runs(EARLY, self.check(sha=EARLY, summary="x"), self.check(sha=EARLY, status="queued"), {**self.check(sha=EARLY), "id": "5"})
         self.runs(self.head)
         self.says("error", "no review yet")
 
@@ -254,7 +274,7 @@ class ReasonsTests(ReviewedCase):
     def test_only_the_file_of_this_check_is_taken(self):
         self.artifacts(*((n, "2026-12-13T09:58:00Z", False) for n in (1, 2, 3, 4, 5)))
         self.verdict(1, head=OLD)
-        self.verdict(2, repo="docs")
+        self.verdict(2, repo=DOCS_REPO)
         self.verdict(3, summary=summary(manifest="f" * 64))
         self.files["4"] = "{"
         self.verdict(5, reasons=[("diff", "right", "r")])
@@ -269,6 +289,12 @@ class ReasonsTests(ReviewedCase):
         self.gate("review")
         self.assertEqual([c[3] for c in self.calls], ["2"])
 
+    def test_no_more_than_the_workflow_writes_goes_to_the_ledger(self):
+        self.artifacts((9, "2026-12-13T09:58:00Z", False))
+        self.verdict(9, reasons=[("diff", "p" * 5000, "r")] * (FINDINGS + 1))
+        self.gate("review")
+        self.assertEqual((len(self.found()), {len(f["where"]) for f in self.found()}), (FINDINGS, {4000}))
+
     def test_gone_reasons_are_one_finding(self):
         for rows in ((), ((9, "2026-12-13T09:58:00Z", True),)):
             self.artifacts(*rows)
@@ -280,11 +306,13 @@ class ReasonsTests(ReviewedCase):
 
     def test_a_reason_of_another_shape_counts_as_gone(self):
         self.artifacts((9, "2026-12-13T09:58:00Z", False))
-        for reasons in ([], [["diff", "x"]], [["diff", "x", 1]], "x"):
-            self.files["9"] = json.dumps({"repositories": {"vadgr": REPO}, "repo": "vadgr", "head": self.head, "summary": summary(),
-                                          "reasons": reasons})
-            self.gate("review")
-        self.assertEqual([f["detail"] for f in self.found()], ["The review failed on diff, and its reasons are gone."])
+        for n, reasons in enumerate(([], [["diff", "x"]], [["diff", "x", 1]], ["abc"], "x", None), 1):
+            said = summary(manifest=f"{n}" * 64)
+            self.runs(self.head, self.check(summary=said))
+            self.verdict(9, summary=said)
+            self.files["9"] = json.dumps({**json.loads(self.files["9"]), "reasons": reasons})
+            self.says("refused", "fail on diff")
+            self.assertEqual([f["detail"] for f in self.found()], ["The review failed on diff, and its reasons are gone."] * n, reasons)
 
     def test_no_answer_takes_no_reason_away(self):
         self.artifacts((9, "2026-12-13T09:58:00Z", False))
@@ -332,6 +360,25 @@ class FindingTests(ReviewedCase):
         for _ in range(2):
             self.gate("review")
         self.assertEqual((len(self.found()), len(self.calls)), (2, 1))
+
+    def test_what_another_host_copied_is_not_copied_again(self):
+        self.gate("review")
+        theirs = [replace(r, host="vadgr-linux-01") for r in self.mine.records(HOST) if r.kind == "finding"]
+        said = reviewed.newest([self.check()], APP, self.head)
+        self.assertTrue(reviewed.copied(theirs, "item-1", said))
+        self.assertFalse(reviewed.copied(theirs, "item-2", said))
+
+    def test_the_item_does_not_move_while_one_is_open(self):
+        for name in items.REQUIRED[("planned", "designed")]:
+            self.mine.append("gate", {"item": "item-1", "epoch": 4, "gate": name, "head": self.head, "result": "pass", "why": ""})
+        self.mine.push()
+        self.gate("review")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            items.main(["move", "--item", "item-1", "--to", "designed", "--head", self.head, "--nonce", self.nonce, "--token", TOKEN,
+                        "--home", str(self.home)])
+        got = json.loads(out.getvalue())
+        self.assertEqual((got["result"], len(got["missing"])), ("refused", 2), got)
 
     def test_a_copy_that_was_cut_short_is_made_again(self):
         # The first finding is written last, so without it the rest are not all there.
@@ -381,17 +428,17 @@ class StatusTests(ReviewedCase):
         records = self.mine.records(HOST)
         return reviewed.lines(records, today or records[-1].at[:10])
 
-    def record(self, gate, why, result="refused", head="h"):
-        self.mine.append("gate", {"item": "item-1", "epoch": 4, "gate": gate, "head": head, "result": result, "why": why})
+    def record(self, gate, why, result="refused", pr=7, epoch=4):
+        self.mine.append("gate", {"item": "item-1", "epoch": epoch, "gate": gate, "head": "h", "result": result, "why": why, "pr": pr})
 
     def test_what_stands_is_shown(self):
         self.assertEqual(self.lines(), [])
         self.record("review", "fail on diff")
         self.record("review-docs", "cap")
         self.record("ci", "not green: x")
-        self.assertEqual(self.lines(), ["review item-1 fail on diff", "review-docs item-1 cap"])
+        self.assertEqual(self.lines(), ["review item-1 #7 fail on diff", "review-docs item-1 #7 cap"])
         self.record("review", "", "pass")
-        self.assertEqual(self.lines(), ["review-docs item-1 cap"])
+        self.assertEqual(self.lines(), ["review-docs item-1 #7 cap"])
 
     def test_an_error_and_the_cap_are_of_their_day(self):
         self.record("review", "error: time")
@@ -399,7 +446,28 @@ class StatusTests(ReviewedCase):
         self.assertEqual(len(self.lines()), 2)
         self.assertEqual(self.lines("2099-01-01"), [])
         self.record("review", "fail on diff")
-        self.assertEqual(self.lines("2099-01-01"), ["review item-1 fail on diff"])
+        self.assertEqual(self.lines("2099-01-01"), ["review item-1 #7 fail on diff"])
+
+    def test_each_pull_request_of_the_documents_has_its_own_line(self):
+        self.record("review-docs", "fail on diff", pr=3)
+        self.record("review-docs", "", "pass", pr=4)
+        self.assertEqual(self.lines(), ["review-docs item-1 #3 fail on diff"])
+
+    def test_the_pull_request_of_an_earlier_epoch_shows_none(self):
+        self.record("review", "fail on diff", epoch=3)
+        self.assertEqual(self.lines(), [])
+
+    def test_the_newest_record_of_every_host_counts(self):
+        self.record("review", "fail on diff")
+        records = self.mine.records(HOST)
+        last = replace(records[-1], host="vadgr-linux-01", at="2098-01-01T00:00:00Z", body={**records[-1].body, "result": "pass", "why": ""})
+        self.assertEqual(reviewed.lines([last, *records], "2098-01-01"), [])
+        self.assertEqual(len(reviewed.lines([replace(last, at="2020-01-01T00:00:00Z"), *records], "2098-01-01")), 1)
+
+    def test_an_item_that_cannot_be_read_hides_no_fail(self):
+        self.record("review", "fail on diff")
+        self.mine.append("item", {"item": "item-1", "epoch": "x"})
+        self.assertEqual(self.lines(), ["review item-1 #7 fail on diff"])
 
     def test_a_merged_item_shows_none(self):
         self.record("review", "fail on diff")
@@ -412,18 +480,18 @@ class StatusScreenTests(unittest.TestCase):
         at, rows = THEN.strftime("%Y-%m-%dT%H:%M:%SZ"), []
         for n in range(1, count + 1):
             item = items.Item(f"item-{n}", 4, "proving", "h", "", "", 1, 14, REPO, "0.9.9").body()
-            gate = {"item": f"item-{n}", "epoch": 4, "gate": "review", "head": "h", "result": "refused", "why": "error: time"}
+            gate = {"item": f"item-{n}", "epoch": 4, "gate": "review", "head": "h", "result": "refused", "why": "error: time", "pr": 7}
             rows += [Record(f"i{n}", "vadgr-win-01", "item", at, item), Record(f"g{n}", "vadgr-win-01", "gate", at, gate)]
         return lines(FakeView(records={"vadgr-win-01": rows}))
 
     def test_the_lines_are_below_the_hosts_and_need_no_owner(self):
         shown = self.shown(1)
         self.assertFalse([line for line in shown if line.startswith("NEEDS YOU")])
-        self.assertGreater(shown.index("review item-1 error: time"), next(n for n, line in enumerate(shown) if line.startswith("win-01")))
+        self.assertGreater(shown.index("review item-1 #7 error: time"), next(n for n, line in enumerate(shown) if line.startswith("win-01")))
 
     def test_many_leave_room_for_the_hosts(self):
         bare, shown = self.shown(0), self.shown(9)
         reviews = [line for line in shown if "review" in line]
-        self.assertEqual(reviews, ["review item-1 error: time", "review item-2 error: time", "+7 reviews"])
+        self.assertEqual(reviews, ["review item-1 #7 error: time", "review item-2 #7 error: time", "+7 reviews"])
         # The records give their host an age, so only the names of the other lines are compared.
         self.assertEqual([line.split()[0] for line in shown if line not in reviews], [line.split()[0] for line in bare])
