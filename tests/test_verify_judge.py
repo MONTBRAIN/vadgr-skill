@@ -46,7 +46,18 @@ class JudgeFileTests(unittest.TestCase):
         v = read(got.pop("summary"))
         self.assertEqual((v.verdict, v.model, v.manifest), ("pass", MODEL, self.digest))
         self.assertEqual(got, {"schema": 1, "repositories": self.m.repositories, "repo": self.m.repo, "head": self.m.head,
-                               "cause": None, "reasons": []})
+                               "cause": None, "reasons": [], "usd": None})
+
+    def test_the_cost_is_the_tools_also_of_an_error(self):
+        result = json.dumps({"manifest": self.digest, "verdict": "pass", "findings": []})
+        for usd, want in ((1.25, 1.25), (0, 0), (-1, None), (True, None), ("1", None), (float("nan"), None), (float("inf"), None),
+                          (10 ** 400, None), ("absent", None)):
+            with self.subTest(usd=str(usd)[:9]):
+                self.assertEqual(self.judged({**self.good, "out": envelope(result, total_cost_usd=usd)})["usd"], want)
+        got = self.judged({**self.good, "out": envelope("no review", total_cost_usd=2)})
+        self.assertEqual((read(got["summary"]).verdict, got["usd"]), ("error", 2))
+        self.assertIsNone(self.judged({**self.good, "cause": "time", "out": None})["usd"])
+        self.assertIsNone(self.judged({**self.good, "out": "[1"})["usd"])
 
     def test_a_fail_keeps_its_reasons_out_of_the_summary(self):
         row = {"on": "diff", "path": "a.py", "reason": "a private reason"}
