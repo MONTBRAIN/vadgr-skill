@@ -27,7 +27,7 @@ from verify.review import CAUSES
 from verify.verdict import read
 
 CHECK = re.compile(r"repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/check-runs")
-_KEYS = {"schema", "repositories", "repo", "head", "cause", "summary", "reasons"}
+_KEYS = {"schema", "repositories", "repo", "head", "cause", "summary", "reasons", "usd"}
 
 
 def post(data: bytes, sha256: str, env: Mapping[str, str]) -> str:

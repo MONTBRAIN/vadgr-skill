@@ -14,6 +14,7 @@ from commands.level import ceiling_words  # noqa: E402
 from commands.view import Halt  # noqa: E402
 from gates.lessons import still_open  # noqa: E402
 from gates.reviewed import lines as review_lines  # noqa: E402
+from supervisor import hosted  # noqa: E402
 from ledger.control import CEILING, ceiling_of  # noqa: E402
 from ledger.records import Record  # noqa: E402
 from ledger.lease import newest, place  # noqa: E402
@@ -87,14 +88,16 @@ def _spent(records: list[Record]) -> tuple[str, float, float] | None:
     return None
 
 
-def _spend_line(spent: list[tuple[str, float, float] | None]) -> str | None:
+def _spend_line(spent: list[tuple[str, float, float] | None], reviews: float = 0.0) -> str | None:
+    """The hosts and the reviews together, against the hosts' ceilings: the reviews run on another login."""
     known = [s for s in spent if s is not None]
     if not known:
         return None
     today = max(day for day, _, _ in known)
     ceiling = max(c for _, _, c in known)
     total = sum(usd for day, usd, _ in known if day == today)
-    return f"spend ${total:.0f}/${sum(s[2] if s is not None else ceiling for s in spent):.0f} today"
+    line = f"spend ${total + reviews:.0f}/${sum(s[2] if s is not None else ceiling for s in spent):.0f} today"
+    return line + (f", ${reviews:.0f} reviews" if reviews else "")
 
 
 def _end_text(days: int | None) -> str:
@@ -125,8 +128,8 @@ def gather(view) -> Status:
     # The brake of the newest record; "-" says the oracle has never computed one.
     ceiling = f"{ceiling_words(ceiling_of(view.control_text(CEILING)))}, {shown(newest(view.all_records()))}"
     return Status(view.halted(), hosts, needs + [line for _, line in ends] + _fleet_says(view, host_map), stops,
-                  _spend_line(spent), phone, ceiling, f"lessons open: {len(still_open(view.all_records()))}",
-                  review_lines(view.all_records(), now.strftime("%Y-%m-%d")))
+                  _spend_line(spent, hosted.reviews_usd(view.all_records(), now.strftime("%Y-%m-%d"))), phone, ceiling, f"lessons open: {len(still_open(view.all_records()))}",
+                  hosted.lines(view.all_records()) + review_lines(view.all_records(), now.strftime("%Y-%m-%d")))
 
 
 def _phone_says(view, host_map: dict, now) -> tuple[list[str], str | None]:

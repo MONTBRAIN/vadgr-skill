@@ -92,8 +92,8 @@ def reasons_cell(home: Path) -> dict:
     verdict = Verdict("fail", "claude-fable-5-2", "0" * 64, "1" * 64, "2" * 64, ("diff",))
     check = reviewed.Said("0" * 40, row["created_at"], 1, "fail", dump(verdict), verdict)
     with mock.patch.object(reviewed, "_ARTIFACT", name), mock.patch.object(delivery, "run_tool", tool):
-        why = reviewed.reasons(delivery.api_of(), lambda run, folder: Delivery._download(repo, run, folder), home, repo, repo, check)
-    missing = Delivery._download(repo, row["workflow_run"]["id"], home)      # that run has no artifact named verdict
+        why = reviewed.reasons(delivery.api_of(), lambda run, folder: delivery.download(repo, run, folder), home, repo, repo, check)
+    missing = delivery.download(repo, row["workflow_run"]["id"], home)      # that run has no artifact named verdict
     observed = {"repository": repo, "artifact": name, "run": row["workflow_run"]["id"], "downloads": seen, "reasons": why,
                 "a_name_the_run_does_not_have": missing, "left_in_the_home": len(list(home.iterdir()))}
     observed["holds"] = bool(seen) and all(s["exit"] == 0 and s["files"] and s["under_home"] for s in seen) and why is None \

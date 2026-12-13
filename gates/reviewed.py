@@ -78,7 +78,7 @@ def standing(rows: dict[str, list], app: int, now: Said | None) -> list[Said]:
 
 # -- the reasons ------------------------------------------------------------------------
 
-def _rows(api: Any, docs: str, since: str, until: str) -> list[dict]:
+def artifacts(api: Any, docs: str, since: str, until: str) -> list[dict]:
     """The artifacts of verdicts made between two times; the list is newest first."""
     found: list[dict] = []
     for page in range(1, PAGES + 1):
@@ -90,6 +90,17 @@ def _rows(api: Any, docs: str, since: str, until: str) -> list[dict]:
         if len(rows) < PAGE or rows[-1]["created_at"] < since:
             return found
     raise ValueError("the list of verdicts is too long")
+
+
+def verdict_text(download: Callable[[int, Path], bool], home: Path, run: int) -> str | None:
+    """The verdict file of a run, None when its artifact holds none; a ValueError for no answer."""
+    with tempfile.TemporaryDirectory(dir=home, prefix="verdict-") as folder:
+        if not download(run, Path(folder)):
+            raise ValueError("a verdict could not be downloaded")
+        try:
+            return (Path(folder) / "verdict.json").read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return None
 
 
 def _taken(text: str, full: str, said: Said) -> list[list[str]] | None:
@@ -109,18 +120,12 @@ def _taken(text: str, full: str, said: Said) -> list[list[str]] | None:
 def reasons(api: Any, download: Callable[[int, Path], bool], home: Path, docs: str, full: str, said: Said) -> list[list[str]] | None:
     """None when no verdict file of that check is left. No answer is a ValueError, never None."""
     since = (datetime.strptime(said.at, _FORM) - _BEFORE).strftime(_FORM)
-    for row in _rows(api, docs, since, said.at):
+    for row in artifacts(api, docs, since, said.at):
         run = row.get("workflow_run")
         if row.get("expired") is not False or not isinstance(run, dict) or type(run.get("id")) is not int:
             continue
-        with tempfile.TemporaryDirectory(dir=home, prefix="verdict-") as folder:
-            if not download(run["id"], Path(folder)):
-                raise ValueError("a verdict could not be downloaded")
-            try:
-                text = (Path(folder) / "verdict.json").read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                continue
-        taken = _taken(text, full, said)
+        text = verdict_text(download, home, run["id"])
+        taken = _taken(text, full, said) if text is not None else None
         if taken is not None:
             return taken
     return None
