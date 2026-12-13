@@ -68,7 +68,8 @@ class Found(NamedTuple):
 def used_today(ask: Callable, docs: str, branch: str, day: str) -> int:
     """How many inputs runs of the documents' own default branch uploaded since the day began.
     GitHub lists artifacts newest first; a first page in another order ends the reading, since the
-    pages stop at the first with none of today. One whose run is gone is counted."""
+    pages stop at the first with none of today, or at the last they may ask. One whose run is gone is
+    counted."""
     count = 0
     for page in range(1, PAGES + 1):
         path = f"repos/{docs}/actions/artifacts?name={INPUT}&per_page={PAGE}&page={page}"
@@ -84,11 +85,15 @@ def used_today(ask: Callable, docs: str, branch: str, day: str) -> int:
         count += sum(1 for run in today if not run or (
             run.get("head_branch") == branch and run.get("head_repository_id") == run.get("repository_id")))
         if len(rows) < PAGE or not today:
-            return count
-    raise ValueError(f"the list of artifacts has more than {PAGES} pages of today")
+            break
+    return count
 
 
 class ReviewJob(Job):
+    def __init__(self, rec: Recorder, docs: str, day: str):
+        super().__init__(rec, docs)
+        self.day = day
+
     def stopped(self) -> str:
         """Why the owner's files allow no review now, or ""."""
         tree = self.commit_tree(self.docs, head(self.rec.ask, self.docs, CONTROL))
@@ -160,10 +165,13 @@ class ReviewJob(Job):
         commits = self.holds_tip(full, pull.number, pull.head, tip)
         evidence = self.evidence(pull, kind[0])
         base, at = self.listed(full, tip), self.listed(full, pull.head)
+        # Neither digest holds these files, so compute would take a pass that never saw them.
+        if kind[0] != "evidence" and any(path.startswith(EVIDENCE) for path in _changed(base, at)):
+            raise NotOwed(f"it changes {EVIDENCE}, which only an evidence pull request may")
         diff = checks.diff_digest(base.files, at.files)
         seen = checks.evidence_digest(evidence[2].files, evidence[3]) if evidence else checks.evidence_digest({}, "")
         rows = {c["sha"]: self.runs(full, c["sha"]) for c in commits}
-        why = review.owed(rows, app, pull.head, diff, seen, self.constants["review_error_retries"])
+        why = review.owed(rows, app, pull.head, diff, seen, self.constants["review_error_retries"], self.day)
         if why:
             raise NotOwed(why)
         return Found(pull, name, base, at, evidence, diff, seen)
@@ -175,7 +183,7 @@ class ReviewJob(Job):
         full = found.pull.repo
         out = [("rules", path, full, None, found.base) for path in sorted(self.constants["policy_documents"].get(found.name, []))
                if path in found.base.files]
-        if found.evidence and full != self.docs:
+        if found.evidence:
             runbook = f"E2E/{FOLDER.fullmatch(found.evidence[3]).group(1)}/e2e.md"
             out += [("runbook", runbook, full, None, found.head)] if runbook in found.head.files else []
         out += [("diff", path, full, found.base, found.head) for path in _changed(found.base, found.head)
@@ -230,13 +238,13 @@ def fetch(env: Mapping[str, str], store: Path, asked: Path, now: str, get: Calla
         return None
     if not _RUN_ID.fullmatch(env.get("GITHUB_RUN_ID") or "") or int(env["GITHUB_RUN_ID"]) == 0:
         raise ValueError("GITHUB_RUN_ID is not a whole number above 0")
-    job = ReviewJob(rec, env["GITHUB_REPOSITORY"])
+    job = ReviewJob(rec, env["GITHUB_REPOSITORY"], now[:10])
     job.control()
     why = job.stopped()
     if why:
         say(f"no review: {why}")
         return None
-    used, cap = used_today(rec.ask, job.docs, job.branch[job.docs], now[:10]), job.constants["review_daily_cap"]
+    used, cap = used_today(rec.ask, job.docs, job.branch[job.docs], job.day), job.constants["review_daily_cap"]
     if used >= cap:
         say(f"no review: {used} inputs today, and the cap is {cap}")
         return None

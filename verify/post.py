@@ -6,7 +6,7 @@ whether the documents' tip moved: the verifying job takes the check only over th
 derives itself. The check shows fixed words, the model and the hashes, and never a reason.
 
     python -B -m verify.post --verdict FILE --sha SHA256
-        exit 0: posted, or not the run's first attempt; exit 1: the hash, the file or GitHub refused
+        exit 1 when the attempt, the hash, the file or GitHub refused
 """
 
 from __future__ import annotations
@@ -59,9 +59,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sha", required=True)
     args = parser.parse_args(argv)
     env = {"GITHUB_RUN_ATTEMPT": os.environ.get("GITHUB_RUN_ATTEMPT", "")}
-    if not first_attempt(env):
-        print("nothing posted: not the run's first attempt", file=sys.stderr)
-        return 0
     try:
         print(f"posted: {post(args.verdict.read_bytes(), args.sha, env)}")
     except (OSError, ValueError) as exc:

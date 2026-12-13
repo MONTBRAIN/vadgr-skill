@@ -834,6 +834,8 @@ class _Walk:
                 raise _Unfit(f"{s}: an interpreter as data, which a tool could run")
             if any(r.lower() in _RUNS_TEXT for r in names):
                 raise _Unfit(f"{s}: runs text, as data")
+            if any(_name(r) == CLAUDE[0] for r in names):
+                raise _Unfit(f"{s}: the review's tool as data, which a tool could run")
             if any(r in ("source", ".") for r in _readings(s, forms=False)):
                 # The file sourced may follow as the next word, or as a later value of this one.
                 if k + 1 < len(items) and self.reaches(items[k + 1], folder):

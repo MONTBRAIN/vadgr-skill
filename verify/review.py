@@ -141,12 +141,17 @@ def read(data: bytes, digest: str) -> Manifest:
 
 # -- whether a head needs a review --------------------------------------------------------------
 
-def owed(rows: dict[str, list], app: int, head: str, diff: str, evidence: str, retries: int) -> str:
+def _newest_last(run: dict) -> tuple:
+    return str(run.get("completed_at")), run["id"] if type(run.get("id")) is int else 0
+
+
+def owed(rows: dict[str, list], app: int, head: str, diff: str, evidence: str, retries: int, day: str) -> str:
     """Why the head is owed no review, or "" when it is. `rows` holds the check runs of each commit of
-    the pull request. A summary that does not read is an error on the head and nothing elsewhere."""
+    the pull request. A summary that does not read is an error on the head and nothing elsewhere. The
+    errors of the day count: what the tool's host or account caused has passed by the next one."""
     last, errors = None, 0
     for commit, runs in rows.items():
-        for run in sorted(checks.reviews(runs, app, commit), key=lambda r: (str(r.get("completed_at")), str(r.get("id")))):
+        for run in sorted(checks.reviews(runs, app, commit), key=_newest_last):
             output = run.get("output")
             try:
                 v = summary_of(output.get("summary") if isinstance(output, dict) else None)
@@ -157,11 +162,11 @@ def owed(rows: dict[str, list], app: int, head: str, diff: str, evidence: str, r
                 return f"an earlier fail on {' and '.join(v.on)} still holds"
             if commit == head:
                 same = v is None or (v.diff, v.evidence) == (diff, evidence)
-                errors += same and (v is None or v.verdict == "error")
+                errors += same and (v is None or v.verdict == "error") and str(run.get("completed_at"))[:10] >= day
                 last = v
     if last is not None and last.verdict == "pass" and (last.diff, last.evidence) == (diff, evidence):
         return "it has its pass"
-    return f"{errors} errors over the same input" if errors >= retries else ""
+    return f"{errors} errors today over the same input" if errors >= retries else ""
 
 
 # -- the prompt ---------------------------------------------------------------------------------
@@ -176,6 +181,7 @@ Fail the change only for a defect that must stop the merge:
 - code that gives a wrong result, loses data, hangs or crashes in a case that can happen;
 - a check, a test, a gate or a permission made weaker without the change saying why;
 - a credential or private data in the change or in the evidence;
+- a file of the change shown as not text that the change runs or imports;
 - a test that cannot fail, or a claim in the change that the change itself shows to be false;
 - a broken rule of the repository, where the rule is among the files;
 {evidence}Do not report style, taste, a missing extra, or a doubt that you cannot show from the text. Each reason says the case and its wrong result.
@@ -199,16 +205,12 @@ def _lines(text: str) -> list[str]:
 
 
 def _text(side: Side | None, stored: Callable[[str], bytes]) -> str | None:
-    """A side's text, "" for no side, None when it is not UTF-8 text."""
+    """A side's text, "" for no side, None when it holds a NUL byte. A byte that is not UTF-8 is shown
+    by its number: a program in another encoding still runs, so it is never hidden."""
     if side is None:
         return ""
     data = stored(side.sha256)
-    if b"\0" in data:
-        return None
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError:
-        return None
+    return None if b"\0" in data else data.decode("utf-8", "backslashreplace")
 
 
 def _ended(lines) -> str:
