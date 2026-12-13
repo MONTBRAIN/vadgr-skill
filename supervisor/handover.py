@@ -177,7 +177,7 @@ class Pin:
     def limit(self) -> None:
         """The failed-start limit, on a pair that never completed a tick here. The launcher alone comes
         back from a canary, since it has the count."""
-        if self._running is None or self._flag.counts(self._running):
+        if self._running is None or self._flag.of(self._running) is not None:
             return
         previous = self._store.previous()
         if previous is not None:

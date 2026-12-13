@@ -396,7 +396,8 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
             return verdict
 
         alone = Alone(ledger, view, store, clone, running, silent=renewal.silent, passes=lambda: last == [0],
-                      date=lambda: github_time(api), window_s=values["observer_takeover_window_s"], monotonic=time.monotonic)
+                      date=lambda: github_time(api), window_s=values["observer_takeover_window_s"],
+                      canary_s=values["canary_window_s"], monotonic=time.monotonic)
         cannot = Cannot(ledger, stale_s=values["stale_limit_s"], now=facts.now, monotonic=time.monotonic)
 
         def ticked() -> bool:
@@ -433,7 +434,7 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
             starts.completed_tick()
             pin.prove()
 
-        result = Result(flag, store, running, ledger, prove=prove, raise_it=raise_it, date=lambda: github_time(api),
+        result = Result(flag, store, running, ledger, records=view.all_records, prove=prove, raise_it=raise_it, date=lambda: github_time(api),
                         window_s=values["canary_window_s"], interval_s=values["lease_renewal_interval_s"], monotonic=time.monotonic)
         oracle = oracle_chore(home, api, ledger, judging, view, led.holds, lambda: values, raise_it)
         hosted = hosted_chore(home, api, ledger, judging, led.holds, lambda: values, record, raise_it)

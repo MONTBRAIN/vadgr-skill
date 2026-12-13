@@ -146,18 +146,18 @@ class BinderTests(SkillCase):
 
     def test_one_that_died_with_it_has_the_time_to_come_back_and_say_it_is_bad(self):
         # Three failed starts, each after a hang and a firing.
-        for word in ("dead", "hiding"):
+        for word, host, other in (("dead", "linux", MAC), ("hiding", "macos", LINUX)):
             commit = self.merged(word)
             self.verdicts = of()
             self.bind()
             before = len(self.bound())
-            self.verdicts = of(linux=word)
+            self.verdicts = of(**{host: word})
             self.bind()
             self.bind(6299)
             self.assertEqual(len(self.bound()), before, word)
             self.bind(120)
-            self.assertEqual(self.bound()[before:], [(commit, MAC)], word)
-            self.canary(MAC, commit, "passed")
+            self.assertEqual(self.bound()[before:], [(commit, other)], word)
+            self.canary(other, commit, "passed")
 
     def test_the_time_of_a_dead_one_begins_again_when_it_was_back(self):
         self.bind()
