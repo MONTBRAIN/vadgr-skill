@@ -49,6 +49,9 @@ class SkillFileTests(unittest.TestCase):
         for flag in set(re.findall(r"(--[a-z][a-z-]+)", self.text)):
             self.assertIn(flag, helps)
 
+    def test_what_is_blocked_is_run_again_only_when_it_is_due(self):
+        self.assertIn("in `blocked` that is `due`", " ".join(self.text.split()))
+
     def test_it_sends_a_session_to_what_is_blocked_first(self):
         text = " ".join(self.text.split())
         self.assertIn("items.py look --item <id>", text)

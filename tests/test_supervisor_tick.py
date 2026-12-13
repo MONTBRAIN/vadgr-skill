@@ -173,19 +173,24 @@ class BeginTests(TickCase):
             self.mine.append("item", {"item": "item-1", "epoch": 3, "state": "blocked", "head": "", "from": "planned", "why": "no phone",
                                       "phase": 0, "iteration": 14, "repo": REPO, "minor": "0.9.9"})
 
+    def waits(self):
+        return [(row["item"], row["cell"], row["due"]) for row in self.call("begin")[1]["blocked"]]
+
     def test_what_is_blocked_is_looked_at_again_after_the_interval(self):
         interval = DEFAULT_CONSTANTS["reprobe_interval_s"]
         self.assertEqual(self.call("begin")[1]["blocked"], [])
         self.blocked_since(interval - 60)
-        self.assertEqual(self.call("begin")[1]["blocked"], [])
+        self.assertEqual(self.waits(), [("item-1", "", False)])
+        self.blocked_since(interval + 5)
+        self.assertEqual(self.waits(), [("item-1", "", True)])
 
     def test_a_block_whose_push_failed_is_there_and_so_is_a_look(self):
         # Neither record is pushed: this host reads its own from its own clone.
         self.blocked_since(DEFAULT_CONSTANTS["reprobe_interval_s"] + 5)
         row, = self.call("begin")[1]["blocked"]
-        self.assertEqual((row["item"], row["cell"], row["why"], row["owner"]), ("item-1", "", "no phone", ""))
+        self.assertEqual((row["item"], row["cell"], row["why"], row["owner"], row["due"]), ("item-1", "", "no phone", "", True))
         self.mine.append("look", {"item": "item-1", "epoch": 3, "cell": "", "found": "still none", "owner": "phone"})
-        self.assertEqual(self.call("begin")[1]["blocked"], [])
+        self.assertEqual(self.waits(), [("item-1", "", False)])
 
     def test_a_part_that_it_blocked_is_no_next_action(self):
         qualified, me = "q" * 64, self.mine.host_id
@@ -198,10 +203,24 @@ class BeginTests(TickCase):
                                   "artifact": "", "definitions": {"A1": "d"}})          # its push can have failed
         self.assertEqual([(a["left"], a["blocked"]) for a in self.call("begin")[1]["asked"]], [(["B"], ["A"])])
 
+    def test_the_holder_sees_what_it_blocked_though_another_host_was_asked(self):
+        # The holder runs the parts of its platform too, and another host of it can be the one that is asked.
+        qualified = "q" * 64
+        self.mine.append("obligation", {"item": "item-1", "epoch": 3, "head": "a" * 40, "qualified": qualified, "what": "cells",
+                                        "host": OTHER, "platform": "windows", "parts": ["A"], "repo": REPO, "branch": "b", "why": "w"})
+        self.mine.append("cell", {"item": "item-1", "epoch": 3, "platform": "windows", "head": "a" * 40, "qualified": qualified, "part": "A",
+                                  "cells": {"A1": {"result": "blocked", "observed": "no phone", "evidence": []}}, "result": "blocked",
+                                  "artifact": "", "definitions": {"A1": "d"}})
+        self.mine.push()
+        got = self.call("begin")[1]
+        self.assertEqual((got["asked"], self.waits()), ([], [("item-1", "A1", False)]))
+        # What stops this host does not stop the one that was asked.
+        self.assertEqual([(a["left"], a["blocked"]) for a in tick.asked(tick.LedgerView(self.mine.clone).all_records(), OTHER)], [(["A"], [])])
+
     def test_a_request_to_retry_makes_no_look_come_sooner(self):
         self.blocked_since(60)
         self.mine.append("retry-requested", {"target": "item-1"})
-        self.assertEqual(self.call("begin")[1]["blocked"], [])
+        self.assertEqual(self.waits(), [("item-1", "", False)])
 
     def test_the_children_and_how_each_ended(self):
         self.entry("child", kind="review", item="item-1", duration_s=60)

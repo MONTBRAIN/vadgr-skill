@@ -89,6 +89,11 @@ class OwesTests(unittest.TestCase):
                             ("merged", False), ("released", False), ("closed", False), ("blocked", False)):
             self.assertEqual(self.owes(self.assigned(), self.item(state)), want, state)
 
+    def test_a_blocked_item_is_not_owed_whatever_is_open_of_it(self):
+        found = rec("finding", {"item": "item-1", "finding": "f1", "title": "t", "where": "w", "detail": "d"}, MAC)
+        for state, want in (("blocked", False), ("implementing", True), ("ready", True)):
+            self.assertEqual(self.owes(self.assigned(), self.item(state), found), want, state)
+
     def test_one_that_is_assigned_and_not_planned(self):
         self.assertTrue(self.owes(self.assigned()))
 

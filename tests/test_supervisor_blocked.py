@@ -107,7 +107,7 @@ class BlockedTests(unittest.TestCase):
 
     def test_a_result_with_no_blocked_cell_is_no_blocked_part(self):
         for cells in (mixed(A1="pass"), {"A1": 5}, {"A1": {"result": 5}}):
-            self.assertEqual(B.parts([assigned(), item(), ask(), cell("A", "blocked", rows=cells)]), {}, cells)
+            self.assertEqual(B.parts([assigned(), item(), ask(definitions={"A": {"A1": "d"}}), cell("A", "blocked", rows=cells)]), {}, cells)
 
     def test_the_oldest_look_is_first(self):
         found = self.rows(assigned(), stuck(age_s=60), assigned("i2"), item("i2", "blocked", age_s=900), assigned("i3"), item("i3", "blocked", age_s=300))
