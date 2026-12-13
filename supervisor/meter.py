@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import re
 import sys
 from pathlib import Path
@@ -23,7 +22,7 @@ SESSION = re.compile(r"\A[0-9a-f-]{36}\Z")
 
 
 def is_usd(value: object) -> bool:
-    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+    return type(value) in (int, float) and 0 <= value <= sys.float_info.max
 
 
 def main(argv: list[str]) -> int:
