@@ -178,7 +178,7 @@ class TakeTests(ReviewCase):
             rid = self.ask()
             self.said(rid, **kw)
             got = self.take(rid)[1]
-            self.assertEqual(got["result"], "again", (n, got))
+            self.assertEqual(got["result"], "blocked" if n % 3 == 2 else "again", (n, got))
             self.assertEqual(self.take(rid)[1]["result"], "error")            # it is gone
         self.assertEqual((self.records_of("gate"), self.records_of("finding")), ([], []))
 
@@ -190,12 +190,12 @@ class TakeTests(ReviewCase):
         self.assertEqual([g["model"] for g in self.records_of("gate")], ["claude-fable-5-2"])
 
     def test_a_review_that_another_model_wrote_is_asked_again(self):
-        for models in (("claude-opus-5-5",), ("claude-fable-5-2", "claude-opus-5-5"), ("claude-fable-5-1", "claude-fable-5-2"),
-                       ("claude-fable-5-2 x",), ("x-claude-fable-5-2",), ("claude-fable-5-2\n",), ()):
+        for n, models in enumerate((("claude-opus-5-5",), ("claude-fable-5-2", "claude-opus-5-5"), ("claude-fable-5-1", "claude-fable-5-2"),
+                                    ("claude-fable-5-2 x",), ("x-claude-fable-5-2",), ("claude-fable-5-2\n",), ())):
             rid = self.ask()
             self.said(rid, [self.finding()], models=models)
             code, got = self.take(rid)
-            self.assertEqual((code, got["result"]), (1, "again"), models)
+            self.assertEqual((code, got["result"]), (1, "blocked" if n % 3 == 2 else "again"), models)
             self.assertTrue(all(repr(m) in got["why"] for m in models), got)
         self.assertEqual((self.records_of("gate"), self.records_of("finding")), ([], []))
 
@@ -208,6 +208,27 @@ class TakeTests(ReviewCase):
             self.assertEqual((code, got["result"]), (1, "blocked"), more)
             self.assertEqual(self.take(rid)[1]["result"], "error")            # it is gone
         self.assertEqual(self.records_of("gate"), [])
+
+    def test_the_third_that_is_no_review_is_blocked_and_a_good_one_counts_anew(self):
+        def bad():
+            rid = self.ask()
+            self.said(rid, state="overdue")
+            return self.take(rid)[1]
+        self.assertEqual([bad()["result"] for _ in range(2)], ["again", "again"])
+        self.reviewed()
+        self.assertEqual([bad()["result"] for _ in range(2)], ["again", "again"])
+        last = bad()
+        self.assertEqual(last["result"], "blocked")
+        self.assertIn("overdue", last["why"])
+        self.assertEqual(bad()["result"], "again")                 # after the block, a new start
+
+    def test_the_tries_of_another_head_are_its_own(self):
+        for n in range(4):
+            rid = self.ask()
+            self.said(rid, state="overdue")
+            self.assertEqual(self.take(rid)[1]["result"], "again", n)
+            if n == 1:
+                self.head = self.write({"more.md": "x"})
 
     def test_how_it_ended_is_said_before_the_model(self):
         rid = self.ask()

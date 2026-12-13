@@ -164,7 +164,8 @@ class ReviewAuthorityTests(HandoffCase):
         return authority
 
     def why(self, kind="submit-review", host=MAC, claim=None, **kw):
-        fields = {"repo": REPO, "number": "5", "head": self.head, "host": MAC, "gate": "code-review", **kw}
+        fields = {"repo": REPO, "number": "5", "head": self.head, "host": MAC, "gate": "code-review", "findings": "0",
+                  "model": "claude-fable-5-2", **kw}
         return self.authority(host).why_not(kind, fields, claim or request_claim(self.name))
 
     def setUp(self):
@@ -172,11 +173,9 @@ class ReviewAuthorityTests(HandoffCase):
         self.request()
         self.name = self.mac.open()[0]["id"]
 
-    def test_the_review_that_this_host_was_asked_for(self):
-        self.assertIsNone(self.why())
-
     def test_nothing_else(self):
-        for kw in ({"gate": "design-review"}, {"head": "f" * 40}, {"repo": "ORG/other"}, {"host": HOST}, {"kind": "comment"}, {"kind": "push-branch"},
+        self.recorded()
+        for kw in ({"findings": "1"}, {"model": "claude-fable-5-1"}, {"gate": "design-review"}, {"head": "f" * 40}, {"repo": "ORG/other"}, {"host": HOST}, {"kind": "comment"}, {"kind": "push-branch"},
                    {"claim": request_claim("0" * 12)}, {"claim": {"by": "request"}}, {"claim": {"by": "request", "id": 5}}):
             self.assertIsNotNone(self.why(**kw), kw)
 
@@ -185,13 +184,20 @@ class ReviewAuthorityTests(HandoffCase):
         (row,) = [r for r in self.mac.open() if r["what"] == "closing"]
         self.assertIsNotNone(self.why(claim=request_claim(row["id"])))
 
-    def test_after_its_own_gate_it_is_still_authorised(self):
-        self.mac.ledger.append("gate", {"item": "item-1", "epoch": 4, "gate": "code-review", "head": self.head, "result": "pass", "why": ""})
+    def recorded(self):
+        self.mac.ledger.append("gate", {"item": "item-1", "epoch": 4, "gate": "code-review", "head": self.head, "result": "pass",
+                                        "why": "0 findings", "model": "claude-fable-5-2"})
         self.mac.ledger.push()
+
+    def test_the_review_that_this_host_was_asked_for_once_it_is_recorded(self):
+        self.assertIn("record", self.why())
+        self.recorded()
         self.assertEqual(self.mac.open(), [])
         self.assertIsNone(self.why())
 
     def test_a_lost_epoch_ends_it(self):
+        self.recorded()
+        self.assertIsNone(self.why())
         self.assign(host="vadgr-linux-01", epoch=5)
         self.assertIsNotNone(self.why())
 

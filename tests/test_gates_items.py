@@ -51,6 +51,7 @@ class ItemCase(TokenCase):
 
     def gate(self, name, head=HEAD, result="pass", host=None, item="item-1", epoch=3, **more):
         ledger = self.mine if host is None else self.joined(host)
+        more = {**({"model": "claude-fable-5-2"} if name in ("design-review", "code-review") else {}), **more}
         ledger.append("gate", {"item": item, "epoch": epoch, "gate": name, "head": head, "result": result, "why": "", **more})
         ledger.push()
 
@@ -113,6 +114,17 @@ class MoveTests(ItemCase):
         self.gates("designed", "implementing")
         self.move("implementing")
         self.assertEqual(self.state()["state"], "implementing")
+
+    def test_a_review_that_names_no_fable_model_is_no_pass(self):
+        self.gates("planned", "designed")
+        self.move("designed")
+        self.gate("owner-design")
+        for model in (None, "claude-opus-5-5", 5, "x claude-fable-5-2"):
+            self.gate("design-review", model=model)
+            code, got = self.move("implementing")
+            self.assertEqual((code, got["missing"]), (1, ["design-review"]), model)
+        self.gate("design-review")
+        self.assertEqual(self.move("implementing")[0], 0)
 
     def test_a_B_pass_of_the_owner_holds_while_his_mode_record_stands(self):
         self.gates("planned", "designed")

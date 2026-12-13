@@ -71,8 +71,24 @@ class ModelTests(ChildrenCase):
             with mock.patch.object(C, "models", lambda home, session: (wrote.append(session), models)[1]), \
                     mock.patch.object(State, "write", lambda s, name, obj: (wrote.append(obj) if "outcomes" in name else None, real(s, name, obj))[1]):
                 self.children.step()
-            self.assertEqual(wrote, [self.s.child(token).session_id if self.s.child(token) else f"uuid-{self.fake.sessions[-1].id}",
+            self.assertIsNone(self.s.child(token))
+            self.assertEqual(wrote, [f"uuid-{self.fake.sessions[-1].id}",
                                      {"schema": 1, "state": "ended", "models": models}])
+
+    def test_a_closing_pass_is_not_read_for_its_models(self):
+        token = self.started(kind="closing")
+        self.fake.sessions[-1].running = False
+        with mock.patch.object(C, "models", side_effect=AssertionError("read")):
+            self.assertIsNone(self.children.step())
+        self.assertEqual(self.state.read(f"child-outcomes/{token}"), {"schema": 1, "state": "ended", "models": None})
+
+    def test_a_transcript_that_is_too_much_ends_its_child_all_the_same(self):
+        token = self.started()
+        self.fake.sessions[-1].running = False
+        with mock.patch.object(C, "models", side_effect=MemoryError()):
+            self.assertIsNone(self.children.step())
+        self.assertEqual(self.state.read(f"child-outcomes/{token}"), {"schema": 1, "state": "ended", "models": None})
+        self.assertIsNone(self.s.child(token))
 
     def test_a_child_whose_session_was_never_seen_has_none(self):
         rid = self.ask()
