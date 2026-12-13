@@ -5,14 +5,18 @@ import subprocess
 import unittest
 from pathlib import Path
 
-from tests.control_support import VERSION_ONE, ControlCase, host, host_map
+from tests.control_support import ControlCase, host, host_map
 from tests.test_status import FakeView as View
 from tests.test_work import HEAD, LINUX, MAC, NOW, WIN, WSL, ask, assigned, cell, item, rec
 
 from commands import status as S
 from commands import views as V
 from commands.view import Halt
+from fleet.judge import retired
+from fleet.verdicts import owes
 from ledger import lease as L
+from ledger.records import Record
+from verify import cells
 
 
 class FakeView(View):
@@ -138,7 +142,7 @@ class SharingTests(unittest.TestCase):
         self.assertEqual(screen(*self.many(), height=5)[:3], ["3 items", "+2 machines", "owes: 3 hosts"])
 
     def test_a_full_head_and_tail_cut_the_end(self):
-        stops = [rec("owner", {"state": "held", "reason": "x"}, h, 5) for h in (WIN, WSL, LINUX, MAC)]
+        stops = [rec("stop", {"stop": "owner", "state": "held", "reason": "x"}, h, 5) for h in (WIN, WSL, LINUX, MAC)]
         needs = rec("judgement", {"what": "needs-you", "lines": [f"line {n}" for n in range(9)], "lease": [1, 1]})
         for height in (15, 9, 6, 1):
             out = screen(*self.many(), *stops, needs, halt=Halt("The Owner", "w"), height=height)
@@ -149,6 +153,75 @@ class SharingTests(unittest.TestCase):
         for height in range(1, 16):
             for items, owed in ((0, 0), (1, 1), (5, 3), (12, 3)):
                 self.assertLessEqual(len(screen(*self.many(items, owed), height=height)), height, (height, items, owed))
+
+
+class OddRecordTests(unittest.TestCase):
+    """The ledger only grows, so a record that stops a reader would stop it for good."""
+
+    GOOD = [*admitted(), assigned(), item(), ask()]
+    ODD = [rec("assignment", {"item": "i1", "epoch": 1, "host": ["x"]}), rec("assignment", {"item": "i1", "epoch": 2, "host": 5}),
+           rec("closure", {"item": "i1", "finding": ["f"]}), rec("judgement", {"what": "reassign", "id": ["z"], "host": MAC}),
+           rec("retirement", {"host": ["x"]}), rec("obligation", {"item": "i1", "host": ["x"]}),
+           ask(LINUX, (), "code-review", ["x"], kind="request"), rec("gate", {"item": "i1", "epoch": 1, "head": HEAD, "gate": ["g"], "result": "fail"}),
+           rec("item", {"item": ["x"], "state": "closed"}), rec("finding", {"item": ["x"]}), rec("cell", {"item": ["x"]}),
+           rec("spend", {"day": "2026-12-01", "usd": float("nan"), "ceiling": float("inf")})]
+
+    def test_each_view_prints_beside_each_of_them(self):
+        for odd in self.ODD:
+            v = view(*self.GOOD, odd)
+            status = S.gather(v)
+            lines = S.render(status)
+            self.assertTrue(any(l.startswith("vadgr 0.4.9 proving") for l in lines), (odd, lines))
+            # With no holder that can be read, nobody asked for anything.
+            want = "i1 assignment unreadable" if odd.kind == "assignment" else "owes: macos-01 3 cells"
+            self.assertTrue(any(l.startswith(want) for l in lines), (odd, lines))
+            for name in ("i1", "win-01", "macos-01"):
+                self.assertEqual(V.named_thing(v, status, name).code, 0, odd)
+            self.assertEqual(V.blocked(v, status).code, 0, odd)
+
+    def test_the_judge_reads_past_them_too(self):
+        for odd in self.ODD:
+            self.assertIn(owes([*self.GOOD, odd], MAC), (True, False), odd)
+            self.assertIsInstance(retired([*self.GOOD, odd]), set)
+
+    def test_a_host_that_is_no_text_holds_nothing_and_gives_nothing_back(self):
+        self.assertIsNone(cells.holder([*self.GOOD, self.ODD[1]], "i1"))
+
+    def test_a_number_that_is_none_is_no_spend(self):
+        self.assertFalse(any(l.startswith("spend") for l in screen(*self.GOOD, self.ODD[-1])))
+
+
+class LongNameTests(unittest.TestCase):
+    def test_the_word_that_matters_is_never_cut(self):
+        out = screen(*admitted(), item("i" * 90, opaque=True), assigned("j"), item("j", "blocked", why="no phone", repo="o/" + "r" * 60, age_s=7200),
+                     rec("cell", {"item": "k" * 90}, MAC))
+        self.assertTrue(out[0].startswith("iii") and out[0].endswith(" unreadable"), out)
+        self.assertTrue(out[2].startswith("rrr") and out[2].endswith(" blocked 2h"), out)
+        self.assertTrue(any(l.startswith("kkk") and l.endswith(" unreadable") for l in out), out)
+        self.assertTrue(all(len(l) <= 40 for l in out))
+
+
+class ManyRecordsTests(unittest.TestCase):
+    def test_the_work_grows_with_the_ledger_and_not_with_its_square(self):
+        def reads(items):
+            rows = [x for n in range(items) for x in (assigned(f"i{n}"), item(f"i{n}", "closed"), ask(name=f"i{n}"), cell(name=f"i{n}"))]
+            counted = [Counted(**{**r.__dict__, "body": Body(r.body)}) for r in [*admitted(), *rows]]
+            Body.reads = 0
+            S.gather(view(*counted))
+            return Body.reads
+        self.assertLess(reads(80), 5 * reads(20))
+
+
+class Body(dict):
+    reads = 0
+
+    def get(self, *a):
+        Body.reads += 1
+        return super().get(*a)
+
+
+class Counted(Record):
+    pass
 
 
 class ViewCase(unittest.TestCase):
@@ -168,8 +241,16 @@ class NameTests(ViewCase):
     def test_the_whole_reason_of_a_host_that_waits(self):
         why = "the archive is not there and nobody has built it on this machine"
         out = self.answer("wsl-01", rec("setup", {"state": "waiting", "reason": why}, WSL))
-        self.assertIn(why, " ".join(out.lines))
+        self.assertEqual(" ".join(out.lines).count(why), 1)
         self.assertTrue(all(len(l) <= 40 for l in out.lines))
+
+    def test_a_host_that_is_stopped(self):
+        out = self.answer("win-01", *admitted(), rec("stop", {"stop": "owner", "state": "held", "reason": "a holiday"}, WIN))
+        self.assertTrue(any(l.startswith("STOPPED win-01") for l in out.lines), out.lines)
+
+    def test_with_no_host_map_the_records_are_still_read(self):
+        out = self.answer("i1", assigned(), item(), cell(opaque=True), hosts=None)
+        self.assertEqual((out.code, out.lines[-2:]), (1, ["i1 cells unreadable", "no valid host map"]))
 
     def test_an_item_with_its_gates_findings_and_what_is_owed(self):
         def gate(name, result, head=HEAD, epoch=1, why="w", host=WIN):
@@ -189,10 +270,14 @@ class NameTests(ViewCase):
         self.assertIn("vadgr 0.4.9 closed", self.answer("i1", assigned(), item("i1", "closed")).lines)
         self.assertEqual(self.answer("i1", assigned()).lines, ["i1", "assigned and not planned yet"])
         self.assertEqual(self.answer("i1", item("i1", opaque=True)).lines, ["i1 unreadable"])
+        long = "i" * 80
+        self.assertTrue(all(len(l) <= 40 for l in self.answer(long, item(long, opaque=True)).lines))
 
     def test_unreadable_results_and_findings_are_said(self):
         out = self.answer("i1", assigned(), item(), cell(opaque=True), rec("finding", {"item": "i1"}, opaque=True)).lines
-        self.assertEqual(out[-2:], ["i1 findings unreadable", "i1 cells unreadable"])
+        self.assertEqual(out[-2:], ["i1 cells unreadable", "i1 findings unreadable"])
+        out = self.answer("i1", assigned(), item(), rec("assignment", {"item": "i1", "epoch": 2}, opaque=True)).lines
+        self.assertEqual(out[-1], "i1 assignment unreadable")
 
     def test_both_and_neither(self):
         both = self.answer("win-01", assigned("win-01"), item("win-01"))
@@ -203,9 +288,13 @@ class NameTests(ViewCase):
 
 
 class BlockedTests(ViewCase):
-    def of(self, *records):
-        v = view(*records)
+    def of(self, *records, **kw):
+        v = view(*records, **kw)
         return V.blocked(v, S.gather(v))
+
+    def test_with_no_host_map(self):
+        out = self.of(assigned(), item(), cell(opaque=True), hosts=None)
+        self.assertEqual((out.code, out.lines), (1, ["i1 cells unreadable", "no valid host map"]))
 
     def test_the_items_and_the_cells_with_their_whole_reasons(self):
         why = "the phone is not connected and its wireless debugging is off"
@@ -306,6 +395,14 @@ class CommandTests(ControlCase):
         self.assertEqual(json.loads(self.run_main("--owes", "vadgr", "HEAD", "--json")[1][0])["obligations"], [])
         code, out = self.run_main("i9", "--json")
         self.assertEqual((code, "i9 is no host" in json.loads(out[0])["error"]), (1, True))
+
+    def test_json_has_no_number_that_json_does_not_know(self):
+        self.tell(rec("lesson", {"lesson": "l1", "observation": float("nan"), "more": [float("inf")]}))
+
+        def refuse(name):
+            raise ValueError(name)
+        for args in ((), ("--lessons",)):
+            json.loads(self.run_main(*args, "--json")[1][0], parse_constant=refuse)
 
     def test_json_says_that_the_ledger_could_not_be_fetched(self):
         self.run_main()
