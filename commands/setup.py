@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from commands import (admission, check, clones, connectors, expiry, identity, machine_lock, probes,  # noqa: E402
                       protections, register, toolchain)
-from commands.gone import ENABLED_FILE, RETIRED, named_out, out_here  # noqa: E402
+from commands.gone import ENABLED_FILE, named_out, retired  # noqa: E402
 from commands.identity import os_hostname  # noqa: E402
 from commands.machine_lock import host_platform  # noqa: E402
 from commands.probes import run_tool  # noqa: E402
@@ -149,10 +149,15 @@ def _written(write: Callable[[], str | None]) -> str | None:
 
 
 def _is_retired(context: Context) -> bool:
-    """By the ledger as it is now. A fetch that fails is told by the record that this step writes."""
+    """By the ledger as it is now. When the fetch fails, so does the push of this step's record, which says why."""
+    view = LedgerView(context.ledger.clone, control_branch=context.view.control_branch)
     with contextlib.suppress(LedgerUnreachable, gitcmd.GitError, OSError):
-        LedgerView(context.ledger.clone, control_branch=context.view.control_branch).refresh()
-    return out_here(context.ledger) == RETIRED
+        view.refresh()
+    try:
+        records = view.with_own(context.ledger)
+    except (gitcmd.GitError, OSError):
+        records = context.ledger.records(context.ledger.host_id)     # nothing was ever fetched
+    return context.ledger.host_id in retired(records)
 
 
 def _register(context: Context) -> Result:

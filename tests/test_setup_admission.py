@@ -113,9 +113,10 @@ class AdmissionTests(AdmissionCase):
                 led.create_or_join(None)
                 retirement(led, "vadgr-win-01")
                 led.push()
-                named = next(r.id for r in led.records("vadgr-macos-01") if r.kind == "retirement")
+                named = [r.id for r in led.records("vadgr-macos-01") if r.kind == "retirement"][-1]
                 self.calls.clear()
                 self.admitted_by(now)
+                self.assertEqual(self.setup_states()[-2:], ["waiting", "admitted" if enabled else "not a host"])
                 self.assertEqual((bool(self.calls), self.enabled()), (True, enabled))
                 last = [r["body"] for r in self.record() if r["kind"] == "setup"][-1]
                 self.assertEqual(named in last.get("answers", []), enabled)
