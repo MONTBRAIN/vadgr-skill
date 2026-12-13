@@ -503,8 +503,9 @@ class RequestTests(PatchCase):
 
     def test_one_whose_item_merged_with_it_open_is_named_again(self):
         self.ask()
+        self.mine.append("finding", {"item": PATCH, "epoch": 1, "finding": "revert-a", "gate": "oracle", "where": "vadgr", "detail": "x"})
         self.mine.append("item", {"item": PATCH, "epoch": 1, "state": "merged", "head": "", "from": "", "why": "", **VALUES})
-        self.assertEqual(self.call(how="--check")["requests"], ["owner-1"])
+        self.assertEqual(self.call(how="--check")["requests"], ["owner-1"])          # and no defect, which asks by itself
         self.mine.append("closure", {"item": PATCH, "finding": "owner-1", "by": "commit", "commit": A})
         self.assertNotIn("requests", self.call(how="--check"))
 

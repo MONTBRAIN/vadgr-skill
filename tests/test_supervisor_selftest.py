@@ -35,9 +35,12 @@ class SelfTestCase(TickCase):
         shutil.copy(REAL / "effects" / "hook.py", self.skill / "effects" / "hook.py")
         self.first = self.commit("lib/__init__.py", "")
         self.settings(settings(sys.executable, self.skill, self.home))
-        patch = mock.patch.object(tick, "SKILL", self.skill)
-        patch.start()
-        self.addCleanup(patch.stop)
+        patches = [mock.patch.object(tick, "SKILL", self.skill)]
+        if PLATFORM == "wsl":          # the lock of the Windows machine is not this test's
+            patches += [mock.patch.object(MachineLock, "acquire", lambda lock, wait_s: True), mock.patch.object(MachineLock, "release")]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def commit(self, name, text) -> str:
         path = self.skill / name
