@@ -30,7 +30,7 @@ _PRODUCT_BESIDE = "vadgr"                 # whose routes check_iteration.py read
 
 
 def planned_day(records: list[Record], item: str) -> str | None:
-    days = [r.at[:10] for r in records if r.kind == "item" and r.body.get("item") == item]
+    days = [r.at[:10] for r in records if r.kind == "item" and not r.opaque and r.body.get("item") == item]
     return min(days) if days else None
 
 

@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests import support
 from tests.support import git
 from tests.test_effects_run import HOST, REPO
 from tests.test_supervisor_work import WorkCase
@@ -305,6 +306,11 @@ class InheritTests(KeepCase):
     def test_the_command(self):
         code, got = self.call("inherit", "--item", "item-1")
         self.assertEqual((code, got["state"], got["places"]), (0, "inherits", []))
+
+    def test_an_assignment_that_cannot_be_read_makes_no_work_old(self):
+        self.mine.append("snapshot", {"key": self.key, "slot": 0, "commit": "a" * 40, "parent": "b" * 40, "left_out": []})
+        support.unreadable(self.mine, "assignment", {"item": "item-1", "host": HOST, "epoch": 99})
+        self.assertEqual(self.call("inherit", "--item", "item-1")[1]["places"], [])
 
 
 class OpenIntentTests(KeepCase):

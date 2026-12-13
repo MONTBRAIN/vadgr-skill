@@ -4,6 +4,7 @@ for GitHub, and real git everywhere else."""
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 import stat
@@ -105,3 +106,12 @@ class RemoteCase(unittest.TestCase):
 
 
 from tests.set_one import SET_ONE, full_constants  # noqa: E402,F401
+
+
+def unreadable(ledger, kind: str, body: dict) -> None:
+    """Push a record of a schema that this version cannot read, as a newer host would."""
+    from ledger.records import Record
+    ledger.write_line(Record.from_line(json.dumps({"schema": 9, "id": f"{kind}-9", "host": ledger.host_id, "kind": kind,
+                                                   "at": "2026-12-01T00:00:00Z", "body": body})))
+    ledger.commit([ledger.own_file().relative_to(ledger.clone).as_posix()], f"{kind} of a newer host")
+    ledger.push()
