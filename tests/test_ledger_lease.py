@@ -414,6 +414,18 @@ class ClaimTests(RemoteCase):
         self.assertEqual(c.pending(), 0)
         self.assertEqual(c.lease().holder, "vadgr-macos-01")
 
+    def test_a_claim_that_cannot_look_first_is_pending_and_writes_nothing(self):
+        self.joined("vadgr-win-01")
+        b = self.joined("vadgr-macos-01")
+        moved = self.remote.with_name("away.git")
+        self.remote.rename(moved)
+        try:
+            self.assertIs(L.claim(b, expected_fencing=1), L.ClaimOutcome.PENDING)
+        finally:
+            moved.rename(self.remote)
+        self.assertEqual((b.pending(), b.lease().holder), (0, "vadgr-win-01"))
+        self.assertIs(L.claim(b, expected_fencing=1), L.ClaimOutcome.CLAIMED)
+
     def test_claim_is_pending_while_the_remote_is_away(self):
         clock = FakeClock()
         self.joined("vadgr-win-01")

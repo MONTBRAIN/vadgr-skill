@@ -140,6 +140,16 @@ class StepTests(RenewalCase):
         self.clock.now += INTERVAL
         self.assertEqual(self.win.step(MOVING).kind, "watching")
 
+    def test_the_holder_and_a_watcher_look_under_the_lock_of_the_ledger(self):
+        # A session that takes the lock clears every lock file of the clone, and its push moves the ref that a look moves.
+        for renewal, kind in ((self.win, "renewed"), (self.mac, "watching")):
+            with self.subTest(kind=kind):
+                ledger, depths = renewal.ledger, []
+                fetch = ledger.fetch
+                ledger.fetch = lambda: (depths.append(ledger.lock._depth), fetch())
+                self.assertEqual(renewal.step(MOVING).kind, kind)
+                self.assertEqual(depths[:1], [1])
+
     def test_an_unreachable_remote_writes_nothing(self):
         self.win.step(MOVING)
         self.remote.rename(self.tmp / "away.git")
