@@ -139,19 +139,21 @@ class NextTests(AssignCase):
         self.assertEqual([(b["item"], b["host"]) for b in self.bodies("assignment")], [("vadgr-1.0.0", HOST), ("vadgr-1.1.0", OTHER)])
 
     def test_it_is_chosen_and_written_under_one_lock(self):
-        hosts, held, opened, minors = [], [], assign.H.opened, P.minors
+        hosts, held, opened = [], set(), assign.H.opened
 
-        def looked(*a):
-            held.append(hosts[-1].ledger.lock._depth)
-            return minors(*a)
+        def looking(name, real):
+            def looked(*a):
+                held.add((name, hosts[-1].ledger.lock._depth))
+                return real(*a)
+            return mock.patch.object(assign.P, name, looked)
 
         def opening(home):
             host, code = opened(home)
             hosts.append(host)
             return host, code
-        with mock.patch.object(assign.H, "opened", opening), mock.patch.object(assign.P, "minors", looked):
+        with mock.patch.object(assign.H, "opened", opening), looking("minors", P.minors), looking("told", P.told):
             self.assertEqual(self.call()["state"], "assigned")
-        self.assertEqual(held, [1])
+        self.assertEqual(held, {("minors", 1), ("told", 1)})
 
     def test_an_unreachable_ledger_assigns_nothing(self):
         self.remote.rename(self.tmp / "away.git")
@@ -274,6 +276,7 @@ class StoppedTests(AssignCase):
             self.assertEqual(self.call()["issue"], "no network")
         self.assertEqual((len(self.issues), len(set(self.texts)), len(self.bodies("escalation")), self.judged()), (2, 1, 1, []))
         self.assertEqual([b["told"] for b in self.bodies("judgement", "plan-stopped")], [False])
+        self.assertIsNotNone(State(self.home).read(P.READ))          # once in each interval, not in each tick
         self.made = "done"
         self.assertNotIn("issue", self.call())
         self.assertEqual((len(self.bodies("escalation")), len(self.judged())), (1, 1))

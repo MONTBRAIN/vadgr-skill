@@ -77,6 +77,16 @@ def keep_path(home: Path) -> str | None:
         return f"the path cannot be kept: {exc}"
 
 
+def left_out(home: Path, skill: Path) -> list[str]:
+    """What is not there of the launcher's copy, the link and the path. The copy is as old as the
+    last setup, so it is not compared with the pair that runs."""
+    folder, link = Path(home) / "revival", Path(home) / "agent" / ".claude" / "skills" / "vadgr"
+    there = ((folder / "app" / "revival" / "launcher.py").is_file(), "the launcher is not there"), \
+            (_is_link(link) and link.resolve() == Path(skill).resolve(), "the skill is not linked"), \
+            ((folder / "path").is_file(), "the path of the launcher's tools is not kept")
+    return [why for it_is, why in there if not it_is]
+
+
 def first_pair(store: PairStore, clone: SkillClone, pin: str | None) -> str | None:
     """Before the first start the pin is taken at once; a host that already runs a pair
     keeps it, verified, and follows the pin by its handover."""

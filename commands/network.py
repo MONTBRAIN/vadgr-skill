@@ -12,6 +12,8 @@ from typing import Callable
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from commands import probes, screen  # noqa: E402
+from commands.identity import os_hostname  # noqa: E402
+from commands.machine_lock import host_platform  # noqa: E402
 from commands.view import Halt  # noqa: E402
 from ledger.records import Lease  # noqa: E402
 from phone.said import holder_words, newest  # noqa: E402
@@ -54,16 +56,29 @@ class Network:
     holder: str = ""                       # from the bridge host's newest phone record
 
 
-def _state(run: probes.Run, tailnet: probes.Tailnet, hostname: str) -> str:
+def _state(run: probes.Run, tailnet: probes.Tailnet, hostname: str) -> tuple[str, str]:
+    """The state, and the reason when the tool gives one."""
     if tailnet.here is None:
-        return "not run"
+        return "not run", tailnet.probe.why
     if hostname == tailnet.here.name.lower():
-        return "answers"
+        return "answers", ""
     nodes = [n for n in tailnet.peers if n.name.lower() == hostname]
     if not nodes:
-        return "not on tailnet"
+        return "not on tailnet", ""
     # A WSL node carries its Windows machine's name, so any of them decides.
-    return "answers" if any(probes.answers(run, n).result == "pass" for n in nodes) else "silent"
+    why = ""
+    for node in nodes:
+        found = probes.answers(run, node)
+        if found.result == "pass":
+            return "answers", ""
+        why = found.why
+    return "silent", why
+
+
+def _bridge_name(host_map: dict) -> str | None:
+    """The bridge is the machine itself, never a guest on it: a guest has its
+    own loopback. The machine's first row is not a guest."""
+    return next((h["hostname"].lower() for h in host_map["hosts"] if h["machine_id"] == host_map["phone_bridge_machine"]), None)
 
 
 def gather(view, run: probes.Run, phone_probe: Callable[[], probes.Probe]) -> Network:
@@ -74,7 +89,7 @@ def gather(view, run: probes.Run, phone_probe: Callable[[], probes.Probe]) -> Ne
     rows = host_map["hosts"]
     names = sorted({h["hostname"].lower() for h in rows})
     with ThreadPoolExecutor(_PINGS_AT_ONCE) as pool:
-        states = dict(zip(names, pool.map(lambda name: _state(run, tailnet, name), names)))
+        states = dict(zip(names, pool.map(lambda name: _state(run, tailnet, name)[0], names)))
     machines = [MachineState(m["machine_id"], [
         HostState(h["host_id"], states[h["hostname"].lower()], screen.age_of(view.records(h["host_id"]), now),
                   lease is not None and lease.holder == h["host_id"])
@@ -87,10 +102,7 @@ def gather(view, run: probes.Run, phone_probe: Callable[[], probes.Probe]) -> Ne
                 probes.github(run, host_map["machine_account"]) if is_host else _NOT_RUN,
                 probes.agent(run) if is_host else _NOT_RUN)
     bridge = host_map["phone_bridge_machine"]
-    # The bridge is the machine itself, never a guest on it: a guest has its
-    # own loopback. The machine's first row is not a guest.
-    bridge_names = [h["hostname"].lower() for h in rows if h["machine_id"] == bridge]
-    on_bridge = own_name is not None and bridge_names[:1] == [own_name]
+    on_bridge = own_name is not None and _bridge_name(host_map) == own_name
     foreign = tuple(n.name for n in tailnet.peers if n.name.lower() not in states)
     said = newest(view, host_map)
     return Network(view.halted(), lease, machines, here, bridge, phone_probe() if on_bridge else _NOT_RUN, foreign,
@@ -143,13 +155,51 @@ def render(network: Network, width: int = screen.WIDTH, height: int = screen.HEI
     return screen.fit(head + body + tail + foreign, width)
 
 
-def _show(view, height: int, _) -> screen.Answer:
+def one_host(view, run: probes.Run, phone_probe: Callable[[], probes.Probe], name: str) -> screen.Answer:
+    """All that this machine can tell of one host, each thing with its whole reason."""
+    host_map, lease = view.host_map(), view.lease()
+    if host_map is None:
+        return screen.Answer(["no valid host map"], {"error": "no valid host map"}, 1)
+    # A whole id is first, since the short name of one host can be the id of another.
+    row = next((h for shown in (str, screen.short) for h in host_map["hosts"] if shown(h["host_id"]) == name), None)
+    if row is None:
+        why = f"{name} is no host. Hosts: {', '.join(screen.short(h['host_id']) for h in host_map['hosts'])}"
+        return screen.Answer(screen.wrap(why), {"error": why}, 1)
+    tailnet, hostname, platform = probes.tailnet(run), row["hostname"].lower(), host_platform()
+    (state, why), age = _state(run, tailnet, hostname), screen.age_of(view.records(row["host_id"]), view.now())
+    own_name = tailnet.here.name if tailnet.here is not None else os_hostname(platform)
+    here, said = {}, None
+    # A WSL host has the name of its Windows machine, and other logins.
+    if own_name is not None and own_name.lower() == hostname and platform == row["platform"]:
+        here = {"tailnet": tailnet.probe, "github": probes.github(run, host_map["machine_account"]), "agent": probes.agent(run)}
+        if _bridge_name(host_map) == hostname:
+            here["phone"], said = phone_probe(), newest(view, host_map)
+    conducts = lease.fencing_number if lease is not None and lease.holder == row["host_id"] else None
+    seconds, readable = age
+    told = [f"{row['host_id']}, {row['platform']} on {row['machine_id']}", f"{state}: {why}" if why else state,
+            f"newest record {screen.ago(seconds)} ago" if seconds is not None else
+            "no record" if readable else "its newest record has no time"]
+    told += [f"conductor #{conducts}"] if conducts is not None else []
+    told += [f"{what} {probe.result}{f': {probe.why}' if probe.why else ''}" for what, probe in here.items()]
+    holder, halt = holder_words(said, screen.short) if said is not None else None, view.halted()
+    told += [f"phone {holder}"] if holder is not None else []
+    lines = [line for text in screen.halt_lines(halt) + told for line in screen.wrap(text)]
+    return screen.Answer(lines, {"host_id": row["host_id"], "platform": row["platform"], "machine_id": row["machine_id"], "state": state,
+                                 "why": why, "age_s": seconds, "conductor": conducts, "phone_holder": holder,
+                                 "halt": asdict(halt) if halt is not None else None,
+                                 "here": {what: asdict(probe) for what, probe in here.items()}})
+
+
+def _show(view, height: int, args) -> screen.Answer:
+    if args.host is not None:
+        return one_host(view, probes.run_tool, probes.phone, args.host)
     network = gather(view, probes.run_tool, probes.phone)
     return screen.Answer(render(network, height=height), asdict(network), 0 if network.machines is not None else 1)
 
 
 def main(argv: list[str]) -> int:
-    return screen.run_command("/vadgr network", argv, _show, lambda parser: None)
+    return screen.run_command("/vadgr network", argv, _show,
+                              lambda parser: parser.add_argument("--host", help="one host, with the whole reasons"))
 
 
 if __name__ == "__main__":

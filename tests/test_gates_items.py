@@ -175,7 +175,20 @@ class MoveTests(ItemCase):
             self.assertEqual((code, got["missing"]), (1, ["design-review"]), model)
         self.gate("design-review")
         self.gate("design-review", model=None)                  # it says nothing, so it takes nothing back
+        self.gate("design-review", result="fail", model=None)   # what is no pass counts, whoever wrote it
+        self.assertEqual(self.move("implementing")[1]["missing"], ["design-review"])
+        self.gate("design-review")
         self.assertEqual(self.move("implementing")[0], 0)
+
+    def test_the_code_review_names_a_fable_model_too(self):
+        self.to_implementing()
+        for a, b in (("implementing", "gated"), ("gated", "proving")):
+            self.gates(a, b)
+            self.assertEqual(self.move(b)[0], 0, b)
+        self.gates("proving", "ready")
+        for model, missing in ((None, ["code-review"]), ("claude-opus-5-5", ["code-review"]), ("claude-fable-5-2", None)):
+            self.gate("code-review", host="vadgr-macos-01", model=model)
+            self.assertEqual(self.move("ready")[1].get("missing"), missing, model)
 
     def test_a_B_pass_of_the_owner_holds_while_his_mode_record_stands(self):
         self.gates("planned", "designed")
