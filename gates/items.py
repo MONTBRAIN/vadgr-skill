@@ -32,6 +32,7 @@ from supervisor.plan import values  # noqa: E402
 from supervisor.tokens import main_problem  # noqa: E402
 from supervisor.worktrees import holds, refreshed  # noqa: E402
 from verify.records import ITEM_ID, STATES, TRANSITIONS, Item, current  # noqa: E402
+from verify.verdict import MODEL  # noqa: E402
 
 # What the script wants to see recorded, for the item, the epoch and the head.
 REQUIRED = {
@@ -50,6 +51,8 @@ _ON_GATED_HEAD = ("gated", "proving", "ready")
 STEPS = ("analyze", "red", "plan", "implement")
 # A judgement of the author's own machine is none.
 BY_ANOTHER = {"code-review"}
+# Of a Fable session, which its record names.
+BY_FABLE = {"design-review", "code-review"}
 _HEAD = re.compile(r"\A[0-9a-f]{40}\Z")
 
 
@@ -111,6 +114,8 @@ class Items:
                 other = self._machine(r.host)
                 if other is None or other == mine:
                     continue
+            if gate in BY_FABLE and b.get("result") == "pass" and not MODEL.fullmatch(str(b.get("model"))):
+                continue
             # A pass that read a record of his mode holds while that record stands.
             stale = "mode" in b and b["mode"] != digest(self.view.control_text(MODE))
             newest[r.host] = "stale" if stale else b.get("result")

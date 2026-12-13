@@ -51,6 +51,12 @@ class TranscriptTests(TranscriptCase):
     def test_a_last_line_that_a_kill_cut_is_passed_over_and_no_other(self):
         self.assertEqual(self.of(answered(FABLE), answered(FABLE)[:20]), [FABLE])
         self.assertIsNone(self.of(answered(FABLE)[:20], answered(FABLE)))
+        torn = json.dumps({"type": "user", "message": "\u00e9"}, ensure_ascii=False).encode("utf-8")
+        torn = torn[:torn.index(b"\xc3") + 1]                        # in the middle of a character
+        self.file.write_bytes(answered(FABLE).encode() + b"\n" + torn)
+        self.assertEqual(models(self.home, SESSION), [FABLE])
+        self.file.write_bytes(torn + b"\n" + answered(FABLE).encode())
+        self.assertIsNone(models(self.home, SESSION))
 
     def test_an_answer_that_names_no_model_cannot_be_read(self):
         for odd in (None, 5, ["x"]):
