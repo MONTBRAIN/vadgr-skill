@@ -29,7 +29,7 @@ from ledger import lease as L  # noqa: E402
 from ledger.records import Record  # noqa: E402
 from obligations.named import named  # noqa: E402
 from supervisor import children, exits, facts, lead, ticks  # noqa: E402
-from supervisor.blocked import blocked, due, parts  # noqa: E402
+from supervisor.blocked import blocked, due, parts, stopped  # noqa: E402
 from supervisor.handover import REQUEST  # noqa: E402
 from supervisor.plan import READ, told  # noqa: E402
 from supervisor.machine import boot_id  # noqa: E402
@@ -91,14 +91,17 @@ def _assignments(s: Session, view: LedgerView) -> list[dict]:
 
 
 def asked(records: list[Record], host_id: str) -> list[dict]:
-    """What was asked of this host and is open. A part that it has blocked is no next action."""
-    stuck = {part for part, result in parts(records).items() if result.host == host_id}
+    """What was asked of this host and is open. A part that it has blocked is no next action, and
+    neither is one of an item that is blocked itself."""
+    stuck, still = {part for part, result in parts(records).items() if result.host == host_id}, stopped(records)
     try:
-        return [{"id": a.id, "left": [one for one in a.left if (a.body["item"], a.body.get("platform"), one) not in stuck],
+        rows = [{"id": a.id, "left": [one for one in a.left if a.body["item"] not in still
+                                      and (a.body["item"], a.body.get("platform"), one) not in stuck],
                  "blocked": [one for one in a.left if (a.body["item"], a.body.get("platform"), one) in stuck],
-                 **{k: a.body[k] for k in ("what", "item", "head", "repo")}} for a in named(records, host_id) if a.left]
+                 **{k: a.body[k] for k in ("what", "item", "head", "repo")}} for a in named(records, host_id)]
     except ValueError as exc:
         return [{"what": "unreadable", "why": str(exc)}]
+    return [row for row in rows if row["left"] or row["blocked"]]
 
 
 def _blocked(s: Session, records: list[Record], now: datetime) -> list[dict]:

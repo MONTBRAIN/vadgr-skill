@@ -90,6 +90,11 @@ def _items(records: list[Record]) -> Iterator[tuple[str, str, Record, str]]:
             yield name, holder, block, now.why
 
 
+def stopped(records: list[Record]) -> set[str]:
+    """The items that are blocked. What was asked for one is no work now: no new head of it comes."""
+    return {name for name, *_ in _items([r for r in records if _readable(r)])}
+
+
 def _look(its: list[Record], item: str, cell: str, host: str, block: Record) -> Record | None:
     """The newest one of that host since the block."""
     rows = in_order([r for r in its if r is block or r.kind == "look" and r.host == host

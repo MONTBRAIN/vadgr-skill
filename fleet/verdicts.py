@@ -9,7 +9,7 @@ from gates.findings import still_open
 from gates.items import current
 from ledger.records import Record
 from obligations.named import by_item, named
-from supervisor.blocked import asked_cells, parts
+from supervisor.blocked import asked_cells, parts, stopped
 from verify import cells
 
 # A record of one of these moved work. A heartbeat, a spend or an escalation did not.
@@ -68,8 +68,8 @@ def _mine(records: list[Record], host: str) -> list[tuple[str, int]]:
 
 def _left(records: list[Record], host: str, blocked: frozenset = frozenset()) -> list[dict]:
     """What that host was asked for and can do now. `blocked` holds the parts that it can not."""
-    of = by_item(records)
-    found = [a.body for a in named(records, host) if any((a.body["item"], a.body.get("platform"), left) not in blocked for left in a.left)]
+    of, still = by_item(records), stopped(records)
+    found = [a.body for a in named(records, host) if a.body["item"] not in still and any((a.body["item"], a.body.get("platform"), left) not in blocked for left in a.left)]
     return [b for b in found if not (b["what"] == "cells" and b["platform"] == "wsl"
                                      and cells.archive(of(b["item"]), b["item"], b["qualified"]) is None)]
 
