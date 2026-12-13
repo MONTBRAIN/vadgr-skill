@@ -24,6 +24,12 @@ def named_out(records: list[Record], host: str) -> list[str]:
     return sorted(r.id for r in records if r.kind in ("retirement", "retire-request") and not r.opaque and r.body.get("host") == host)
 
 
+def owner_asked(records: list[Record], host: str) -> set[str]:
+    """The ids of those that are the owner's word: a request, and the retirement that one gave."""
+    mine = set(named_out(records, host))
+    return {r.id for r in records if r.id in mine and (r.kind == "retire-request" or r.body.get("by") == "owner")}
+
+
 def retired(records: list[Record]) -> set[str]:
     rows = [r for r in records if r.kind == "retirement" and not r.opaque and isinstance(r.body.get("host"), str)]
     return {r.body["host"] for r in rows if r.id not in answered(records, r.body["host"])}
