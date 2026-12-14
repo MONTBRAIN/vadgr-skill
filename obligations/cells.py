@@ -2,6 +2,7 @@
 
     cells.py record --key <worktree> | --id <what was asked> --part <X> --results <file>
     cells.py approve --id <what was asked> --part <X> --platform <p>
+    cells.py refuse --id <what was asked> --part <X> --platform <p> --why <text>
     cells.py own-cells | every-platform | closing-passes --key <worktree>
     cells.py evidence --key <worktree> --docs-key <worktree of the documents>
         each with --nonce <n> --token <t>
@@ -93,13 +94,23 @@ def read_results(folder: Path, scanner: Scanner, ids: list[str], text: str, know
     return kept, "fail" if "fail" in ends else "blocked" if "blocked" in ends else "pass"
 
 
-def approve(desk: Desk, one: Asked, part: str, platform: str) -> dict:
-    """By the conductor, for the reason that the holder sent. The gate compares it with the matrix."""
+def answer(desk: Desk, one: Asked, part: str, platform: str, no: str | None) -> dict:
+    """By the conductor, for the reason that the holder sent. The gate compares it with the matrix.
+    With `no`, the holder gets a finding, and another reason in the matrix can be asked for."""
     why = {(p, where): why for p, where, why in one.body["exclusions"]}.get((part, platform))
     if why is None:
         raise Unjudged(f"nobody asked to exclude Part {part} for {platform}")
     if not conducts(desk):
         raise Unjudged("only the conductor approves an exclusion")
+    if no is not None:
+        if not no.strip():
+            raise Unjudged("say why it is not true")
+        exclusion = [part, platform, why]
+        name = hashlib.sha256(json.dumps([one.id, *exclusion]).encode()).hexdigest()[:12]
+        desk.append(("finding", {"item": one.body["item"], "epoch": one.body["epoch"], "finding": name, "gate": "approval", "head": one.body["head"],
+                                 "kind": "read", "title": f"Part {part} is not excluded for {platform}", "where": "the matrix of the runbook",
+                                 "detail": no.strip(), "observed": 1, "on_demand": False, "exclusion": exclusion}))
+        return {"result": "done"}
     outcome = L.conductor_record(desk.host.ledger, "judgement", {"what": "not-needed", "item": one.body["item"], "part": part,
                                                                  "platform": platform, "why": why})
     if outcome is not PushOutcome.PUSHED:
@@ -195,7 +206,7 @@ class Cells:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="obligations/cells.py")
     sub = parser.add_subparsers(dest="what", required=True)
-    made = {name: sub.add_parser(name) for name in ("record", "approve", "own-cells", "every-platform", "closing-passes", "evidence")}
+    made = {name: sub.add_parser(name) for name in ("record", "approve", "refuse", "own-cells", "every-platform", "closing-passes", "evidence")}
     for p in made.values():
         p.add_argument("--home", type=Path, default=H.default_home())
         for name in ("nonce", "token"):
@@ -205,12 +216,14 @@ def main(argv: list[str]) -> int:
     place = made["record"].add_mutually_exclusive_group(required=True)
     place.add_argument("--key")
     place.add_argument("--id")
-    for name in ("record", "approve"):
+    for name in ("record", "approve", "refuse"):
         made[name].add_argument("--part", required=True)
     made["record"].add_argument("--results", required=True, type=Path)
     made["record"].add_argument("--artifact", default="")
-    made["approve"].add_argument("--id", required=True)
-    made["approve"].add_argument("--platform", required=True, choices=PLATFORMS)
+    for name in ("approve", "refuse"):
+        made[name].add_argument("--id", required=True)
+        made[name].add_argument("--platform", required=True, choices=PLATFORMS)
+    made["refuse"].add_argument("--why", required=True)
     made["evidence"].add_argument("--docs-key", required=True)
     args = parser.parse_args(argv)
     host, code = H.opened(args.home)
@@ -218,14 +231,14 @@ def main(argv: list[str]) -> int:
         return code
     try:
         desk = Desk(args.home, host, args.nonce, args.token)
-        asked = None
+        asked, to_approve = None, args.what in ("approve", "refuse")
         if getattr(args, "id", None):
             desk.refresh()
-            asked = find(desk, args.id, "approval" if args.what == "approve" else "cells")
-        if args.what != "approve":
+            asked = find(desk, args.id, "approval" if to_approve else "cells")
+        if not to_approve:
             cells = Cells(desk, context(desk, asked) if asked else repo.context(desk, args.key, None, merged=True), asked)
-        if args.what == "approve":
-            got = approve(desk, asked, args.part, args.platform)
+        if to_approve:
+            got = answer(desk, asked, args.part, args.platform, getattr(args, "why", None))
         elif args.what == "record":
             got = cells.record(args.part, args.results, args.artifact)
         else:

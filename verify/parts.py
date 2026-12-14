@@ -73,7 +73,7 @@ def _tables(text: str) -> list[tuple[list[str], list[list[str]]]]:
     return found
 
 
-def placed(header: list[str], row: list[str]) -> tuple[str, ...]:
+def _placed(header: list[str], row: list[str]) -> tuple[str, ...]:
     """The platforms that a row of a table of cells names. One that names none, as each row of a table
     with no such column, is of all."""
     said = " ".join(value for name, value in zip(header, row) if _PLACE.match(name.replace("*", "").strip()))
@@ -98,7 +98,7 @@ def _cells(part: str, text: str) -> list[Cell]:
             if not _ID.match(row[0]):
                 raise Unreadable(f"Part {part}: {row[0]!r} is not the id of a cell")
             kept = [[header[n], value] for n, value in enumerate(row) if n not in status]
-            found.append(Cell(row[0], part, hashlib.sha256(json.dumps(kept).encode()).hexdigest(), placed(header, row)))
+            found.append(Cell(row[0], part, hashlib.sha256(json.dumps(kept).encode()).hexdigest(), _placed(header, row)))
     if not found:
         raise Unreadable(f"Part {part} has no cell")
     return found

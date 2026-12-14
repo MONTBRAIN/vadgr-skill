@@ -48,6 +48,12 @@ def by_item(records: list[Record]) -> Callable[[str], list[Record]]:
     return lambda item: of.get(item, []) + loose
 
 
+def answered(records: list[Record], item: str) -> set[tuple]:
+    """The exclusions that the conductor approved, or refused with a finding."""
+    return cells.approved(records, item) | {tuple(r.body["exclusion"]) for r in records if r.kind == "finding" and not r.opaque
+                                            and r.body.get("item") == item and isinstance(r.body.get("exclusion"), list)}
+
+
 def whole(r: Record) -> None:
     """Raises for one that nobody can act on."""
     b = r.body
@@ -102,7 +108,7 @@ def _left(records: list[Record], me: str, r: Record) -> list[str]:
         return [part for part in b["parts"] if part not in now or now[part]["result"] != "pass"
                 or (part in want and now[part]["definitions"] != want[part])]
     if b["what"] == "approval":
-        done = cells.approved(records, b["item"])
+        done = answered(records, b["item"])
         return [f"{platform} {part}" for part, platform, why in b.get("exclusions", []) if (part, platform, why) not in done]
     if b["what"] == "wsl-archive":
         # A refusal names the archive records that were not what they said, so a rebuild of

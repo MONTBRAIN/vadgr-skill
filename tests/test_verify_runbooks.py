@@ -339,7 +339,7 @@ class MatrixTests(unittest.TestCase):
         # As the gates read it, whatever the change is: each of these passed the comparison of texts.
         # With the second header there is no expected text, and the runbook is compared by its lines.
         two = BOOK.replace("| cell | exact action | expected result |\n|---|---|---|\n| CU-L1 | use it |",
-                           "| cell | Platform | expected result |\n|---|---|---|\n| CU-L1 | Windows, Linux, macOS, WSL |").replace("Not-Needed", "not run")
+                           "| cell | Platform | expected result |\n|---|---|---|\n| CU-L1 | Windows, Linux, macOS, WSL |").replace("Not-Needed", "not run").replace("not-needed", "not run")
         for base in (two, two.replace("Expected", "Wanted").replace("expected result", "result")):
             for head, want in (
                     (base.replace("Windows, Linux, macOS, WSL", "macOS"), {("CU-L1", "windows"), ("CU-L1", "linux"), ("CU-L1", "wsl")}),

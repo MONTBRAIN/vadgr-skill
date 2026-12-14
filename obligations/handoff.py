@@ -29,11 +29,10 @@ from gates.desk import Desk, Refused, Unjudged  # noqa: E402
 from gates.repo import Context  # noqa: E402
 from ledger import gitcmd  # noqa: E402
 from obligations import carry, heads  # noqa: E402
-from obligations.named import Asked, named  # noqa: E402
+from obligations.named import Asked, answered, named  # noqa: E402
 from obligations.owed import planned  # noqa: E402
 from supervisor.blocked import stopped  # noqa: E402
 from supervisor.snapshot import Worktree  # noqa: E402
-from verify import cells  # noqa: E402
 from verify.cells import ATTRIBUTES  # noqa: E402
 
 _TIMEOUT_S = 600
@@ -85,11 +84,11 @@ def request(desk: Desk, c: Context, what: str, host: str) -> dict:
     item, book = planned(records, c)
     more = {}
     if what == "approval":
-        lease, done = desk.view.lease(), cells.approved(records, item.item)
+        lease, done = desk.view.lease(), answered(records, item.item)
         host = "" if lease is None else lease.holder           # nobody else approves one
         more = {"exclusions": [[*place, why] for place, why in book.excluded.items() if (*place, why) not in done]}
         if not more["exclusions"]:
-            raise Unjudged("each exclusion of the matrix is approved")
+            raise Unjudged("each exclusion of the matrix has its answer")
     rows = {h["host_id"]: h["machine_id"] for h in (desk.view.host_map() or {"hosts": []})["hosts"]}
     if host not in rows or (what == "code-review" and rows[host] == rows.get(desk.host.host_id)):
         raise Unjudged(f"{host} cannot be asked for that")

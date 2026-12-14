@@ -127,7 +127,7 @@ that starts with a dot, at its path there, and the `.gitattributes` at its top, 
 or in the same commit, so git stores every file as written. For a patch, add its row to
 `general/PATCHES.md` in the same pull request, with the runbook that caught the defect under `Found
 by`: `evidence` wants it. When the matrix excludes a part for a platform, `handoff.py request --key
-<worktree> --what approval`: the conductor answers it, also when that is you. Three closing passes:
+<worktree> --what approval`: the conductor answers each, also when that is you. Three closing passes:
 `review.py ask --gate closing --key <worktree> --slot <1 to 3> --duration <s>`, which together run every
 cell of their platforms.
 
@@ -198,7 +198,8 @@ another host.
 - `wsl-archive`: `archive.py build --id <id>`.
 - `approval`: for each of the `exclusions`, a part, a platform and a reason, `cells.py approve --id <id> --part <X>
   --platform <p>` when the reason is true: the platform can not have that part. "There is no machine for it" is no
-  reason. Leave one that is not true, and say why in the report.
+  reason. Answer one that is not true with `cells.py refuse --id <id> --part <X> --platform <p> --why <text>`. The
+  holder gets it as a finding, whose fix is a commit that changes the matrix.
 - `code-review` and `closing`: `review.py ask --gate <it> --id <id> --duration <s>`, with `--slot <1 to 3>` for
   `closing`, and `take`. Ask as often as for
   a `design-review`, and then leave it. After a `code-review` that passed, `submit-review` as for

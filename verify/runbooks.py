@@ -6,7 +6,7 @@ from bisect import bisect_right
 from dataclasses import dataclass, field
 
 from verify.documents import Table, fenced, kept, lines, tables
-from verify.parts import placed
+from verify import parts
 
 PATH = re.compile(r"E2E/\d+\.\d+\.\d+/e2e\.md")
 PLATFORMS = frozenset({"wsl", "linux", "windows", "macos", "android", "ios", "windows native", "native windows",
@@ -23,7 +23,6 @@ _ORACLE_WORDS = ("Machine", "Oracle", "Verdict")
 class Runbook:
     cells: dict = field(default_factory=dict)    # (id, n) -> {kind: text}
     matrix: dict = field(default_factory=dict)   # (table, row, n, column) -> value
-    placed: dict = field(default_factory=dict)   # (id, n) -> the platforms that have the cell, for a row
 
 
 @dataclass
@@ -61,27 +60,35 @@ def adds_to(base: str, head: str) -> bool:
 
 def compare(path: str, base: str | None, head: str | None) -> list[list]:
     """What the head loses of the base's runbook; a new runbook loses nothing. A base with no cell
-    with expected text, a new runbook's empty one among them, is compared by its lines instead."""
+    with expected text, a new runbook's empty one among them, is compared by its lines instead. What
+    a platform owed and owes no more is lost too, as the gates of an item read both."""
     base = base or ""
-    old = read(base)
+    old, gone = read(base), [["owed", path, cell, platform] for cell, platform in sorted(_owed(base) - _owed(head or ""))]
     if not any(texts.get("expected") for texts in old.cells.values()):
         before = lines(base)
         at = (0 if before else None) if head is None else kept(before, lines(head))
-        return [] if at is None else [["line", path, at + 1, before[at]]]
+        return gone + ([] if at is None else [["line", path, at + 1, before[at]]])
     new = read(head) if head is not None else Runbook()
-    lost = []
+    lost = gone
     for key, texts in old.cells.items():
         if key not in new.cells:
             lost.append(["cell", path, *key])
         for kind, text in texts.items():
             if not adds_to(text, new.cells.get(key, {}).get(kind, "")):
                 lost.append(["cell", path, *key, kind])
-        if key in new.cells and not set(old.placed.get(key, ())) <= set(new.placed.get(key, ())):
-            lost.append(["cell", path, *key, "platform"])
     for key, value in old.matrix.items():
         if _required(value) and not (key in new.matrix and _required(new.matrix[key])):
             lost.append(["matrix", path, *key])
     return sorted(lost, key=lambda i: [str(p) for p in i])
+
+
+def _owed(text: str) -> set[tuple[str, str]]:
+    """Each cell and platform that has it, by the parser of the gates. One that they cannot read owes nothing."""
+    try:
+        book = parts.parse(text)
+    except parts.Unreadable:
+        return set()
+    return {(cell.id, platform) for platform in parts.PLATFORMS for cell in book.cells_of(platform)}
 
 
 def _cells_table(t: Table) -> bool:
@@ -227,7 +234,6 @@ def _matrix(book: Runbook, size: int, found: list[Table], headings: dict, sectio
     for t in (t for t in found if _cells_table(t)):
         platforms = [c for c, h in enumerate(t.header) if h.replace("*", "").replace("`", "").strip(" ").lower() in PLATFORMS]
         for n, row in t.rows:
-            book.placed[(row[0], numbered[n])] = placed(t.header, row)
             for c in platforms:
                 book.matrix[(t.header[0], row[0], numbered[n], t.names[c])] = row[c]
 

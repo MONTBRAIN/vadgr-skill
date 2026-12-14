@@ -336,7 +336,8 @@ class Session(Desk):
         of = {r.body["finding"]: r.body for r in findings(self.view.all_records(), item)}
         if self.args.finding not in of:
             raise Unjudged(f"{item} has no such finding")
-        why = {"review": "the review check fails until what it read changes", "oracle": "a patch ships the fix of its defect"}.get(
+        why = {"review": "the review check fails until what it read changes", "oracle": "a patch ships the fix of its defect",
+               "approval": "the conductor approves no exclusion for that reason"}.get(
             of[self.args.finding].get("gate"))
         if reply and why is not None:
             raise Unjudged(f"{why}, so give the fix")
