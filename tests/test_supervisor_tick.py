@@ -179,8 +179,8 @@ class BeginTests(TickCase):
         self.assertEqual(self.call("begin")[1]["findings"], [])
         self.assign(item="item-2", host=OTHER, epoch=1)
         for item, name in (("item-1", "f1"), ("item-1", "f2"), ("item-2", "f3")):
-            self.mine.append("owner-finding", {"item": item, "finding": name, "gate": "owner-request", "title": f"fix {name}", "where": "ORG/docs#5",
-                                               "detail": "a long text"})
+            L.conductor_record(self.mine, "owner-finding", {"item": item, "finding": name, "gate": "owner-request", "title": f"fix {name}",
+                                                            "where": "ORG/docs#5", "detail": "a long text"})
         self.mine.append("closure", {"item": "item-1", "epoch": 3, "finding": "f1", "fix": "a" * 40, "reply": ""})
         self.assertEqual(self.call("begin")[1]["findings"],
                          [{"item": "item-1", "finding": "f2", "gate": "owner-request", "title": "fix f2", "where": "ORG/docs#5"}])

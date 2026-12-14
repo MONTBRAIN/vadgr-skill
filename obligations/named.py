@@ -25,6 +25,9 @@ class Asked:
     body: dict
     left: list[str]                 # the parts, or what was asked
 
+    def shown(self) -> dict:
+        return {"id": self.id, **{k: self.body[k] for k in ("what", "item", "head", "repo", "exclusions") if k in self.body}}
+
 
 def name_of(record: Record) -> str:
     text = json.dumps([record.host, record.kind, record.body], sort_keys=True)
@@ -52,6 +55,9 @@ def whole(r: Record) -> None:
             or not _PLACE.match(b["repo"]) or not _PLACE.match(b["branch"]) or ".." in b["branch"] + b["repo"] \
             or not isinstance(b.get("refused", []), list) or not isinstance(b.get("platform"), (str, type(None))):
         raise ValueError("a request to a host cannot be read")
+    given = b.get("exclusions", [])
+    if not isinstance(given, list) or not all(isinstance(one, list) and len(one) == 3 and all(isinstance(t, str) for t in one) for one in given):
+        raise ValueError("a request to approve cannot be read")
     if r.kind == "obligation" and (b.get("platform") not in PLATFORMS or not isinstance(b.get("parts"), list)
                                    or not all(isinstance(p, str) for p in b["parts"])
                                    or not isinstance(b.get("definitions", {}), dict)):
@@ -95,6 +101,9 @@ def _left(records: list[Record], me: str, r: Record) -> list[str]:
         now, want = cells.newest_results(records, b["item"], b["platform"], b["qualified"]), b.get("definitions") or {}
         return [part for part in b["parts"] if part not in now or now[part]["result"] != "pass"
                 or (part in want and now[part]["definitions"] != want[part])]
+    if b["what"] == "approval":
+        done = cells.approved(records, b["item"])
+        return [f"{platform} {part}" for part, platform, why in b.get("exclusions", []) if (part, platform, why) not in done]
     if b["what"] == "wsl-archive":
         # A refusal names the archive records that were not what they said, so a rebuild of
         # the same bytes is a new record that answers it.

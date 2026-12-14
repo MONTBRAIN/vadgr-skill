@@ -158,11 +158,14 @@ class Hand:
         records = [r for r in self._records() if not (r.opaque and r.kind in ("obligation", "request"))]
         rows = self._rows()
         able, held, without = self._able(verdicts, records), self._held(records), set()
+        approvals = any(r.kind == "request" and not r.opaque and r.body.get("what") == "approval" for r in records)
         for host in sorted({r.body.get("host") for r in records if r.kind in ("obligation", "request", "judgement") and not r.opaque} - {None}):
-            if not self._gone(host, verdicts, records):
+            gone = self._gone(host, verdicts, records)
+            if not gone and (host == self._ledger.host_id or not approvals):
                 continue
             try:
-                asked = [a for a in named(records, host) if a.left]
+                # What the conductor must approve goes with the role, also from a host that is alive.
+                asked = [a for a in named(records, host) if a.left and (gone or a.body["what"] == "approval")]
             except ValueError:
                 continue             # one host's record that cannot be read stops no other
             for one in asked:
@@ -174,6 +177,8 @@ class Hand:
         self.without = sorted(without)
 
     def _other(self, one: Asked, host: str, able: list[str], held: dict[str, dict], rows: dict[str, dict]) -> str | None:
+        if one.body["what"] == "approval":
+            return self._ledger.host_id                  # only the conductor may, and it is this host
         assignee = held.get(one.body["item"], {}).get("host")
         if one.body.get("platform"):
             fit = [h for h in able if h != host and rows[h]["platform"] == one.body["platform"]]

@@ -113,7 +113,7 @@ class RequiredTests(unittest.TestCase):
     def test_the_kinds_and_states_that_an_item_goes_through_are_named(self):
         text = " ".join((SKILL / "ITEM.md").read_text(encoding="utf-8").split())
         for word in ("`open-pull-request`", "`close-pull-request`", "`delete-branch`", "`push-branch`", "`closed`", "--field <name>=<value>",
-                     "cells.py approve --key <worktree> --part <X> --platform <p>", '"result": "blocked"', "`result`"):
+                     "cells.py approve --id <id> --part <X> --platform <p>", "--what approval", '"result": "blocked"', "`result`"):
             self.assertIn(word, text)
 
 

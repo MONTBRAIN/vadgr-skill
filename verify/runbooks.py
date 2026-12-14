@@ -6,6 +6,7 @@ from bisect import bisect_right
 from dataclasses import dataclass, field
 
 from verify.documents import Table, fenced, kept, lines, tables
+from verify.parts import placed
 
 PATH = re.compile(r"E2E/\d+\.\d+\.\d+/e2e\.md")
 PLATFORMS = frozenset({"wsl", "linux", "windows", "macos", "android", "ios", "windows native", "native windows",
@@ -22,6 +23,7 @@ _ORACLE_WORDS = ("Machine", "Oracle", "Verdict")
 class Runbook:
     cells: dict = field(default_factory=dict)    # (id, n) -> {kind: text}
     matrix: dict = field(default_factory=dict)   # (table, row, n, column) -> value
+    placed: dict = field(default_factory=dict)   # (id, n) -> the platforms that have the cell, for a row
 
 
 @dataclass
@@ -74,6 +76,8 @@ def compare(path: str, base: str | None, head: str | None) -> list[list]:
         for kind, text in texts.items():
             if not adds_to(text, new.cells.get(key, {}).get(kind, "")):
                 lost.append(["cell", path, *key, kind])
+        if key in new.cells and not set(old.placed.get(key, ())) <= set(new.placed.get(key, ())):
+            lost.append(["cell", path, *key, "platform"])
     for key, value in old.matrix.items():
         if _required(value) and not (key in new.matrix and _required(new.matrix[key])):
             lost.append(["matrix", path, *key])
@@ -223,6 +227,7 @@ def _matrix(book: Runbook, size: int, found: list[Table], headings: dict, sectio
     for t in (t for t in found if _cells_table(t)):
         platforms = [c for c, h in enumerate(t.header) if h.replace("*", "").replace("`", "").strip(" ").lower() in PLATFORMS]
         for n, row in t.rows:
+            book.placed[(row[0], numbered[n])] = placed(t.header, row)
             for c in platforms:
                 book.matrix[(t.header[0], row[0], numbered[n], t.names[c])] = row[c]
 

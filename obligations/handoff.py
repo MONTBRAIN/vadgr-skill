@@ -4,6 +4,7 @@
     handoff.py list
     handoff.py open --id <id>
     handoff.py request --key <worktree> --what code-review|closing --host <host>
+    handoff.py request --key <worktree> --what approval
     handoff.py collect --key <worktree>
         each with --nonce <n> --token <t>
 """
@@ -32,10 +33,11 @@ from obligations.named import Asked, named  # noqa: E402
 from obligations.owed import planned  # noqa: E402
 from supervisor.blocked import stopped  # noqa: E402
 from supervisor.snapshot import Worktree  # noqa: E402
+from verify import cells  # noqa: E402
 from verify.cells import ATTRIBUTES  # noqa: E402
 
 _TIMEOUT_S = 600
-REQUESTS = ("code-review", "closing")
+REQUESTS = ("code-review", "closing", "approval")
 
 
 def asked(desk: Desk) -> list[Asked]:
@@ -79,7 +81,15 @@ def context(desk: Desk, one: Asked) -> Context:
 # -- by the assignee -----------------------------------------------------------------------
 
 def request(desk: Desk, c: Context, what: str, host: str) -> dict:
-    item, _ = planned(desk.view.all_records(), c)
+    records = desk.view.all_records()
+    item, book = planned(records, c)
+    more = {}
+    if what == "approval":
+        lease, done = desk.view.lease(), cells.approved(records, item.item)
+        host = "" if lease is None else lease.holder           # nobody else approves one
+        more = {"exclusions": [[*place, why] for place, why in book.excluded.items() if (*place, why) not in done]}
+        if not more["exclusions"]:
+            raise Unjudged("each exclusion of the matrix is approved")
     rows = {h["host_id"]: h["machine_id"] for h in (desk.view.host_map() or {"hosts": []})["hosts"]}
     if host not in rows or (what == "code-review" and rows[host] == rows.get(desk.host.host_id)):
         raise Unjudged(f"{host} cannot be asked for that")
@@ -87,7 +97,7 @@ def request(desk: Desk, c: Context, what: str, host: str) -> dict:
     if pushed != c.head:
         raise Unjudged("that head is not pushed")
     desk.append(("request", {"item": item.item, "epoch": item.epoch, "head": c.head, "qualified": heads.qualified(c.tree, c.head),
-                             "what": what, "host": host, "repo": item.repo, "branch": c.worktree.branch}))
+                             "what": what, "host": host, "repo": item.repo, "branch": c.worktree.branch, **more}))
     return {"result": "done"}
 
 
@@ -151,7 +161,7 @@ def main(argv: list[str]) -> int:
     for name in ("request", "collect"):
         made[name].add_argument("--key", required=True)
     made["request"].add_argument("--what", required=True, choices=REQUESTS, dest="asked")
-    made["request"].add_argument("--host", required=True)
+    made["request"].add_argument("--host", default="", help="for a review or a closing pass")
     args = parser.parse_args(argv)
     host, code = H.opened(args.home)
     if host is None:
@@ -161,8 +171,7 @@ def main(argv: list[str]) -> int:
         desk.refresh()
         if args.what == "list":
             still = stopped(desk.view.all_records())         # what was asked for a blocked item waits with it
-            got = {"result": "done", "open": [{"id": a.id, "left": a.left, **{k: a.body[k] for k in ("what", "item", "head", "repo")}}
-                                              for a in asked(desk) if a.body["item"] not in still]}
+            got = {"result": "done", "open": [{**a.shown(), "left": a.left} for a in asked(desk) if a.body["item"] not in still]}
         elif args.what == "open":
             c = context(desk, find(desk, args.id, "cells", "wsl-archive", *REQUESTS))
             got = {"result": "open", "path": str(c.tree), "head": c.head, "base": c.base}

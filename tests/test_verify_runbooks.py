@@ -339,6 +339,9 @@ class MatrixTests(unittest.TestCase):
         for base, head, lost in ((ROWS, two, True), (two, one, True), (two, of("Platform", "Linux"), True), (one, two, False), (two, ROWS, False),
                                  (one, of("action", "Linux"), False), (one, of("Platform", "not macOS"), False)):
             self.assertEqual(compare(P, base, head), [["cell", P, "A1", 1, "platform"]] if lost else [], (base[:60], head[:60]))
+        text = "**Cell A1 - run it**\n\nExpected: it prints ok.\n\nMachine: the log says ok\n"          # no table, so no platform has it
+        head = ROWS.replace("| A1 | run it | it prints ok. | the log says ok | pass | Not-Needed: no desktop |\n", "") + "\n" + text
+        self.assertIn(["cell", P, "A1", 1, "platform"], compare(P, ROWS, head))
 
     def test_an_entry_not_needed_on_the_base_and_removed_is_no_loss(self):
         base = "| id | Expected | WSL | macOS |\n|---|---|---|---|\n| 1 | x | pass | Not-Needed: y |\n"

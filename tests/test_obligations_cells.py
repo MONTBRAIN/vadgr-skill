@@ -178,6 +178,7 @@ class GateCase(CellCase):
         self.mine.push()
 
     def approve(self, part="CU", platform="wsl", why=None):
+        git(self.path, "push", "-q", "origin", f"HEAD:refs/heads/{HOST}/p")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             handoff.main(["request", "--key", self.key, "--what", "approval", "--nonce", self.nonce, "--token", TOKEN, "--home", str(self.home)])

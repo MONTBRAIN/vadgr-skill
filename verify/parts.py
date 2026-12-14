@@ -13,6 +13,10 @@ _PART = re.compile(r"^## Part ([A-Z][A-Z0-9]*)\b.*$", re.MULTILINE)
 _ID = re.compile(r"\A[A-Z][A-Z0-9]*(-[A-Z0-9]+)*[a-z]?\Z")
 _MATRIX = re.compile(r"^## Per-OS results\b.*$", re.MULTILINE)
 _PLACE = re.compile(r"\A(?:platforms?|os|operating system.*)\Z", re.IGNORECASE)     # the column that says where a cell runs
+# What a cell may say there beside its platforms. With any other word, such as `except`, nobody can say
+# which platforms it names, and it is a cell of every one.
+_KNOWN = frozenset({*PLATFORMS, "native", "both", "and", "or", "then", "where", "supported", "architecture", "architectures", "session", "sessions",
+                    "x64", "arm64", "x86_64", "aarch64", "intel", "apple", "silicon", "x11", "wayland"})
 _NOT_NEEDED = re.compile(r"\Anot-needed\b[:.,\s]*", re.IGNORECASE)
 
 
@@ -69,6 +73,14 @@ def _tables(text: str) -> list[tuple[list[str], list[list[str]]]]:
     return found
 
 
+def placed(header: list[str], row: list[str]) -> tuple[str, ...]:
+    """The platforms that a row of a table of cells names. One that names none, as each row of a table
+    with no such column, is of all."""
+    said = " ".join(value for name, value in zip(header, row) if _PLACE.match(name.replace("*", "").strip()))
+    words = {word for word in re.findall(r"\w+", said.lower()) if not word.isdigit()}
+    return tuple(p for p in PLATFORMS if p in words) if words <= _KNOWN and words & set(PLATFORMS) else PLATFORMS
+
+
 def _section(text: str, start: int) -> str:
     end = text.find("\n## ", start)
     return text[start:] if end < 0 else text[start:end]
@@ -86,10 +98,7 @@ def _cells(part: str, text: str) -> list[Cell]:
             if not _ID.match(row[0]):
                 raise Unreadable(f"Part {part}: {row[0]!r} is not the id of a cell")
             kept = [[header[n], value] for n, value in enumerate(row) if n not in status]
-            # A row that names no platform there is of every one, as is each row of a table with no such column.
-            place = " ".join(row[n] for n, name in enumerate(header) if _PLACE.match(name)).lower()
-            found.append(Cell(row[0], part, hashlib.sha256(json.dumps(kept).encode()).hexdigest(),
-                              tuple(p for p in PLATFORMS if re.search(rf"\b{p}\b", place)) or PLATFORMS))
+            found.append(Cell(row[0], part, hashlib.sha256(json.dumps(kept).encode()).hexdigest(), placed(header, row)))
     if not found:
         raise Unreadable(f"Part {part} has no cell")
     return found

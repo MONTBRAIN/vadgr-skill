@@ -54,6 +54,11 @@ class HostCase(ControlCase):
 
 
 class AuthorityTests(HostCase):
+    def setUp(self):
+        super().setUp()
+        self.mine.append("item", Item("item-1", 3, "implementing", "", "", "", 1, 14, REPO, "0.4.9").body())
+        self.mine.push()
+
     def why(self, kind="push-branch", fields=None, claim=None):
         fields = {"repo": REPO, "branch": f"{HOST}/item-1", "commit": "c"} if fields is None else fields
         authority = Authority(self.view(), HOST, DOCS)
@@ -91,8 +96,6 @@ class AuthorityTests(HostCase):
 
     def test_only_a_branch_of_this_host(self):
         self.assign()
-        self.mine.append("item", Item("item-1", 3, "implementing", "", "", "", 1, 14, REPO, "0.4.9").body())
-        self.mine.push()
         for kind, more in (("push-branch", {"commit": "c"}), ("delete-branch", {}),
                            ("open-pull-request", {"owner": "bot", "base": "master", "title": "t", "body": "b"})):
             for branch, ok in ((f"{HOST}/x", True), (f"{OTHER}/x", False), ("x", False), (f"{HOST}x", False)):
@@ -511,7 +514,8 @@ class RunCase(TokenCase):
         self.kinds = kinds
 
     def look_after(self):
-        """The lookup sees it once its command has run."""
+        """The lookup sees it once its command has run. Somebody asked there, so a comment may go there."""
+        L.conductor_record(self.mine, "owner-request", {"where": f"{REPO}#5"})
         real = self.kinds["comment"].look
         seen = []
 

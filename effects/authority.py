@@ -113,8 +113,10 @@ class Authority:
             record = current(self._view.all_records(), item)
         except ValueError:
             return f"the record of {item} cannot be read"
-        state = None if record is None else record.from_ if record.state == "blocked" else record.state
-        return f"{item} is not implementing yet: its design comes first" if state in (None, "planned", "designed") else None
+        if record is None:
+            return f"{item} has no record: its design comes first"
+        state = record.from_ if record.state == "blocked" else record.state
+        return f"{item} is not implementing yet: its design comes first" if state in ("planned", "designed") else None
 
     def _iteration_branch(self, kind: str, fields: dict, item: str, epoch: int) -> str | None:
         """None when the branch is the one the item's record names, in a repository of its assignment,

@@ -107,7 +107,8 @@ The file has one row for each cell of the part that this platform has, and no ot
 "pass", "observed": <what you saw>, "evidence": [<file>, ...]}, "A2": {"result": "blocked", "observed":
 <what is missing>, "evidence": []}}`. The results are `pass`, `fail` and `blocked`. The `Platform` column
 of a runbook's table says which platforms have the cell: windows, linux, macos, wsl. A row that names
-none is of all four.
+none is of all four, and so is one with a word beside them that no list knows, such as `except`. Name the
+platforms that have the cell, and no other. A change of the runbook that takes a platform from a cell is a loss.
 
 A result is what you saw and captured. A cell that you did not run has no result. A failure
 goes into a test first, then a fix, and the cell runs again from a clean state.
@@ -125,9 +126,8 @@ that starts with a dot, at its path there, and the `.gitattributes` at its top, 
 `e2e_evidence/<repo>-<minor>/` of the documents, and commit them with the `.gitattributes` first
 or in the same commit, so git stores every file as written. For a patch, add its row to
 `general/PATCHES.md` in the same pull request, with the runbook that caught the defect under `Found
-by`: `evidence` wants it. When you conduct,
-`cells.py approve --key <worktree> --part <X> --platform <p>` for each exclusion of the matrix that
-is true. Three closing passes:
+by`: `evidence` wants it. When the matrix excludes a part for a platform, `handoff.py request --key
+<worktree> --what approval`: the conductor answers it, also when that is you. Three closing passes:
 `review.py ask --gate closing --key <worktree> --slot <1 to 3> --duration <s>`, which together run every
 cell of their platforms.
 
@@ -196,6 +196,9 @@ another host.
 - `cells`: run the parts in `left` there, and `cells.py record --id <id> --part <X> --results <file>` each. On WSL first
   `PY SKILL/obligations/archive.py fetch --id <id>`, and test that archive with `--artifact <sha256>`.
 - `wsl-archive`: `archive.py build --id <id>`.
+- `approval`: for each of the `exclusions`, a part, a platform and a reason, `cells.py approve --id <id> --part <X>
+  --platform <p>` when the reason is true: the platform can not have that part. "There is no machine for it" is no
+  reason. Leave one that is not true, and say why in the report.
 - `code-review` and `closing`: `review.py ask --gate <it> --id <id> --duration <s>`, with `--slot <1 to 3>` for
   `closing`, and `take`. Ask as often as for
   a `design-review`, and then leave it. After a `code-review` that passed, `submit-review` as for

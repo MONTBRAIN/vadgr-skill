@@ -20,6 +20,7 @@ from ledger.control import DEFAULT_CONSTANTS as C
 from ledger.gitcmd import GitError
 from ledger.store import LedgerUnreachable
 from supervisor import facts
+from verify.records import Item
 
 WIN = "vadgr-win-01"
 WITHOUT = {**VERSION_ONE, "hosts": [h for h in VERSION_ONE["hosts"] if h["host_id"] != HOST], "phone_bridge_machine": "m2"}
@@ -218,6 +219,8 @@ class AuthorityTests(OutCase):
 
     def test_nothing_goes_out_but_the_issue_of_this_condition(self):
         self.assign()
+        self.mine.append("item", Item("item-1", 3, "implementing", "", "", "", 1, 14, REPO, "0.4.9").body())
+        self.mine.push()
         self.assertIsNone(self.why())
         self.assertIsNone(self.issue("sessions"))
         for out, word in ((self.retire, "retired"), (self.drop, "map")):

@@ -82,10 +82,16 @@ def newest_results(records: list[Record], item: str, platform: str, qualified: s
             and (platform != "wsl" or (built is not None and body.get("artifact") == built.body["sha256"]))}
 
 
+def _passed(body: dict) -> dict[str, str]:
+    """Each cell that passed there, and its definition."""
+    rows = body["cells"]
+    return {name: d for name, d in body["definitions"].items() if isinstance(rows.get(name), dict) and rows[name].get("result") == "pass"}
+
+
 def unproved(book: Runbook, records: list[Record], item: str, platform: str, qualified: str, parts: list[str]) -> list[str]:
     now = newest_results(records, item, platform, qualified)
     return [part for part in parts if part not in now or now[part]["result"] != "pass"
-            or any(now[part]["definitions"].get(c.id) != c.definition for c in book.cells_of(platform, part))]
+            or any(_passed(now[part]).get(c.id) != c.definition for c in book.cells_of(platform, part))]
 
 
 def last_proved(records: list[Record], item: str, platform: str) -> tuple[str, dict[str, str]] | None:
@@ -97,13 +103,19 @@ def last_proved(records: list[Record], item: str, platform: str) -> tuple[str, d
             if body["qualified"] != at:
                 at, proved = body["qualified"], {}
             head = body["head"]
-            proved = {**proved, **body["definitions"]}
+            proved = {**proved, **_passed(body)}
         elif body["qualified"] == at:
             proved = {name: d for name, d in proved.items() if name not in body["definitions"]}
     return None if at is None else (head, proved)
 
 
 # -- the rules of the gates ---------------------------------------------------------------
+
+def approved(records: list[Record], item: str) -> set[tuple]:
+    """The part, the platform and the reason of each exclusion that the conductor approved."""
+    return {(b.get("part"), b.get("platform"), b.get("why")) for b in (r.body for r in records if r.kind == "judgement" and not r.opaque)
+            if b.get("what") == "not-needed" and b.get("item") == item}
+
 
 def every(book: Runbook, records: list[Record], item: str, qualified: str) -> str:
     """Every platform passed every part that it owes on that head, and the conductor approved each
@@ -112,9 +124,8 @@ def every(book: Runbook, records: list[Record], item: str, qualified: str) -> st
             for part in unproved(book, records, item, platform, qualified, book.owed(platform))]
     if left:
         return "not passed on this head: " + ", ".join(left)
-    approved = {(b.get("part"), b.get("platform"), b.get("why")) for b in (r.body for r in records if r.kind == "judgement" and not r.opaque)
-                if b.get("what") == "not-needed" and b.get("item") == item}
-    alone = [f"{platform} {part}" for (part, platform), why in book.excluded.items() if (part, platform, why) not in approved]
+    done = approved(records, item)
+    alone = [f"{platform} {part}" for (part, platform), why in book.excluded.items() if (part, platform, why) not in done]
     if alone:
         return "excluded and not approved: " + ", ".join(alone)
     return ""
