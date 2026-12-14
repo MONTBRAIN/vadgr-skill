@@ -121,7 +121,7 @@ class ItemFileTests(unittest.TestCase):
     """The same for the file that a session reads before it works on an item."""
 
     SCRIPTS = {"gates/items.py": ("plan", "move", "step", "show", "look"), "gates/review.py": ("ask", "take", "close"),
-               "obligations/cells.py": ("record", "approve", "own-cells", "every-platform", "closing-passes", "evidence"),
+               "obligations/cells.py": ("record", "approve", "refuse", "own-cells", "every-platform", "closing-passes", "evidence"),
                "obligations/handoff.py": ("open", "request", "collect"), "obligations/archive.py": (), "obligations/owed.py": (),
                "gates/repo.py": (), "gates/plan.py": (), "gates/delivery.py": (), "gates/goldens.py": ("take",), "phone/use.py": (),
                "commands/heavy.py": ("take", "release"),

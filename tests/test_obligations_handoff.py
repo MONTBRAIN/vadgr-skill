@@ -11,6 +11,7 @@ from tests.test_effects_run import HOST, OTHER, PLATFORM, REPO
 from tests.test_gates_plan import TOKEN
 from tests.test_obligations_owed import RaiseCase
 
+from gates import findings as F
 from gates import items, review
 from ledger import lease as L
 from ledger.records import Lease, Record
@@ -531,9 +532,35 @@ class RequestTests(HandoffCase):
         for platform in ("linux", "windows"):
             self.assertEqual(approve(row["id"], "CU", platform)["result"], "done")
         self.assertEqual(self.mac.open(), [])
-        self.assertIn("approved", self.approval()[1]["why"])                 # there is nothing more to ask
+        self.assertIn("has its answer", self.approval()[1]["why"])                 # there is nothing more to ask
         why = self.mine_(cells, "every-platform", "--key", self.key)[1]["why"]
         self.assertTrue(why.startswith("not passed on this head"), why)
+
+    def test_an_exclusion_that_is_not_true_is_a_finding_for_the_holder(self):
+        def refuse(*more, call=self.mine_):
+            return call(cells, "refuse", "--id", row["id"], "--part", "CU", "--platform", "wsl", *more)[1]
+        self.approval()
+        (row,) = [r for r in self.mine_(handoff, "list")[1]["open"] if r["what"] == "approval"]
+        self.assertIn("say why", refuse("--why", " ")["why"])
+        with mock.patch.object(cells, "conducts", lambda desk: False):
+            self.assertIn("conductor", refuse("--why", "it has one")["why"])
+        self.assertEqual(refuse("--why", "this WSL has a window")["result"], "done")
+        (found,) = F.open_ones(self.mine.records(HOST), "item-1")
+        self.assertEqual((found["gate"], found["title"], found["detail"]), ("approval", "Part CU is not excluded for wsl", "this WSL has a window"))
+        (row,) = [r for r in self.mine_(handoff, "list")[1]["open"] if r["what"] == "approval"]
+        self.assertEqual(sorted(row["left"]), ["linux CU", "windows CU"])          # it has its answer
+        got = self.mine_(review, "close", "--key", self.key, "--finding", found["finding"], "--reply", "it has none")[1]
+        self.assertEqual((got["result"], "give the fix" in got["why"]), ("error", True), got)
+        for platform in ("linux", "windows"):
+            self.mine_(cells, "approve", "--id", row["id"], "--part", "CU", "--platform", platform)
+        self.assertIn("has its answer", self.approval()[1]["why"])
+        # Another reason in the matrix is another exclusion, so it can be asked for.
+        book = self.path / f"E2E/{self.minor}/e2e.md"
+        self.write({f"E2E/{self.minor}/e2e.md": book.read_text(encoding="utf-8").replace("it has no window", "its window is the one of Windows")})
+        self.publish()
+        self.assertEqual(self.approval()[1]["result"], "done")
+        (row,) = [r for r in self.mine_(handoff, "list")[1]["open"] if r["what"] == "approval"]
+        self.assertEqual(row["exclusions"], [["CU", "wsl", "its window is the one of Windows"]])
 
     def test_exclusions_that_nobody_can_read_are_an_error(self):
         body = {"item": "item-1", "epoch": 4, "head": self.head, "qualified": "q", "what": "approval", "host": HOST, "repo": REPO, "branch": "b"}

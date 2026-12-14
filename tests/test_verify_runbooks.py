@@ -1,6 +1,9 @@
 import unittest
 
+from tests.test_verify_parts import BOOK
+
 from verify.documents import Unreadable
+from verify.parts import PLATFORMS as OWNERS
 from verify.runbooks import PATH, adds_to, compare, complete, read
 
 P = "E2E/1.2.3/e2e.md"
@@ -332,16 +335,24 @@ class MatrixTests(unittest.TestCase):
         self.assertEqual(compare(P, ROWS, head), [["matrix", P, "Part", "cells", 1, "Linux"],
                                                   ["matrix", P, "Part", "cells", 1, "WSL"]])
 
-    def test_a_cell_that_fewer_platforms_have_is_lost(self):
-        def of(title, text):
-            return ROWS.replace("| id | action |", f"| id | {title} |").replace("| run it |", f"| {text} |")
-        two, one = of("Platform", "WSL and macOS"), of("Platform", "WSL")
-        for base, head, lost in ((ROWS, two, True), (two, one, True), (two, of("Platform", "Linux"), True), (one, two, False), (two, ROWS, False),
-                                 (one, of("action", "Linux"), False), (one, of("Platform", "not macOS"), False)):
-            self.assertEqual(compare(P, base, head), [["cell", P, "A1", 1, "platform"]] if lost else [], (base[:60], head[:60]))
-        text = "**Cell A1 - run it**\n\nExpected: it prints ok.\n\nMachine: the log says ok\n"          # no table, so no platform has it
-        head = ROWS.replace("| A1 | run it | it prints ok. | the log says ok | pass | Not-Needed: no desktop |\n", "") + "\n" + text
-        self.assertIn(["cell", P, "A1", 1, "platform"], compare(P, ROWS, head))
+    def test_a_cell_that_a_platform_owes_no_more_is_lost(self):
+        # As the gates read it, whatever the change is: each of these passed the comparison of texts.
+        # With the second header there is no expected text, and the runbook is compared by its lines.
+        two = BOOK.replace("| cell | exact action | expected result |\n|---|---|---|\n| CU-L1 | use it |",
+                           "| cell | Platform | expected result |\n|---|---|---|\n| CU-L1 | Windows, Linux, macOS, WSL |").replace("Not-Needed", "not run")
+        for base in (two, two.replace("Expected", "Wanted").replace("expected result", "result")):
+            for head, want in (
+                    (base.replace("Windows, Linux, macOS, WSL", "macOS"), {("CU-L1", "windows"), ("CU-L1", "linux"), ("CU-L1", "wsl")}),
+                    (base.replace("Windows, Linux, macOS, WSL", "every host except WSL"), set()),
+                    (base.replace("| # | Precondition", "| id | Precondition"), None),
+                    (base.replace("| A: the install | pass | not run |", "| A: the install | Not-Needed: x | not run |"), {("A1", "wsl"), ("AW2", "wsl")}),
+                    (base.replace("Legend:", "| Part | WSL |\n|---|---|\n| A | Not-Needed: x |\n\nLegend:"), {("A1", "wsl"), ("AW2", "wsl")}),
+                    (base + "\nmore prose\n", set()), (base, set())):
+                self.assertEqual(head == base, (head, want) == (base, set()))            # each change is one
+                lost = {(one[2], one[3]) for one in compare(P, base, head) if one[0] == "owed"}
+                self.assertEqual(lost, want if want is not None else {(c, p) for c in ("A1", "AW2", "CU-L1", "CU-L2a") for p in OWNERS})
+        self.assertEqual([one for one in compare(P, two, None) if one[:3] == ["owed", P, "A1"]], [["owed", P, "A1", p] for p in sorted(OWNERS)])
+        self.assertEqual([one for one in compare(P, ROWS, two) if one[0] == "owed"], [])          # no gate could read that base
 
     def test_an_entry_not_needed_on_the_base_and_removed_is_no_loss(self):
         base = "| id | Expected | WSL | macOS |\n|---|---|---|---|\n| 1 | x | pass | Not-Needed: y |\n"
