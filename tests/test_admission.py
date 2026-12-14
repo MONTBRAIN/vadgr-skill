@@ -2,10 +2,10 @@ import os
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from tests.support import git
@@ -34,25 +34,22 @@ def quiet(path: Path, window_s: float = 1.0, deadline_s: float = 30.0) -> bool:
 
 
 class QuietTests(unittest.TestCase):
-    def test_a_file_that_keeps_growing_is_never_quiet(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path, stop = Path(tmp) / "ticks", threading.Event()
-            path.write_text("x")
+    def test_a_file_is_quiet_once_it_stops_growing_and_never_before(self):
+        for writes, want in ((99, False), (1, True), (0, True)):
+            with tempfile.TemporaryDirectory() as tmp:
+                path, clock, left = Path(tmp) / "ticks", [0.0], [writes]
+                path.write_text("x")
 
-            def grow():
-                while not stop.is_set():
-                    with open(path, "a") as fh:
-                        fh.write("x")
-                    time.sleep(0.02)
+                def window(seconds):
+                    clock[0] += seconds
+                    if left[0]:
+                        left[0] -= 1
+                        with open(path, "a") as fh:
+                            fh.write("x")
 
-            writer = threading.Thread(target=grow)
-            writer.start()
-            try:
-                self.assertFalse(quiet(path, window_s=0.2, deadline_s=1.5))
-            finally:
-                stop.set()
-                writer.join()
-            self.assertTrue(quiet(path, window_s=0.2, deadline_s=1.5))
+                # On a clock of its own: a loaded machine can keep a real writer waiting for a whole window.
+                with mock.patch(f"{__name__}.time", SimpleNamespace(monotonic=lambda: clock[0], sleep=window)):
+                    self.assertEqual(quiet(path, window_s=0.2, deadline_s=1.5), want, writes)
 
 
 def cell(code: str = "print('1 passed')", **changes) -> A.Cell:
