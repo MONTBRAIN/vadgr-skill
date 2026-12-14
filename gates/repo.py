@@ -199,9 +199,9 @@ def _no_machine(c: Context) -> None:
     A private one may also quote what a product holds, as the output of its tests does."""
     places = [(c.tree, c.base)]
     if c.worktree.repo not in PUBLIC:
-        places += [(clone, _BASE) for clone in (c.home / "repos" / name for name in sorted(PUBLIC)) if clone.is_dir()]
+        places += [(clone, _BASE) for clone in (c.home / "repos" / name for name in {name for _, name in CELL_GATES}) if clone.is_dir()]
     texts = [(n, (c.tree / n).read_bytes()) for n in c.changed() if (c.tree / n).is_file()]
-    for name, data in [("a file name", "\n".join(c.changed()).encode()), *texts, ("a commit message", c.git("log", "--format=%B", f"{c.base}..{c.head}").encode())]:
+    for name, data in [("a file name", "\n".join(n for n, _ in texts).encode()), *texts, ("a commit message", c.git("log", "--format=%B", f"{c.base}..{c.head}").encode())]:
         if tailnet(data, held(*places)) is not None:
             raise Refused(f"{name} names a machine of a tailnet: write <tailnet address>")
 

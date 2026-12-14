@@ -115,6 +115,7 @@ class Scanner:
 
     def hidden(self, text: str) -> str:
         """The text with nothing that may not leave, for a report that must arrive."""
+        text = text.replace("\0", "")
         for sign in (*DASHES, *ENCODED):
             text = re.sub(re.escape(sign), "-", text, flags=re.IGNORECASE)
         data = _WHOLE_KEY.sub(b"<credential>", text.encode("utf-8", "replace"))
