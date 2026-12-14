@@ -14,6 +14,7 @@ from tests.test_supervisor_cycle import CycleCase
 
 from commands.probes import Call
 from supervisor import scan, stuck, ticks, work, worktrees
+from supervisor.cycle import SAME
 from supervisor.process import Clone, Config, write_config
 from supervisor.recovery import FLAG
 from supervisor.snapshot import Snapshots, Worktree
@@ -512,7 +513,11 @@ class SnapshotChoreTests(WorkCase):
         for _ in range(3):
             said = chore()
             self.assertEqual((said.count(f"{self.key}: "), said.startswith(self.key)), (1, True))
-        self.flagged = [self.key]
+        self.flagged = [self.key]                              # nobody looks at it now, and it still has no copy
+        self.assertIs(chore(), SAME)
+        self.flagged = []
+        hook.unlink()
+        now[0] += timedelta(seconds=1800)
         self.assertIsNone(chore())
 
     def test_the_epoch_is_this_hosts_own(self):

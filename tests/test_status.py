@@ -115,7 +115,15 @@ class ToldTests(unittest.TestCase):
         view = FakeView(records={"vadgr-win-01": [gone], "vadgr-macos-01": [self.told("vadgr-macos-01", "snapshots", 60, state="set")]})
         self.assertFalse([line for line in lines(view) if line.startswith("reports")])
 
-    def test_a_host_shows_all_of_its_own_whole_and_its_last_end(self):
+    def test_a_long_reason_is_cut_on_the_screen_and_whole_in_the_facts(self):
+        rows = [self.told("vadgr-win-01", f"c{n}", 60, "y" * n, state="set") for n in (100, 101)]
+        view = FakeView(records={"vadgr-win-01": rows})
+        got = named_thing(view, S.gather(view), "win-01")
+        said = "".join(got.lines)
+        self.assertEqual((said.count("y"), said.count("...")), (200, 1))
+        self.assertEqual([len(t["why"]) for t in got.facts["told"]], [101, 100])
+
+    def test_a_host_shows_all_of_its_own_and_its_last_end(self):
         rows = [self.told("vadgr-win-01", f"c{n}", 600 - n, "y" * 50, state="set") for n in range(5)]
         rows += [record("vadgr-win-01", "session-end", age, {"kind": "failed", "why": why, "code": 7, "reason": "no login", "ticks": 0})
                  for age, why in ((9000, "another"), (7200, "no first tick"))]

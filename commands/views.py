@@ -17,6 +17,7 @@ from verify.records import in_order
 _REPO = re.compile(r"\A([A-Za-z0-9_][A-Za-z0-9_.-]*/)?[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
 
 _GIT_S = 60
+_WHY_SHOWN = 100                 # of one report: an answer of git can fill a phone. `--json` has it whole
 
 
 def _wrapped(lines: list[str]) -> list[str]:
@@ -62,7 +63,8 @@ def told_head(t: dict) -> str:
 
 
 def _told_line(t: dict) -> str:
-    return f"{told_head(t)}: {' '.join(t['why'].split())}"
+    why = " ".join(t["why"].split())
+    return f"{told_head(t)}: {why if len(why) <= _WHY_SHOWN else why[:_WHY_SHOWN] + '...'}"
 
 
 def _host(status, h) -> Answer:

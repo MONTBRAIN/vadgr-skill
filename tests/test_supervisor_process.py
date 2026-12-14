@@ -339,7 +339,7 @@ class RunTests(HostCase):
         self.assertEqual(len(self.fake.sessions), 1)      # with the same session all the time
 
     def test_new_constants_reach_everything_that_was_built_with_the_old_ones(self):
-        made, views, names = {}, [], ("Snapshots", "Renewal", "HolderClock", "LeaseObserver", "Children", "Stuck", "Handover", "Heartbeat", "Watch", "Fleet", "Wake", "ledger_of", "LedgerView")
+        made, views, names = {}, [], ("Snapshots", "Renewal", "HolderClock", "LeaseObserver", "Children", "Stuck", "Handover", "Heartbeat", "Watch", "Fleet", "Wake", "Relay", "Expiring", "ledger_of", "LedgerView")
 
         def keep(name, real):
             def make(*a, **kw):
@@ -352,7 +352,7 @@ class RunTests(HostCase):
         want = {"wip_snapshot_interval_s": 11, "lease_renewal_interval_s": 12, "stuck_threshold_s": 13, "holder_safety_window_s": 14,
                 "observer_takeover_window_s": 15, "stuck_grace_s": 16, "supervisor_hang_limit_s": 17, "heartbeat_period_s": 18,
                 "longest_declared_duration_s": 19, "supervisor_restart_past_stuck_s": 20, "supervisor_restart_past_declared_s": 21,
-                "stale_limit_s": 1190, "ledger_push_retry_s": 22, "supervisor_call_timeout_s": 23}
+                "stale_limit_s": 1190, "ledger_push_retry_s": 22, "supervisor_call_timeout_s": 23, "reprobe_interval_s": 24}
         answers = iter([{**full_constants(), "supervisor_cycle_s": 1}] * 2)      # for the ledger, and for the rest
         after = {**full_constants(), "supervisor_cycle_s": 1, **want}
         patches = [mock.patch.object(P, name, keep(name, getattr(P, name))) for name in names]
@@ -368,9 +368,10 @@ class RunTests(HostCase):
                "longest_declared_duration_s": made["Children"].longest_s,
                "supervisor_restart_past_stuck_s": made["Stuck"].past_stuck_s, "stale_limit_s": made["Watch"].stale_s,
                "supervisor_restart_past_declared_s": made["Stuck"].past_declared_s,
-               "ledger_push_retry_s": made["ledger_of"].retry_window_s, "supervisor_call_timeout_s": made["ledger_of"].call_timeout_s}
+               "ledger_push_retry_s": made["ledger_of"].retry_window_s, "supervisor_call_timeout_s": made["ledger_of"].call_timeout_s,
+               "reprobe_interval_s": made["Expiring"].interval_s}
         self.assertEqual(got, want)
-        self.assertEqual((made["Fleet"].interval_s, made["Wake"].interval_s), (12, 12))
+        self.assertEqual([made[name].interval_s for name in ("Fleet", "Wake", "Relay")], [12] * 3)
         # The one that reads the constants keeps its own, or a value that is too small would stay for ever.
         self.assertEqual([v.call_timeout_s for v in views], [120, 23])
 

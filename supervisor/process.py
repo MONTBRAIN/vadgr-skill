@@ -371,10 +371,11 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
             out.grace_s, out.interval_s = values["stale_limit_s"], values["lease_renewal_interval_s"]
             cannot.stale_s = bridge.arbiter.stale_s = values["stale_limit_s"]
             bridge.interval_s = values["lease_renewal_interval_s"]
-            watch.stale_s, fleet.interval_s = values["stale_limit_s"], values["lease_renewal_interval_s"]
+            watch.stale_s, ends.interval_s = values["stale_limit_s"], values["reprobe_interval_s"]
             stuck.stuck_s, stuck.past_stuck_s = values["stuck_threshold_s"], values["supervisor_restart_past_stuck_s"]
             stuck.past_declared_s = values["supervisor_restart_past_declared_s"]
-            pin.interval_s = result.interval_s = binder.interval_s = wake.interval_s = values["lease_renewal_interval_s"]
+            for chore in (fleet, relay, pin, result, binder, wake):
+                chore.interval_s = values["lease_renewal_interval_s"]
             result.window_s, alone.window_s = values["canary_window_s"], values["observer_takeover_window_s"]
             children.grace_s, children.longest_s = values["stuck_grace_s"], values["longest_declared_duration_s"]
             return Cycle(Parts(

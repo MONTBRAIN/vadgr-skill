@@ -10,6 +10,7 @@ from typing import Callable
 from commands.view import LedgerView
 from ledger.store import LedgerUnreachable
 from supervisor.alive import SIGN_S, alive_during
+from supervisor.cycle import SAME
 from supervisor.recovery import stale_locks
 from supervisor.snapshot import Snapshots, Worktree
 from supervisor.state import State
@@ -67,7 +68,8 @@ def snapshot_chore(home: Path, snapshots: Snapshots, listed: Callable[[str], boo
 
     def chore() -> str | None:
         said: dict[str, str] = {}
-        mine = [w for w in registry.read() if not listed(w.key)]
+        every = registry.read()
+        mine = [w for w in every if not listed(w.key)]
         # Each git call of a snapshot has its own time limit; many of them can
         # still outlast the hang limit.
         with alive_during(touch, sign_s):
@@ -77,7 +79,8 @@ def snapshot_chore(home: Path, snapshots: Snapshots, listed: Callable[[str], boo
                     said[w.key] = f"{got.kind} {got.why}".strip()
         for key, why in snapshots.failing(mine):      # between two attempts too
             said.setdefault(key, why)
-        return "; ".join(f"{key}: {why}" for key, why in said.items()) or None
+        # Nobody looks at one that waits: what was wrong with it still is.
+        return "; ".join(f"{key}: {why}" for key, why in said.items()) or (SAME if snapshots.failing(every) else None)
     return chore
 
 
