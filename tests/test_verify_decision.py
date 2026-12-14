@@ -36,7 +36,7 @@ def sample(**changes) -> Decision:
                  ceiling={"level": "L3", "frozen": False, "why": ""},
                  mode={"record": "schedule", "open": "4.2", "why": ""},
                  brake={"state": "on", "tripped_at": "2026-12-19T00:00:00Z", "lifts_after": "2026-12-26T00:00:00Z",
-                        "minors": ["vadgr 0.7.0"]},
+                        "minors": ["vadgr 0.7.0"], "computed": ["vadgr 0.7.0"]},
                  brake_why="", pulls=pulls, machine="vadgr-bot", bases={k: dict(v) for k, v in BASES.items()},
                  records=[], merges=merges)
     return replace(d, **changes)
@@ -65,7 +65,7 @@ class DumpTests(unittest.TestCase):
         obj = json.loads(data)
         self.assertEqual(data, raw(obj))
         self.assertEqual(obj["schema"], SCHEMA)
-        self.assertEqual(SCHEMA, 3)
+        self.assertEqual(SCHEMA, 4)
         self.assertEqual(list(obj), sorted(obj))
         self.assertEqual(set(obj), {"schema", "record", "run", "skill", "control", "halt", "ceiling", "mode", "brake",
                                     "brake_why", "pulls", "machine", "bases", "records", "merges", "releases", "continuity",
@@ -112,7 +112,7 @@ class LoadTests(unittest.TestCase):
 
     def test_a_type_off_its_pattern_is_refused(self):
         whole = as_dict(sample())
-        top = {"schema": [1, 2, 4, True, "3"], "record": ["e" * 63, "E" * 64, 1], "skill": ["a" * 39, None], "control": ["g" * 40],
+        top = {"schema": [1, 2, 3, 5, True, "3"], "record": ["e" * 63, "E" * 64, 1], "skill": ["a" * 39, None], "control": ["g" * 40],
                "halt": [0, "false", None], "brake_why": [None, 1], "pulls": [{}, None], "merges": [{}, None],
                "machine": [None, "", "  ", 3, ["vadgr-bot"]], "bases": [None, [], "x"],
                "records": [None, {}, [{"iteration": "4.2", "mode": "A"}], ["x"]]}
@@ -123,7 +123,7 @@ class LoadTests(unittest.TestCase):
         nested = {"run": {"id": [-1, "7", True], "attempt": [2], "sha": ["x"], "started": ["2026-12-20"], "repository": ["docs"]},
                   "ceiling": {"level": ["L5", None], "frozen": [0, None], "why": [None]},
                   "mode": {"record": ["C", None], "open": ["4", "x.2", 4], "why": [None]},
-                  "brake": {"state": ["maybe", None], "tripped_at": [3], "lifts_after": [3], "minors": ["vadgr 0.7.0", [1]]}}
+                  "brake": {"state": ["maybe", None], "tripped_at": [3], "lifts_after": [3], "minors": ["vadgr 0.7.0", [1]], "computed": [None, "vadgr 0.7.0", [1]]}}
         for part, fields in nested.items():
             for key, values in fields.items():
                 for value in values:
@@ -244,7 +244,7 @@ class LoadTests(unittest.TestCase):
 
     def test_the_module_reads_no_repository_content(self):
         self.assertEqual(sorted(n for n in vars(decision) if not n.startswith("_") and callable(vars(decision)[n])
-                                and vars(decision)[n].__module__ == decision.__name__), ["Decision", "dump", "load"])
+                                and vars(decision)[n].__module__ == decision.__name__), ["Decision", "dump", "load", "on_braked_line"])
 
 
 def release(**changes) -> dict:
@@ -257,7 +257,7 @@ def rerun(**changes) -> dict:
     return {"repo": PRODUCT, "number": 5, "head": H1, "run": 31, "attempt": 1, **changes}
 
 
-OFF = {"state": "off", "tripped_at": None, "lifts_after": None, "minors": []}
+OFF = {"state": "off", "tripped_at": None, "lifts_after": None, "minors": [], "computed": []}
 
 
 def releasing(**changes) -> Decision:
@@ -267,7 +267,7 @@ def releasing(**changes) -> Decision:
     return sample(**{**base, **changes})
 
 
-class SchemaThreeTests(unittest.TestCase):
+class ReleaseTests(unittest.TestCase):
     def refused(self, obj) -> None:
         with self.assertRaises(ValueError):
             load(raw(obj))
@@ -276,14 +276,16 @@ class SchemaThreeTests(unittest.TestCase):
         d = releasing()
         self.assertEqual(load(dump(d)), d)
         obj = as_dict(d)
-        self.assertEqual((obj["schema"], obj["continuity"]), (3, "none"))
+        self.assertEqual((obj["schema"], obj["continuity"]), (4, "none"))
         self.assertEqual(obj["releases"], [release()])
         self.assertEqual(obj["reruns"], [rerun()])
         idle = sample(pulls=[], merges=[], brake=None, brake_why="idle", mode={"record": "A", "open": None, "why": ""})
         self.assertEqual((idle.releases, idle.continuity, idle.reruns), ([], "none", []))
 
-    def test_a_schema_2_file_is_refused_with_its_own_keys_or_with_the_new_ones(self):
+    def test_a_file_of_an_earlier_schema_is_refused_with_its_own_keys_or_with_the_new_ones(self):
         whole = as_dict(releasing())
+        self.refused({**whole, "schema": 3})
+        self.refused({**whole, "schema": 3, "brake": {k: v for k, v in OFF.items() if k != "computed"}})
         self.refused({**whole, "schema": 2})
         self.refused({**{k: v for k, v in whole.items() if k not in ("releases", "continuity", "reruns")}, "schema": 2})
 
@@ -324,6 +326,22 @@ class SchemaThreeTests(unittest.TestCase):
             with self.subTest(top=key):
                 self.refused({**whole, key: None})
                 self.refused({**whole, key: {}})
+
+    def test_under_a_brake_only_a_version_of_a_line_that_the_job_itself_brakes_has_a_step(self):
+        def under(version="v0.7.1", computed=("vadgr 0.7.0",), repo=PRODUCT, **changes):
+            brake = {"state": "on", "tripped_at": None, "lifts_after": None, "minors": ["vadgr 0.7.0"], "computed": list(computed)}
+            whole = as_dict(releasing(merges=[]))
+            return raw({**whole, "brake": brake, "releases": [release(repo=repo, version=version)], **changes})
+        load(under())
+        load(under("v0.7.10", ["vadgr 0.6.1", "vadgr 0.7.9"]))
+        refused = {"another line": under("v0.8.1"), "the version itself": under("v0.7.0"), "a lower one": under("v0.7.1", ["vadgr 0.7.2"]),
+                   "another repository": under(computed=["vadgr-mobile 0.7.0"]), "the ledger's alone": under(computed=[]),
+                   "a minor that cannot be read": under(computed=["vadgr 0.7"]),
+                   "HALT": under(halt=True), "a freeze": under(ceiling={"level": "L4", "frozen": True, "why": ""}),
+                   "L3": under(ceiling={"level": "L3", "frozen": False, "why": ""}), "continuity": under(continuity="unread")}
+        for name, data in refused.items():
+            with self.subTest(case=name), self.assertRaises(ValueError):
+                load(data)
 
     def test_a_step_other_than_none_is_refused_where_no_release_may_be_made(self):
         whole = as_dict(releasing(merges=[]))

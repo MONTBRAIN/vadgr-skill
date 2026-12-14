@@ -227,7 +227,7 @@ class IterationBranchTests(IterationCase):
         self.plan(item="item-2")
         for kind in WITH:
             for branch in ("vadgr/1.14/item-2", "vadgr/1.15/item-1", "vadgr/2.14/item-1", "vadgr/01.14/item-1",
-                           "vadgr/1.014/item-1", "vadgr/1.14/item-1/x", "vadgr/1.14/patch-1.2.3"):
+                           "vadgr/1.014/item-1", "vadgr/1.14/item-1/x", "vadgr/1.14/patch-vadgr-1.2.3"):
                 self.assertIn("not the iteration branch", self.why(kind, branch), (kind, branch))
 
     def test_an_item_with_no_record_has_no_iteration_branch(self):

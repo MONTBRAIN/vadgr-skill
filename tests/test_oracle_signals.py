@@ -403,7 +403,7 @@ class MinorTests(CloneCase):
         patch = self.c.commit({"src/a.rs": "p"})
         second = self.c.commit({"src/b.rs": "1"})
         pulls = FakePulls([pull(1, design, "vadgr/4.1/design"), pull(2, first, "vadgr/4.1/one"),
-                           pull(3, patch, "vadgr/4.1/patch-0.7.0"), pull(4, second, "vadgr/4.1/two")])
+                           pull(3, patch, "vadgr/4.1/patch-vadgr-0.7.1"), pull(4, second, "vadgr/4.1/two")])
         found = S.minors_of(self.c.repo(), self.line(), self.order(["0.7.0", "0.8.0"]), pulls)
         self.assertEqual(found, [Minor("0.7.0", first, "v0.7.0", 2), Minor("0.8.0", second, None, 4)])
 
@@ -414,12 +414,14 @@ class MinorTests(CloneCase):
         found = S.minors_of(self.c.repo(), self.line(), self.order(["0.7.0", "0.8.0"]), pulls)
         self.assertEqual(found, [Minor("0.7.0", first, None, 1)])
 
-    def test_a_patch_branch_of_an_untagged_or_unnamed_version_is_an_ordinary_merge(self):
+    def test_a_patch_of_another_repository_or_of_a_version_that_a_row_names_is_an_ordinary_merge(self):
         self.c.commit({"a": "0"})
         own = self.c.commit({"src/a.rs": "1"})
-        for ref in ("vadgr/4.1/patch-0.7.0", "vadgr/4.1/patch-0.6.0"):
-            found = S.minors_of(self.c.repo(), self.line(), self.order(["0.7.0"]), FakePulls([pull(1, own, ref)]))
+        order = [*self.order(["0.7.0"]), Iteration(4, 2, {"vadgr": ["0.7.2"]})]
+        for ref in ("vadgr/4.1/patch-vadgr-mobile-0.7.1", "vadgr/4.1/patch-vadgr-0.7.2", "vadgr/4.1/patch-0.7.1"):
+            found = S.minors_of(self.c.repo(), self.line(), order, FakePulls([pull(1, own, ref)]))
             self.assertEqual(found, [Minor("0.7.0", own, None, 1)], ref)
+        self.assertEqual(S.minors_of(self.c.repo(), self.line(), order, FakePulls([pull(1, own, "vadgr/4.1/patch-vadgr-0.7.1")])), [])
 
     def test_a_branch_of_another_iteration_is_not_its_merge(self):
         self.c.commit({"a": "0"})
@@ -482,7 +484,7 @@ class QuietTests(CloneCase):
         later = self.c.commit({"src/a.rs": "2"})
         patch = self.c.commit({"src/a.rs": "3"})
         order = [Iteration(4, 1, {"vadgr": ["0.7.0"]}), Iteration(4, 2, {"vadgr": ["0.8.0"]})]
-        for ref in ("vadgr/4.1/patch-0.7.0", "vadgr/4.1/patch-0.6.0"):
+        for ref in ("vadgr/4.1/patch-vadgr-0.7.1", "vadgr/4.1/patch-vadgr-0.6.1"):
             merged = [pull(1, first, "vadgr/4.1/one"), pull(2, later, "vadgr/4.2/one"), pull(3, patch, ref)]
             minors = S.minors_of(self.c.repo(), self.line(), order, FakePulls(merged))
             self.assertEqual(minors, [Minor("0.7.0", first, "v0.7.0", 1), Minor("0.8.0", later, None, 2)], ref)

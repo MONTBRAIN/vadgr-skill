@@ -5,15 +5,15 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Literal
+from typing import Callable, Literal
 
+from oracle.plans import patch_named
 from verify.records import ITEM_ID, Item
 
 # A branch of an iteration that may merge: the phase and the iteration of 1 to 18 ASCII digits
 # each, so no number is too long to read, and an item id. Narrower than the fetch job's ITEM on
 # purpose: ITEM chooses what to ask, this chooses what may merge.
 BRANCH = re.compile(r"\Avadgr/([0-9]{1,18})\.([0-9]{1,18})/(" + ITEM_ID.pattern[2:-2] + r")\Z")
-_PATCH = re.compile(r"\Apatch-([0-9]+\.[0-9]+\.[0-9]+)\Z")
 _OBJECT = re.compile(r"\A[0-9a-f]{40}\Z")
 DESIGN = "design"
 ROLES = ("docs", "skill", "product")
@@ -62,10 +62,28 @@ def kind(pull: Pull, role: str) -> tuple[Kind, int | None, int | None, str | Non
         return "other", None, None, None, None
     if role == "docs":
         return ("design", phase, iteration, None, None) if item == DESIGN else ("evidence", phase, iteration, item, None)
-    patch = _PATCH.match(item)
+    patch = patch_named(item)
     if patch is not None:
-        return "patch", phase, iteration, item, patch.group(1)
+        return "patch", phase, iteration, item, patch[1]
     return "item", phase, iteration, item, None
+
+
+def unreleased(rows: list, base: str, held: Callable[[str], bool]) -> list[dict]:
+    """The merged pull requests of an item or a patch to the default branch whose merge the highest
+    release does not hold, as `held` says of a commit; the lowest number first."""
+    found = []
+    for row in rows:
+        ref = row["head"].get("ref") if isinstance(row.get("head"), dict) else None
+        into = row["base"].get("ref") if isinstance(row.get("base"), dict) else None
+        if type(row.get("merged_at")) is not str or into != base or type(ref) is not str \
+                or kind(Pull("", 0, "", ref, 0), "product")[0] not in ("item", "patch"):
+            continue
+        commit = row.get("merge_commit_sha")
+        if type(commit) is not str or not _OBJECT.match(commit):
+            raise ValueError("a merged pull request with no merge commit")
+        if not held(commit):
+            found.append(row)
+    return sorted(found, key=lambda row: row["number"])
 
 
 def evidence_commit(pull: Pull, docs_open: list[Pull], docs_tip: str) -> tuple[str, int | None] | str:

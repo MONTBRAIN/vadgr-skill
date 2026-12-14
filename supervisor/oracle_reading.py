@@ -285,7 +285,7 @@ class Oracle:
             body = {"key": d.key, "repo": d.repo, "minors": list(d.minors), "at": d.at, "weight": d.weight,
                     "kinds": list(d.kinds), "sources": list(d.sources)}
             old = recorded.get(d.key)
-            if old is None or [old.get(k) for k in ("weight", "minors", "at", "kinds")] != [body[k] for k in ("weight", "minors", "at", "kinds")]:
+            if old is None or any(old.get(k) != body[k] for k in ("weight", "minors", "at", "kinds", "sources")):
                 self._record("defect", body)
                 if old is None:
                     self._report(f"defect {d.key}", f"{d.repo} {', '.join(d.minors) or '-'}: {', '.join(d.kinds)} at {d.at}, weight {d.weight}")

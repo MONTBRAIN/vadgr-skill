@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import unittest
+from datetime import datetime, timezone
 from unittest import mock
 
 from tests.test_effects_kinds import FakeApi
@@ -22,6 +23,8 @@ SETTINGS = {"schema": 1, "owner": OWNER, "docs": DOCS, "store": "ORG/store", "sk
                                                     "fork_workflows_read_only", "store_actions_off", "secretless_trusts",
                                                     "tailnet_copy_rule", "tailnet_host_policy", "agent_login_connectors_off")}}
 OPEN = "pulls?state=open&sort=created&direction=desc&per_page=100&page=1"
+CLOSED = "pulls?state=closed&sort=updated&direction=desc&per_page=100&page=1"
+NOW = datetime(2027, 2, 1, tzinfo=timezone.utc)
 ISSUES = "issues?labels=vadgr-escalation&state=open&per_page=100&page=1"
 
 
@@ -38,15 +41,16 @@ class RelayCase(TokenCase):
     def setUp(self):
         super().setUp()
         self.owner_writes("authority/settings.json", json.dumps(SETTINGS), "settings")
-        self.api, self.holds, self.t = FakeApi(), True, 0.0
+        self.api, self.holds, self.t, self.now = FakeApi(), True, 0.0, NOW
         for repo in (DOCS, REPO):
             self.api.answers[f"repos/{repo}/{OPEN}"] = []
+            self.api.answers[f"repos/{repo}/{CLOSED}"] = []
         self.api.answers[f"repos/{DOCS}/{ISSUES}"] = []
         self.plan("item-1", 1, 14)
         self.plan("item-2", 1, 14, repo=DOCS)
         self.plan("item-3", 1, 15)
         self.relay = relay.Relay(self.mine, self.view(), self.api, holds=lambda: self.holds, home_repo=DOCS,
-                                 interval_s=60, monotonic=lambda: self.t)
+                                 interval_s=60, monotonic=lambda: self.t, date=lambda: self.now)
 
     def plan(self, name, phase, iteration, repo=REPO, state="implementing"):
         self.mine.append("item", items.Item(name, 4, state, "", "", "", phase, iteration, repo, "0.9.9").body())
@@ -190,7 +194,7 @@ class RelayTests(RelayCase):
 
     def test_with_no_home_repository_no_issue_is_read(self):
         self.relay = relay.Relay(self.mine, self.view(), self.api, holds=lambda: True, home_repo="", interval_s=60,
-                                 monotonic=lambda: self.t)
+                                 monotonic=lambda: self.t, date=lambda: self.now)
         self.assertIsNone(self.step())
         self.assertFalse(any("issues?labels" in a for a in self.api.asked))
 
@@ -199,6 +203,82 @@ class RelayTests(RelayCase):
         asked = len(self.api.asked)
         self.assertIsNone(self.relay.step())
         self.assertEqual(len(self.api.asked), asked)
+
+
+class MergedTests(RelayCase):
+    """What he says on a pull request that has merged."""
+
+    def merged(self, repo=REPO, number=9, ref="vadgr/1.14/item-9", updated="2027-01-31T00:00:00Z", at="2027-01-30T00:00:00Z", text="Make it faster."):
+        self.api.answers[f"repos/{repo}/{CLOSED}"].insert(0, {"number": number, "head": {"ref": ref, "sha": "a" * 40}, "updated_at": updated,
+                                                              "created_at": "2027-01-01T00:00:00Z", "merged_at": at})
+        for what in ("pulls/{n}/reviews", "pulls/{n}/comments"):
+            self.said(repo, number, what)
+        self.said(repo, number, "issues/{n}/comments", {"id": number, "user": {"login": OWNER}, "body": text, "created_at": "2027-01-29T00:00:00Z"})
+
+    def asked(self):
+        return [(b["where"], b["detail"], b["request"]) for b in self.relayed("owner-request")]
+
+    def test_it_is_a_request_once_also_when_it_came_before_the_merge(self):
+        self.merged()
+        self.step()
+        self.step()
+        self.assertEqual(self.asked(), [(f"{REPO}#9", "Make it faster.", f"owner-{REPO.rpartition('/')[2]}-comment-9")])
+        self.assertEqual(self.relayed(), [])
+
+    def test_what_was_relayed_while_it_was_open_is_none(self):
+        self.pull(REPO, 7, "vadgr/1.14/item-1")
+        self.said(REPO, 7, "issues/{n}/comments", {"id": 7, "user": {"login": OWNER}, "body": "x"})
+        self.step()
+        self.api.answers[f"repos/{REPO}/{OPEN}"] = []
+        self.merged(number=7, ref="vadgr/1.14/item-1", text="x")
+        self.step()
+        self.assertEqual((len(self.relayed()), self.asked()), (1, []))
+
+    def test_what_is_none(self):
+        self.merged(number=4, updated="2027-01-24T00:00:00Z")
+        self.merged(number=5, ref="vadgr-win-01/fix")
+        self.merged(number=6, at=None)
+        self.merged(number=8)
+        self.said(REPO, 8, "issues/{n}/comments", {"id": 8, "user": {"login": "someone"}, "body": "do this"})
+        self.step()
+        self.assertEqual(self.asked(), [])
+        self.assertNotIn(f"repos/{REPO}/issues/4/comments?per_page=100&page=1", self.api.asked)
+
+    def test_one_is_read_again_only_after_it_changed(self):
+        path = f"repos/{REPO}/issues/9/comments?per_page=100&page=1"
+        self.merged()
+        self.step()
+        self.step()
+        self.assertEqual(self.api.asked.count(path), 1)
+        self.api.answers[f"repos/{REPO}/{CLOSED}"][0]["updated_at"] = "2027-01-31T12:00:00Z"
+        self.step()
+        self.assertEqual(self.api.asked.count(path), 2)
+
+    def test_one_that_changed_just_now_is_read_again(self):
+        self.merged(updated="2027-01-31T23:59:30Z")     # a second word can have the same time
+        self.step()
+        self.step()
+        self.assertEqual(self.api.asked.count(f"repos/{REPO}/issues/9/comments?per_page=100&page=1"), 2)
+
+    def test_one_whose_request_was_not_written_is_read_again(self):
+        self.merged()
+        with mock.patch.object(relay.L, "conductor_record", side_effect=OSError("disk")):
+            self.assertIn("disk", self.step())
+        self.step()
+        self.assertEqual(len(self.asked()), 1)
+
+    def test_one_that_changed_at_the_edge_of_the_soak_is_read(self):
+        self.merged(number=4, updated="2027-01-25T00:00:00Z")
+        self.step()
+        self.assertEqual(len(self.asked()), 1)
+
+    def test_with_no_time_of_github_it_is_told_and_the_open_ones_are_read(self):
+        self.now = None
+        self.merged()
+        self.pull(REPO, 7, "vadgr/1.14/item-1")
+        self.said(REPO, 7, "issues/{n}/comments", {"id": 7, "user": {"login": OWNER}, "body": "x"})
+        self.assertIn("time", self.step())
+        self.assertEqual((len(self.relayed()), self.asked()), (1, []))
 
 
 class SessionTests(RelayCase):

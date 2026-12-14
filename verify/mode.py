@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 from oracle.answers import listed
-from oracle.plans import RULING, Iteration
+from oracle.plans import RULING, Iteration, patch_named
 from verify.control import Mode
 
 FIVE = 5
@@ -59,7 +59,10 @@ def _of(it: Iteration, facts: Facts) -> list[Pull]:
 
 
 def started(it: Iteration, facts: Facts) -> str | None:
-    return min((p.created for p in _of(it, facts) if p.design), default=None)
+    """When its first design pull request was created. One created after the last release of the row
+    is the design of a patch, and starts nothing."""
+    ended = max(facts.releases[(repo, v)] for repo, vs in it.versions.items() for v in vs) if released(it, facts) else None
+    return min((p.created for p in _of(it, facts) if p.design and (ended is None or p.created <= ended)), default=None)
 
 
 def run_in_a(it: Iteration, facts: Facts) -> bool:
@@ -134,6 +137,8 @@ def _pulls(answers, repo: str, owner: str, docs: bool) -> list[Pull]:
         named = _BRANCH.match(str(head.get("ref", "")))
         if created < RULING or named is None or (docs and named.group(3) != "design"):
             continue
+        if patch_named(named.group(3)) is not None:
+            continue                     # a patch is no work of the row that it patches
         approved = None
         if merged is not None:
             reviews = listed(answers, f"repos/{repo}/pulls/{row['number']}/reviews?")

@@ -30,6 +30,9 @@ from obligations.archive import local as archive_path  # noqa: E402
 from obligations.handoff import context, find  # noqa: E402
 from obligations.named import Asked  # noqa: E402
 from obligations.owed import planned  # noqa: E402
+from oracle.plans import patch_named  # noqa: E402
+from oracle.read import PATCH_LOG  # noqa: E402
+from oracle.signals import logged_of  # noqa: E402
 from supervisor.scan import Scanner  # noqa: E402
 from supervisor.worktrees import Registry  # noqa: E402
 from verify import cells as rules  # noqa: E402
@@ -159,6 +162,12 @@ class Cells:
             raise Refused(why)
         return ""
 
+    @staticmethod
+    def _logged(tree: Path, name: str, version: str) -> bool:
+        if PATCH_LOG not in heads.blobs(tree, "HEAD", PATCH_LOG):
+            return False
+        return bool(logged_of(gitcmd.run(tree, "show", f"HEAD:{PATCH_LOG}", timeout=60).stdout, name).get(version))
+
     def evidence(self, docs_key: str) -> str:
         found = [w for w in Registry(self.desk.home).read() if w.key == docs_key]
         if not found or found[0].item != self.item.item or found[0].repo != self.desk.config.home_repo.rpartition("/")[2]:
@@ -168,6 +177,9 @@ class Cells:
         why = rules.evidence(self.records, self.item.item, self.qualified, set(listed.values()))
         if not why and listed.get(f"{folder}.gitattributes") != rules.blob(rules.ATTRIBUTES):
             why = rules.CONVERTED                   # the rule saw its id; here it is at the top of the folder
+        patch = patch_named(self.item.item)
+        if not why and patch is not None and not self._logged(Path(found[0].path), *patch):
+            why = f"{PATCH_LOG} has no row of {patch[0]} {patch[1]}"
         if why:
             raise Refused(why)
         return ""

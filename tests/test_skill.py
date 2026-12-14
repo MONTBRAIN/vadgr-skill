@@ -62,6 +62,11 @@ class SkillFileTests(unittest.TestCase):
         self.assertIn("items.py look --item <id>", text)
         self.assertLess(text.index("items.py look"), text.index("3. Take one next action"))
 
+    def test_it_says_that_a_defect_comes_first(self):
+        text = " ".join(self.text.split())
+        self.assertIn("`--next` gives the patch that a defect asks for, or the first free minor", text)
+        self.assertIn("On `added`", text)
+
     def test_a_session_never_has_to_find_its_home(self):
         self.assertNotIn("--home", self.text)
 
@@ -78,6 +83,7 @@ class ItemFileTests(unittest.TestCase):
                "gates/repo.py": (), "gates/plan.py": (), "gates/delivery.py": (), "phone/use.py": (),
                "commands/heavy.py": ("take", "release"),
                "supervisor/ask.py": ("effect", "effects", "effect-done", "effect-answer"), "supervisor/work.py": ("open", "inherit"),
+               "supervisor/assign.py": (),
                "fleet/relay.py": ("add", "requests", "answered"), "effects/run.py": ("do",), "gates/lessons.py": ("add", "encode", "list")}
 
     def setUp(self):
@@ -92,6 +98,12 @@ class ItemFileTests(unittest.TestCase):
         text = " ".join(self.text.split())
         for name in ("item_attempts_per_state", "cross_platform_fix_rounds", "item_working_clock_s"):
             self.assertIn(name, text)
+
+    def test_it_says_what_a_patch_is_and_where_its_row_goes(self):
+        text = " ".join(self.text.split())
+        for words in ("`patch-<repository>-<X.Y.Z>`", "add its row to `general/PATCHES.md` in the same pull request", "`Found by`",
+                      "keep its evidence pull request passing until that one merges too", "assign.py --next --request <id> --repo <name>"):
+            self.assertIn(words, text)
 
     def test_an_item_that_waits_for_another_host_is_not_blocked(self):
         self.assertIn("never `blocked` to wait for another host", " ".join(self.text.split()))

@@ -1,4 +1,4 @@
-"""The conductor relays what the owner asks: his reviews and comments on the
+"""The conductor relays what the owner asks: his reviews and comments on the open and the merged
 pull requests of an iteration, his comments on a report issue, and what he typed into the
 conductor's own session, each once, as a record on the ledger. A request on an item is an
 `owner-finding` that its assignee closes as any finding, and that names the platforms it
@@ -17,6 +17,7 @@ import hashlib
 import json
 import re
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
@@ -43,7 +44,11 @@ FINDING, REQUEST, ANSWER = "owner-finding", "owner-request", "owner-answer"
 OPEN_STATES = ("planned", "designed", "implementing", "gated", "proving", "ready", "blocked")
 SESSION = "the conductor's session"
 _WORDS = re.compile(r"\b(windows|wsl2?|linux|mac ?os|mac)\b", re.IGNORECASE)
-_DETAIL = 4000
+DETAIL = 4000
+
+
+def _iso(at: datetime) -> str:
+    return at.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def platforms(text: str) -> list[str]:
@@ -51,9 +56,9 @@ def platforms(text: str) -> list[str]:
     return sorted({"macos" if word.startswith("mac") else "wsl" if word.startswith("wsl") else word for word in named})
 
 
-def _finding(item: Item, name: str, text: str, where: str, head: str, came: str) -> dict:
-    return {"item": item.item, "epoch": item.epoch, "finding": name, "gate": "owner-request", "head": head, "kind": "owner",
-            "title": "the owner's request", "where": where, "detail": text[:_DETAIL], "observed": 0, "on_demand": False,
+def finding(item: str, epoch: int, name: str, text: str, where: str, head: str, came: str) -> dict:
+    return {"item": item, "epoch": epoch, "finding": name, "gate": "owner-request", "head": head, "kind": "owner",
+            "title": "the owner's request", "where": where, "detail": text[:DETAIL], "observed": 0, "on_demand": False,
             "platforms": platforms(text), "from": came}
 
 
@@ -81,9 +86,10 @@ def _owners(rows: list[dict], owner: str) -> list[dict]:
 
 class Relay:
     def __init__(self, ledger: Ledger, view: LedgerView, api, *, holds: Callable[[], bool], home_repo: str,
-                 interval_s: float, monotonic: Callable[[], float]):
+                 interval_s: float, monotonic: Callable[[], float], date: Callable[[], datetime | None]):
         self._ledger, self._view, self._api, self._holds, self._home = ledger, view, api, holds, home_repo
-        self.interval_s, self._monotonic, self._last = interval_s, monotonic, None
+        self.interval_s, self._monotonic, self._last, self._date = interval_s, monotonic, None, date
+        self._read: dict[tuple[str, int], str] = {}         # each merged pull request, as it was when it was relayed
 
     def step(self) -> str | None:
         if not self._holds():
@@ -96,8 +102,12 @@ class Relay:
             self._view.refresh()
             if self._view.halted() is not None:
                 return None
-            for kind, body in self.found():
+            found, read = self.found()
+            for kind, body in found:
                 L.conductor_record(self._ledger, kind, body)
+            if read is None:
+                return "the merged pull requests are not read: GitHub gives no time"
+            self._read = read                 # only now: what was not written is read again
             return None
         except (Unjudged, LedgerUnreachable, ValueError, gitcmd.GitError, OSError) as exc:
             return f"the owner's requests are not relayed: {exc}"
@@ -124,17 +134,41 @@ class Relay:
                 said.append((_comment(c), str(c["body"]).strip()))
         return said
 
-    def found(self) -> list[tuple[str, dict]]:
+    def _merged(self, repo: str, owner: str, now: datetime, read: dict) -> list[tuple[str, str, str]]:
+        """(name, text, where) of each word of his on the merged pull requests of iteration branches
+        that changed in the last soak. A comment changes its pull request."""
+        since = _iso(now - timedelta(seconds=self._view.constants()["evidence_soak_attended_s"]))
+        settled, found = _iso(now - timedelta(minutes=1)), []
+        for pull in listed(self._api, f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc&", until=since, by="updated_at"):
+            head, number, updated = pull.get("head"), pull.get("number"), str(pull.get("updated_at"))
+            if pull.get("merged_at") is None or not isinstance(head, dict) or parsed(str(head.get("ref", ""))) is None \
+                    or not isinstance(number, int) or updated < since:
+                continue
+            if updated < settled:             # a second word in the same minute can leave the time as it was
+                read[(repo, number)] = updated
+            if self._read.get((repo, number)) != updated:
+                found += [(f"owner-{repo.rpartition('/')[2]}-{name}", text, f"{repo}#{number}") for name, text in self._said(repo, number, owner)]
+        return found
+
+    def found(self) -> tuple[list[tuple[str, dict]], dict[tuple[str, int], str] | None]:
+        """What to record, and each merged pull request that this reads to its end. Without the time of
+        GitHub no merged one is read."""
+        now = self._date()
         settings = settings_of(self._view)
         owner, docs = settings["owner"], settings["docs"]
         records = self._records()
         live, known = open_items(records), _relayed(records)
         out: list[tuple[str, dict]] = []
+        read: dict[tuple[str, int], str] = {}
+
+        def request(name: str, text: str, where: str) -> None:
+            known.add(("", name))
+            out.append((REQUEST, {"request": name, "where": where, "detail": text[:DETAIL], "from": "github"}))
 
         def relay(item: Item, name: str, text: str, where: str, head: str) -> None:
             if (item.item, name) not in known:
                 known.add((item.item, name))
-                out.append((FINDING, _finding(item, name, text, where, head, "github")))
+                out.append((FINDING, finding(item.item, item.epoch, name, text, where, head, "github")))
 
         for repo in (docs, *settings["products"]):
             for pull in listed(self._api, f"repos/{repo}/pulls?state=open&sort=created&direction=desc&"):
@@ -151,6 +185,9 @@ class Relay:
                 for said_id, text in self._said(repo, pull["number"], owner):
                     for item in sorted(targets, key=lambda i: i.item):
                         relay(item, f"owner-{repo.rpartition('/')[2]}-{said_id}", text, f"{repo}#{pull['number']}", str(head.get("sha", "")))
+            for name, text, where in self._merged(repo, owner, now, read) if now is not None else ():
+                if name not in {n for _, n in known}:
+                    request(name, text, where)
         # With no home repository there is no report issue.
         for issue in listed(self._api, f"repos/{self._home}/issues?labels={LABEL}&state=open&") if self._home else []:
             if "pull_request" in issue or not isinstance(issue.get("number"), int):
@@ -162,9 +199,8 @@ class Relay:
                 for item in named:
                     relay(item, name, text, where, "")
                 if text and not named and ("", name) not in known:
-                    known.add(("", name))
-                    out.append((REQUEST, {"request": name, "where": where, "detail": text[:_DETAIL], "from": "github"}))
-        return out
+                    request(name, text, where)
+        return out, read if now is not None else None
 
 
 # -- the conductor's own session --------------------------------------------------------
@@ -182,7 +218,7 @@ def add(ledger: Ledger, records: list[Record], item: str | None, text: str) -> d
         if waiting:
             return {"request": waiting[0], "already": True}
         name = base if not names else f"{base}-{len(names)}"
-        L.conductor_record(ledger, REQUEST, {"request": name, "where": SESSION, "detail": text[:_DETAIL], "from": SESSION})
+        L.conductor_record(ledger, REQUEST, {"request": name, "where": SESSION, "detail": text[:DETAIL], "from": SESSION})
         return {"request": name, "already": False}
     one = open_items(records).get(item)
     if one is None:
@@ -191,8 +227,8 @@ def add(ledger: Ledger, records: list[Record], item: str | None, text: str) -> d
     names = [r.body.get("finding") for r in findings(records, item) if str(r.body.get("finding")).startswith(base)]
     still = [n for n in still_open(records, item) if n in names]
     if still:
-        return {**_finding(one, still[0], text, SESSION, "", SESSION), "already": True}
-    body = _finding(one, base if not names else f"{base}-{len(names)}", text, SESSION, "", SESSION)
+        return {**finding(one.item, one.epoch, still[0], text, SESSION, "", SESSION), "already": True}
+    body = finding(one.item, one.epoch, base if not names else f"{base}-{len(names)}", text, SESSION, "", SESSION)
     L.conductor_record(ledger, FINDING, body)
     return {**body, "already": False}
 
@@ -241,7 +277,7 @@ def main(argv: list[str]) -> int:
         else:
             if args.request not in [r["request"] for r in requests(records)]:
                 raise ValueError(f"no request {args.request} is waiting")
-            L.conductor_record(host.ledger, ANSWER, {"request": args.request, "reply": args.reply.strip()[:_DETAIL]})
+            L.conductor_record(host.ledger, ANSWER, {"request": args.request, "reply": args.reply.strip()[:DETAIL]})
             got = {"result": "done"}
     except (ValueError, L.NotHolder) as exc:
         got = {"result": "refused", "why": str(exc)}

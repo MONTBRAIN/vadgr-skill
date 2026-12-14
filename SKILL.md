@@ -57,12 +57,14 @@ Then repeat this tick, for as long as the answers let you:
    With neither there is nothing to do. An assignment that is `astray` is no more in the plan: move its item to `blocked` with that
    reason, and back when the mark is gone.
    When you conduct, `PY SKILL/supervisor/assign.py` reads the plan. `--check` gives nothing: run it
-   first when `begin` says `plan_due`. `--next` gives the first free minor to this host, or to
-   `--host <id>`. Run it when no item of yours has a next action, and then for each host that
-   `status` shows as `idle`, one with no item first. It chooses the item, and you never name one. On
-   `none` or `stopped` there is nothing to give, and the owner was told already.
+   first when `begin` says `plan_due`. `--next` gives the patch that a defect asks for, or the first
+   free minor, to this host or to `--host <id>`. On `added` the item has one more finding, so run
+   it again. A product in `unread` gets no patch until GitHub answers for it, and nothing else waits for
+   it. Run it when no item of yours has a next action, and then for each host that `status` shows as
+   `idle`, one with no item first. It chooses the item, and you never name one. On `none` or `stopped`
+   there is nothing to give, and the owner was told already.
 4. `PY SKILL/supervisor/tick.py finish`, with `--busy` when you did something, with
-   `--assignable` when minors are in `free` and a host is idle, and with `--unassigned` when you
+   `--assignable` when something is in `free` or `defects` and a host is idle, and with `--unassigned` when you
    conduct and left it so.
    - `wait`: run `tick.py wait --seconds <seconds>`, with a tool time limit of ten minutes.
      While it answers `waiting`, run it again with `--seconds <left>`. Then begin the next

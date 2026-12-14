@@ -145,7 +145,7 @@ class PlanTests(ItemCase):
         self.assertEqual(self.call("show", "--item", "item-1")[1]["item"], None)
 
     def test_a_reserved_id_is_refused_though_it_is_held(self):
-        for item in ("design", "patch-x", "patch-1.2"):
+        for item in ("design", "patch-x", "patch-1.2.3"):
             self.assign(item=item, epoch=3)
             code, got = self.plan(item=item)
             self.assertEqual((code, got["result"]), (1, "refused"), item)

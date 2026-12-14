@@ -401,7 +401,7 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
                           *(body for body, _, _ in keep.branches(home, config, records)),
                           *keep.intents(records, gone, lambda kind, fields: KINDS[kind].look(tools(home, run), fields))]), interval_s=values["lease_renewal_interval_s"], monotonic=time.monotonic)
         relay = Relay(ledger, judging, api, holds=led.holds, home_repo=config.home_repo,
-                      interval_s=values["lease_renewal_interval_s"], monotonic=time.monotonic)
+                      interval_s=values["lease_renewal_interval_s"], monotonic=time.monotonic, date=lambda: github_time(api))
 
         raise_it = escalate(ledger, runner, config.home_repo, facts.now)     # one for every cycle: it knows what it recorded
         oracle = oracle_chore(home, api, ledger, judging, view, led.holds, lambda: values, raise_it)

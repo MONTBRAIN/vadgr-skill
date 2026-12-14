@@ -256,7 +256,7 @@ class BrakeTests(ComputeCase):
         self.ledger(self.plain_ledger() + [self.brake_record()])
         d = self.decided()
         self.assertEqual(d.brake, {"state": "on", "tripped_at": "2026-12-18T00:00:00Z", "lifts_after": "2026-12-25T00:00:00Z",
-                                   "minors": ["vadgr 0.7.0"]})
+                                   "minors": ["vadgr 0.7.0"], "computed": []})
         self.assertEqual(d.brake_why, "")
         self.assertEqual(self.merged(d), [(VADGR, 5, None), (DOCS, 9, 0)])
 
@@ -283,7 +283,7 @@ class BrakeTests(ComputeCase):
         with mock.patch.object(compute, "brake", return_value=self.ON) as spy:
             d = decide(record)
         self.assertEqual(spy.call_args.args[1:], ("2026-12-20T00:00:00Z", 2, 7 * 86400))
-        self.assertEqual(d.brake["state"], "on")
+        self.assertEqual((d.brake["state"], d.brake["computed"]), ("on", ["vadgr 0.7.0"]))
         self.assertEqual(self.merged(d), [(VADGR, 5, None), (DOCS, 9, 0)])
 
 
@@ -424,9 +424,9 @@ class ApprovalTests(ComputeCase):
         self.assertNotIn("design", {f[0] for f in self.findings(d, VADGR, 5)})
 
     def patch_of_4_1(self, modes: dict):
-        """A patch of 0.6.0 on its 4.1 branch, with 4.2 open and a 4.1 design merged with no
+        """The patch after 0.6.0 on its 4.1 branch, with 4.2 open and a 4.1 design merged with no
         approval, decided with each iteration's mode set to those modes."""
-        branch = "vadgr/4.1/patch-0.6.0"
+        branch = "vadgr/4.1/patch-vadgr-0.6.1"
         self.keep(self.w.product, branch)
         head = self.w.on(self.w.product, branch, {"src/a.rs": "3\n"}, parents=[self.w.tip])
         self.w.open(self.gh, VADGR, 6, head, branch, self.w.tip)
@@ -441,9 +441,21 @@ class ApprovalTests(ComputeCase):
         self.assertEqual(d.mode["open"], "4.2")
         p = self.pull(d, VADGR, 6)
         self.assertEqual((p["kind"], p["mode"]), ("patch", "A"))
-        self.assertNotIn("iteration", {f[0] for f in p["findings"]})   # the tag v0.6.0, read from the record
+        self.assertNotIn("iteration", {f[0] for f in p["findings"]})   # the next one after the tag v0.6.0, read from the record
         self.assertIn(["approval", "wait", f"the owner has not approved {head[:12]}"], p["findings"])
         return p
+
+    def test_a_patch_waits_for_a_merge_that_is_not_released(self):
+        merged = {"number": 4, "created_at": "2026-12-06T00:00:00Z", "merged_at": "2026-12-06T00:00:00Z", "merge_commit_sha": self.w.tip,
+                  "base": {"ref": "main"}, "head": {"ref": "vadgr/4.2/y", "sha": self.w.tip}, "user": {"login": BOT}, "state": "closed"}
+        self.gh.lists[f"repos/{VADGR}/pulls?state=all&sort=created&direction=desc&"] = [merged]
+        branch = "vadgr/4.1/patch-vadgr-0.6.1"
+        self.keep(self.w.product, branch)
+        head = self.w.on(self.w.product, branch, {"src/a.rs": "3\n"}, parents=[self.w.tip])
+        self.w.open(self.gh, VADGR, 6, head, branch, self.w.tip)
+        self.assertIn(["iteration", "wait", "#4 merged and not released"], self.findings(self.decided(), VADGR, 6))
+        merged["merge_commit_sha"] = self.w.c1             # the tag v0.6.0 holds it
+        self.assertNotIn("iteration", {f[0] for f in self.findings(self.decided(), VADGR, 6)})
 
     def test_a_patch_of_a_b_iteration_owes_no_design_approval_while_the_open_iteration_is_a(self):
         p = self.patch_of_4_1({"4.1": "B", "4.2": "A"})

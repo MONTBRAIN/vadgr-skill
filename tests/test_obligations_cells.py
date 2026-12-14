@@ -302,10 +302,21 @@ class EvidenceTests(GateCase):
         self.file_it({"w/a.txt": "windowsA1", "l/a.txt": "linuxA1", "w/b.txt": "windowsAW2", "l/b.txt": "linuxAW2"})
         self.assertEqual(self.evidence()["result"], "pass", self.evidence())
 
+    def test_the_evidence_of_a_patch_needs_its_row_of_the_log(self):
+        self.file_it({"w/a.txt": "windowsA1", "l/a.txt": "linuxA1", "w/b.txt": "windowsAW2", "l/b.txt": "linuxAW2"})
+        with mock.patch.object(cells, "patch_named", lambda item: ("vadgr", "0.4.13")):
+            self.assertIn("general/PATCHES.md has no row of vadgr 0.4.13", self.evidence()["why"])
+            was, self.path = self.path, self.docs_path
+            self.write({"general/PATCHES.md": "| `0.4.13` | `vadgr` | 4 | `A1` | x |\n"})
+            self.path = was
+            self.assertEqual(self.evidence()["result"], "pass", self.evidence())
+
     def test_one_that_is_missing_or_changed(self):
         self.file_it({"w/a.txt": "windowsA1", "l/a.txt": "changed", "w/b.txt": "windowsAW2", "l/b.txt": "linuxAW2"})
         got = self.evidence()
         self.assertEqual((got["result"], "linux A1" in got["why"]), ("refused", True))
+        with mock.patch.object(cells, "patch_named", lambda item: ("vadgr", "0.4.13")):
+            self.assertIn("linux A1", self.evidence()["why"])        # and not only its row of the log
 
     def test_the_folder_holds_its_attribute_file_at_its_top(self):
         every = {"w/a.txt": "windowsA1", "l/a.txt": "linuxA1", "w/b.txt": "windowsAW2", "l/b.txt": "linuxAW2"}

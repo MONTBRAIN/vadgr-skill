@@ -8,12 +8,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.compute_world import (DOCS, OWNER, PLAN, REPOSITORIES, SETTINGS, VADGR, World, check_run, item_body, line,
+from tests.compute_world import (DOCS, OWNER, PATCHES, PLAN, REPOSITORIES, SETTINGS, VADGR, World, check_run, item_body, line,
                                  owner_files)
 from tests.github_from_git import Clone
 from tests.set_one import full_constants
 from tests.support import discard
 from tests.test_verify_compute import ComputeCase
+from oracle.brake import OFF, Brake
 from verify import compute
 from verify.compute import decide
 from verify.decision import dump, load
@@ -260,13 +261,8 @@ class CandidateTests(ReleaseCase):
                 finally:
                     self.w.product.run("tag", "-d", tag)
 
-    def test_a_patch_branch_is_released_at_its_own_version(self):
-        self.merged_tip(ref="vadgr/4.2/patch-0.6.1")
-        entry = self.release(self.decided())
-        self.assertEqual((entry["step"], entry["version"]), ("tag", "v0.6.1"))
-
-    def test_a_patch_branch_whose_version_has_a_leading_zero_gives_no_version(self):
-        for ref in ("vadgr/4.2/patch-01.6.1", "vadgr/4.2/patch-0.06.1", "vadgr/4.2/patch-0.6.01"):
+    def test_a_patch_whose_name_is_of_another_form_gives_no_version(self):
+        for ref in ("vadgr/4.2/patch-vadgr-01.6.1", "vadgr/4.2/patch-vadgr-0.06.1", "vadgr/4.2/patch-vadgr-0.6.01", "vadgr/4.2/patch-0.6.1"):
             with self.subTest(ref=ref):
                 self.gh = self.w.github()
                 self.merged_tip(ref=ref)
@@ -280,6 +276,121 @@ class CandidateTests(ReleaseCase):
         d = self.decided()
         self.not_a_candidate(d)
         self.assertEqual(self.findings(d, VADGR, 5), [])
+
+
+# -- a patch ------------------------------------------------------------------------------------
+
+class PatchReleaseTests(ReleaseCase):
+    BRAKED = Brake("on", "2026-12-18T00:00:00Z", "2026-12-25T00:00:00Z", ("vadgr 0.6.0",))
+
+    def patch(self, found: str | None = "`A1`", name: str = "patch-vadgr-0.6.1", version: str = "0.6.1") -> None:
+        """The tip is the merge of that patch, and the log has its row with what found it."""
+        self.merged_tip(ref=f"vadgr/4.2/{name}")
+        if found is not None:
+            self.logged(f"| `{version}` | `vadgr` | 4 | {found} | x |\n")
+
+    def logged(self, rows: str) -> None:
+        self.keep(self.w.docs, "main")
+        self.w.on(self.w.docs, "main", {"general/PATCHES.md": PATCHES + rows}, parents=[self.w.docs.tip()])
+
+    def under(self, computed: Brake = BRAKED, ledger: tuple | None = None, entry: bool = True):
+        """The release entry with that brake computed by the job and those minors in the ledger's."""
+        if ledger is not None:
+            self.ledger(self.plain_ledger() + [line("vadgr-win-01", "brake", {"state": "on", "tripped_at": "2026-12-19T00:00:00Z",
+                                                                              "lifts_after": None, "minors": list(ledger), "lease": [1, 1]}, 41)])
+        record = self.record()
+        with mock.patch.object(compute, "brake", return_value=computed):
+            d = decide(record)
+        self.assertEqual(load(dump(d)), d)
+        return self.release(d) if entry else d
+
+    def test_it_is_released_at_the_version_of_its_name(self):
+        self.patch()
+        entry = self.release(self.decided())
+        self.assertEqual((entry["step"], entry["version"], entry["pull"]), ("tag", "v0.6.1", 4))
+
+    def test_it_waits_for_its_row_of_the_log_and_holds_its_repository(self):
+        for name, found, rows in (("no row", None, ""), ("another version", None, "| `0.6.2` | `vadgr` | 4 | `A1` | x |\n"),
+                                  ("another repository", None, "| `0.6.1` | `vadgr-mobile` | 4 | `A1` | x |\n"),
+                                  ("nothing found it", None, "| `0.6.1` | `vadgr` | 4 | | x |\n")):
+            with self.subTest(case=name):
+                self.gh = self.w.github()
+                self.patch(found)
+                self.logged(rows)
+                d = self.decided()
+                entry = self.release(d)
+                self.assertEqual((entry["step"], entry["state"], entry["version"]),
+                                 ("none", "waiting: general/PATCHES.md has no row of vadgr 0.6.1", "v0.6.1"))
+                self.assertIn(["merge", "held", f"the release of v0.6.1 on {self.tip[:12]} is not finished"], self.findings(d, VADGR, 5))
+
+    def test_one_that_may_not_be_released_holds_its_repository(self):
+        cases = {"L3": lambda: self.ceiling("L3"), "a freeze": lambda: self.ceiling("L4", frozen=True), "continuity unread": self.continuity}
+        for name, make in cases.items():
+            with self.subTest(case=name):
+                self.gh = self.w.github()
+                self.patch()
+                make()
+                d = self.decided()
+                self.assertEqual(self.release(d)["step"], "none")
+                self.assertIn(["merge", "held", f"the release of v0.6.1 on {self.tip[:12]} is not finished"], self.findings(d, VADGR, 5))
+
+    def test_a_version_that_the_plan_took_since_is_not_released_as_a_patch(self):
+        self.patch()
+        self.keep(self.w.docs, "main")
+        self.w.on(self.w.docs, "main", {"PLANS.md": PLAN.replace("| 2 | `0.7.0` |", "| 2 | `0.6.1`, `0.7.0` |")}, parents=[self.w.docs.tip()])
+        d = self.decided()
+        self.assertEqual((self.release(d)["step"], "the plan names v0.6.1" in self.release(d)["state"]), ("none", True), self.release(d))
+        self.assertNotIn("the release of", " ".join(f[2] for f in self.findings(d, VADGR, 5)))
+
+    def test_one_that_has_its_tag_is_finished_whatever_the_plan_names_since(self):
+        self.patch()
+        self.tag("v0.6.1")
+        self.keep(self.w.docs, "main")
+        self.w.on(self.w.docs, "main", {"PLANS.md": PLAN.replace("| 2 | `0.7.0` |", "| 2 | `0.6.1`, `0.7.0` |")}, parents=[self.w.docs.tip()])
+        entry = self.release(self.decided())
+        self.assertEqual((entry["version"], "the plan names" in entry["state"]), ("v0.6.1", False), entry)
+
+    def test_one_under_a_later_merge_holds_nothing(self):
+        self.patch()
+        self.merged_tip(by={"login": OWNER, "type": "User"}, ref="vadgr-win-01/x")
+        self.assertNotIn("release", " ".join(f[2] for f in self.findings(self.decided(), VADGR, 5)))
+
+    def test_the_brake_lets_a_patch_of_its_line_through(self):
+        self.patch()
+        self.assertEqual(self.under()["step"], "tag")
+        self.assertEqual(self.under(ledger=("vadgr 0.9.0",))["step"], "tag")
+
+    def test_the_brake_stops_every_other_release(self):
+        def other(*minors):
+            return Brake("on", self.BRAKED.tripped_at, self.BRAKED.lifts_after, minors)
+        cases = {"another line": lambda: (self.patch(), self.under(other("vadgr 0.5.9")))[1],
+                 "another repository": lambda: (self.patch(), self.under(other("vadgr-mobile 0.6.0")))[1],
+                 "the version itself": lambda: (self.patch(), self.under(other("vadgr 0.6.1")))[1],
+                 "a line that only the ledger names": lambda: (self.patch(), self.under(OFF, ledger=("vadgr 0.6.0",)))[1],
+                 "a planned row": lambda: (self.patch("planned work"), self.under())[1],
+                 "a planned row in capitals": lambda: (self.patch("`Planned`: the next minor"), self.under())[1],
+                 "a minor": lambda: (self.candidate(), self.under(other("vadgr 0.7.0", "vadgr 0.6.0")))[1]}
+        for name, make in cases.items():
+            with self.subTest(case=name):
+                self.gh = self.w.github()
+                self.ledger(self.plain_ledger())
+                entry = make()
+                self.assertEqual((entry["step"], entry["state"]), ("none", "no release: the brake is on"))
+
+    def test_no_brake_lets_a_patch_past_the_other_checks(self):
+        cases = {"HALT": lambda: self.control(HALT="stop\n"), "a freeze": lambda: self.ceiling("L4", frozen=True), "L3": lambda: self.ceiling("L3")}
+        for name, make in cases.items():
+            with self.subTest(case=name):
+                self.gh = self.w.github()
+                self.patch()
+                make()
+                self.assertEqual(self.under()["step"], "none")
+
+    def test_with_no_brake_read_a_patch_is_not_released(self):
+        self.patch()
+        record = self.record()
+        with mock.patch.object(compute, "oracle_compute", side_effect=ValueError("x")):
+            self.assertEqual(self.release(decide(record))["state"], "no release: the brake cannot be read")
 
 
 # -- the checks before any release write --------------------------------------------------------
@@ -478,7 +589,7 @@ class StarveTests(ReleaseCase):
         for name, conclusion in (("released", "success"), ("refused", "failure")):
             with self.subTest(case=name):
                 self.gh = self.w.github()
-                self.merged_tip(ref="vadgr/4.2/patch-0.6.1")
+                self.merged_tip(ref="vadgr/4.2/patch-vadgr-0.6.1")
                 self.w.product.tag("v0.6.1", self.tip)
                 try:
                     self.tag_runs(self.run_(80, conclusion=conclusion), name="v0.6.1")
@@ -559,7 +670,7 @@ class ProductsTests(ReleaseCase):
             cls.clones[full] = clone
         cu = cls.clones[CU]
         kept = dict(cu.files)
-        cls.cu_head = cu.commit({}, "patch", "2026-12-06T00:00:00Z", parents=[], branch="vadgr/4.2/patch-0.1.1")
+        cls.cu_head = cu.commit({}, "patch", "2026-12-06T00:00:00Z", parents=[], branch="vadgr/4.2/patch-vadgr-computer-use-0.1.1")
         cu.files = kept
         cu.tag("v0.1.1", cu.tip("main"))
 
@@ -572,7 +683,7 @@ class ProductsTests(ReleaseCase):
             self.gh.repos[full] = (clone.path, "main")
         cu_tip = self.clones[CU].tip("main")
         row = {"number": 2, "merged_at": "2026-12-07T00:00:00Z", "merged_by": {"login": "release[bot]", "type": "Bot"},
-               "merge_commit_sha": cu_tip, "base": {"ref": "main"}, "head": {"ref": "vadgr/4.2/patch-0.1.1", "sha": self.cu_head}}
+               "merge_commit_sha": cu_tip, "base": {"ref": "main"}, "head": {"ref": "vadgr/4.2/patch-vadgr-computer-use-0.1.1", "sha": self.cu_head}}
         self.gh.fixture[f"repos/{CU}/commits/{cu_tip}/pulls"] = [row]
         self.gh.fixture[f"repos/{CU}/pulls/2"] = row
 

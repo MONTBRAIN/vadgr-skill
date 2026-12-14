@@ -90,5 +90,48 @@ class PlansTests(unittest.TestCase):
         self.assertIs(M.RULING, P.RULING)
 
 
+class PatchNameTests(unittest.TestCase):
+    def test_the_repository_and_the_version_that_it_ships(self):
+        for item, want in (("patch-vadgr-0.4.13", ("vadgr", "0.4.13")), ("patch-vadgr-computer-use-10.20.30", ("vadgr-computer-use", "10.20.30")),
+                           ("patch-vadgr-mobile-0.0.1", ("vadgr-mobile", "0.0.1")), ("patch-v2-1.2.3", ("v2", "1.2.3"))):
+            self.assertEqual(P.patch_named(item), want)
+
+    def test_every_other_id_names_none(self):
+        for item in ("patch-1.2.3", "patch-vadgr-1.2", "patch-vadgr-1.2.0", "patch-vadgr-01.2.3", "patch-vadgr-1.02.3", "patch-vadgr-1.2.03",
+                     "patch-vadgr-1.2.3\n", "patch-vadgr-1.2.\u0663", "patch-vadgr-1.2.3-rc1", "patch--1.2.3", "vadgr-1.2.3", "patch-a/b-1.2.3",
+                     "patch-vadgr-1.2." + "9" * 19, "", "design"):
+            self.assertIsNone(P.patch_named(item), item)
+
+
+class NextPatchTests(unittest.TestCase):
+    def test_the_highest_by_number_with_its_third_digit_one_higher(self):
+        self.assertEqual(P.next_patch(["v0.9.9", "v0.10.2", "v0.10.1"]), "0.10.3")
+        self.assertEqual(P.next_patch(["v0.4.9"]), "0.4.10")
+
+    def test_a_tag_of_another_form_is_none(self):
+        self.assertEqual(P.next_patch(["v0.4.1", "v0.9.0-rc1", "0.9.0", "v01.0.0", "v1.0", "nightly", None, "v9.9." + "9" * 5000]), "0.4.2")
+
+    def test_no_tag_gives_none(self):
+        for tags in ([], ["nightly"]):
+            self.assertIsNone(P.next_patch(tags))
+
+
+class PatchedTests(unittest.TestCase):
+    ORDER = [P.Iteration(4, 1, {"vadgr": ("0.6.0", "0.6.2")}), P.Iteration(4, 2, {"vadgr": ("0.7.0",), "vadgr-mobile": ("0.6.3",)}),
+             P.Iteration(5, 1, {"vadgr": ("0.6.9", "0.10.0")})]
+
+    def test_the_highest_version_below_it_on_its_line(self):
+        for version, want in (("0.7.1", ("4.2", "0.7.0")), ("0.6.3", ("4.1", "0.6.2")), ("0.6.2", ("4.1", "0.6.0")), ("0.6.10", ("5.1", "0.6.9"))):
+            it, below = P.patched(self.ORDER, "vadgr", version)
+            self.assertEqual((it.name, below), want, version)
+
+    def test_over_a_patch_that_no_row_names(self):
+        self.assertEqual(P.patched(self.ORDER, "vadgr", "0.7.5")[1], "0.7.0")
+
+    def test_none_for_a_line_that_no_row_has(self):
+        for name, version in (("vadgr", "0.8.1"), ("vadgr", "1.6.1"), ("vadgr", "0.10.0"), ("vadgr-computer-use", "0.6.1"), ("vadgr-mobile", "0.6.3")):
+            self.assertIsNone(P.patched(self.ORDER, name, version), (name, version))
+
+
 if __name__ == "__main__":
     unittest.main()

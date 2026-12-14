@@ -390,6 +390,13 @@ class FindingTests(ReviewedCase):
             self.gate("review")
         self.assertEqual(len(self.calls), 2)
 
+    def test_only_a_fix_closes_a_defect_of_what_was_released(self):
+        self.mine.append("finding", {"item": "item-1", "epoch": 4, "finding": "revert:1", "gate": "oracle", "head": "", "kind": "oracle", "title": "t",
+                                     "where": "vadgr", "detail": "d", "observed": 0, "on_demand": False})
+        self.mine.push()
+        got = self.close("revert:1", "--reply", "It is right.")
+        self.assertEqual((got["result"], "give the fix" in got["why"]), ("error", True))
+
     def test_only_a_fix_closes_it(self):
         self.gate("review")
         names = still_open(self.mine.records(HOST), "item-1")

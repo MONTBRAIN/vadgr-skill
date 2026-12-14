@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from verify import pulls
-from verify.pulls import BRANCH, Pull, considered, evidence_commit, folder, kind
+from verify.pulls import BRANCH, Pull, considered, evidence_commit, folder, kind, unreleased
 from verify.records import ITEM_ID, Item
 
 SKILL = Path(__file__).resolve().parents[1]
@@ -68,9 +68,10 @@ class KindTests(unittest.TestCase):
         cases = [
             ("docs", "vadgr/4.2/design", ("design", 4, 2, None, None)),
             ("docs", "vadgr/4.2/x", ("evidence", 4, 2, "x", None)),
-            ("docs", "vadgr/4.2/patch-1.2.3", ("evidence", 4, 2, "patch-1.2.3", None)),
+            ("docs", "vadgr/4.2/patch-vadgr-1.2.3", ("evidence", 4, 2, "patch-vadgr-1.2.3", None)),
             ("docs", "host-01/x", ("other", None, None, None, None)),
-            ("product", "vadgr/4.2/patch-1.2.3", ("patch", 4, 2, "patch-1.2.3", "1.2.3")),
+            ("product", "vadgr/4.2/patch-vadgr-1.2.3", ("patch", 4, 2, "patch-vadgr-1.2.3", "1.2.3")),
+            ("product", "vadgr/4.2/patch-1.2.3", ("item", 4, 2, "patch-1.2.3", None)),
             ("product", "vadgr/4.2/patch-1.2", ("item", 4, 2, "patch-1.2", None)),
             ("product", "vadgr/4.2/design", ("item", 4, 2, "design", None)),
             ("product", "vadgr/4.2/x", ("item", 4, 2, "x", None)),
@@ -141,12 +142,32 @@ class FolderTests(unittest.TestCase):
         self.assertEqual(folder(item), "e2e_evidence/vadgr-0.7.0/")
 
 
+class UnreleasedTests(unittest.TestCase):
+    @staticmethod
+    def merge(number, ref="vadgr/4.2/x", sha=None, base="main", merged="2026-12-08T00:00:00Z"):
+        return {"number": number, "head": {"ref": ref}, "base": {"ref": base}, "merged_at": merged, "merge_commit_sha": sha or f"{number:040x}"}
+
+    def test_the_merges_of_items_and_patches_that_the_tag_does_not_hold(self):
+        rows = [self.merge(9, "vadgr/4.2/patch-vadgr-0.7.1"), self.merge(7), self.merge(5, sha="b" * 40), self.merge(4, base="other"),
+                self.merge(3, merged=None), self.merge(2, "vadgr-win-01/fix"), self.merge(1, "vadgr/04.2/x")]
+        self.assertEqual([r["number"] for r in unreleased(rows, "main", lambda sha: sha == "b" * 40)], [7, 9])
+
+    def test_the_tag_is_asked_of_no_other_merge(self):
+        asked = []
+        unreleased([self.merge(2, "fix"), self.merge(3)], "main", lambda sha: asked.append(sha) or True)
+        self.assertEqual(asked, [f"{3:040x}"])
+
+    def test_a_merge_with_no_commit_is_an_error(self):
+        with self.assertRaises(ValueError):
+            unreleased([{**self.merge(3), "merge_commit_sha": None}], "main", lambda sha: True)
+
+
 class PureTests(unittest.TestCase):
     def test_the_module_imports_only_the_standard_library_and_verify(self):
         tree = ast.parse((SKILL / "verify" / "pulls.py").read_text(encoding="utf-8"))
         names = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
         names |= {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
-        self.assertLessEqual(names, {"__future__", "re", "dataclasses", "typing", "verify"})
+        self.assertLessEqual(names, {"__future__", "re", "dataclasses", "typing", "verify", "oracle"})
         modules = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
         self.assertNotIn("verify.api", modules)
         self.assertNotIn("subprocess", names)

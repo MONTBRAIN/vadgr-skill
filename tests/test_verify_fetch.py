@@ -461,6 +461,10 @@ class PullTests(FetchCase):
         for text in ("vadgr\n", "3\n", "evidence\n"):
             self.assertNotIn(self.blob_of(text), self.blobs(VADGR))
 
+    def test_the_patch_log_is_chosen_in_the_documents_alone(self):
+        constants = full_constants(repositories=REPOSITORIES)
+        self.assertEqual([F.chosen(name, "general/PATCHES.md", "100644", constants) for name in ("vadgr-docs", "vadgr")], [True, False])
+
     def test_every_path_of_wanted_is_asked_and_a_codeowners_404_is_recorded(self):
         self.consider()
         record = self.fetched()

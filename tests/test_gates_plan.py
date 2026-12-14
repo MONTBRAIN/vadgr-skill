@@ -177,6 +177,13 @@ class IterationTests(PlanCase):
         self.assertEqual(self.result("iteration"), "error")
 
 
+    def test_a_patch_is_no_row(self):
+        self.plan_item()
+        with mock.patch.object(plan, "patch_named", lambda item: ("vadgr", "0.9.9")):
+            got = self.gate("iteration")[1]
+        self.assertEqual((got["result"], "a patch" in got["why"]), ("pass", True))
+
+
 class PairingTests(PlanCase):
     def test_a_mobile_minor_has_its_row(self):
         self.repo, self.minor = "ORG/vadgr-mobile", "0.5.0"
@@ -199,6 +206,17 @@ class PairingTests(PlanCase):
     def test_another_product_needs_none(self):
         self.plan_item()
         self.assertEqual(self.gate("pairing")[1]["why"], "not a mobile minor")
+
+    def test_a_patch_reads_the_row_of_the_version_that_it_patches(self):
+        self.repo, self.minor = "ORG/vadgr-mobile", "0.5.1"
+        self.plan_item()
+        self.assertEqual(self.result("pairing"), "refused")
+        rows = PLANS + "\n## Phase 1: x\n\n### The iterations in this phase\n\n| # | `vadgr-mobile` |\n|---|---|\n| 14 | `0.5.0` |\n"
+        self.write({"PLANS.md": rows})
+        with mock.patch.object(plan, "patch_named", lambda item: ("vadgr-mobile", "0.5.1")):
+            self.assertEqual(self.result("pairing"), "pass")
+        with mock.patch.object(plan, "patch_named", lambda item: ("vadgr-mobile", "0.9.1")):
+            self.assertEqual(self.result("pairing"), "refused")
 
     def test_plans_without_the_table(self):
         self.repo = "ORG/vadgr-mobile"

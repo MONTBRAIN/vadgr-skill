@@ -9,7 +9,9 @@ import hashlib
 import json
 from dataclasses import dataclass
 
-from oracle.plans import Iteration
+from oracle.plans import Iteration, next_patch, patch_named, patched
+from oracle.read import PATCH_LOG
+from oracle.signals import logged_of
 from verify import cells
 from verify.closure import File, bytes_of
 from verify.control import Mode
@@ -166,24 +168,39 @@ def mode(kind: tuple, modes: dict | None, open_name: str | None) -> str:
 
 # -- the iteration --------------------------------------------------------------------------
 
-def iteration(pull: Pull, kind: tuple, order: list[Iteration], tags: list[str], open_name: str | None) -> Finding | None:
-    """An item is of the open iteration, a patch of a tagged version its iteration's row names, and
-    a design of a row of the plan."""
-    what, phase, number, item, version = kind
+def _patch(pull: Pull, name: str, item: str, order: list[Iteration], tags: list, waiting: list[int]) -> Finding | None:
+    """A patch is the next one of its own repository, which the plan does not name, on the branch of
+    the iteration that it patches, and it carries no merge that is not released."""
+    repo, (named, version) = pull.repo.rpartition("/")[2], patch_named(item)
+    due = next_patch(tags)
+    if named != repo:
+        return Finding("iteration", "refused", f"the patch is of {named}")
+    if version != due:
+        return Finding("iteration", "refused", f"the next patch of {repo} is {due}" if due else f"{repo} has no release")
+    if any(version in it.versions.get(repo, ()) for it in order):
+        return Finding("iteration", "refused", f"the plan names {version} of {repo}")
+    of = patched(order, repo, version)
+    if of is None or of[0].name != name:
+        return Finding("iteration", "refused", f"{version} of {repo} patches {'no iteration' if of is None else of[0].name}, not {name}")
+    if waiting:
+        return Finding("iteration", "wait", f"{', '.join(f'#{n}' for n in waiting)} merged and not released")
+    return None
+
+
+def iteration(pull: Pull, kind: tuple, order: list[Iteration], tags: list, open_name: str | None,
+              waiting: list[int]) -> Finding | None:
+    """An item is of the open iteration, a patch by the rules above, and a design of a row of the
+    plan. waiting are the merges of the repository that its highest release does not hold."""
+    what, phase, number, item, _ = kind
     name = f"{phase}.{number}"
-    row = next((it for it in order if it.name == name), None)
     if what == "item":
         if item == "design":
             return Finding("iteration", "refused", "an item named design: a design pull request is in the documents only")
         if name != open_name:
             return Finding("iteration", "refused", f"iteration {name} is not the open iteration")
     elif what == "patch":
-        repo = pull.repo.rpartition("/")[2]
-        if f"v{version}" not in tags:
-            return Finding("iteration", "refused", f"{repo} has no tag v{version}")
-        if row is None or version not in row.versions.get(repo, ()):
-            return Finding("iteration", "refused", f"iteration {name} names no {version} of {repo}")
-    elif what == "design" and row is None:
+        return _patch(pull, name, item, order, tags, waiting)
+    elif what == "design" and not any(it.name == name for it in order):
         return Finding("iteration", "refused", f"the plan has no iteration {name}")
     return None
 
@@ -220,6 +237,12 @@ def _evidence_qualified(records: list, name: str, head: str) -> str | Finding:
     return named.pop()
 
 
+def unlogged(files: dict[str, File], repo: str, version: str) -> str:
+    """Why the patch log of these documents does not say what found that patch; "" when it does."""
+    text = bytes_of(files, PATCH_LOG).decode("utf-8", "replace") if PATCH_LOG in files else ""
+    return "" if logged_of(text, repo).get(version) else f"{PATCH_LOG} has no row of {repo} {version}"
+
+
 def item_gates(pull: Pull, kind: tuple, records: list, files: dict[str, File], rows: list[str], hosts: dict,
                committed: dict[str, File], products: tuple | list) -> list[Finding]:
     """The gates of the item an item, patch or evidence pull request names. files is the head's
@@ -241,6 +264,9 @@ def item_gates(pull: Pull, kind: tuple, records: list, files: dict[str, File], r
         return [Finding("item", "refused", f"the item is of {rec.repo}")]
     if (rec.phase, rec.iteration) != (phase, number):
         return [Finding("item", "refused", f"the item is of iteration {rec.phase}.{rec.iteration}")]
+    patch = patch_named(name)
+    if patch is not None and rec.minor != patch[1]:
+        return [Finding("item", "refused", f"the item is of version {rec.minor}")]
     if what != "evidence" and rec.state != "ready":
         return [Finding("item", "wait", f"the item is {rec.state}")]
     if what != "evidence" and rec.head != pull.head:
@@ -275,6 +301,8 @@ def item_gates(pull: Pull, kind: tuple, records: list, files: dict[str, File], r
     why = cells.evidence(records, name, qualified, {f.blob for f in mine.values()})
     if not why and getattr(mine.get(f"{top}.gitattributes"), "blob", None) != cells.blob(cells.ATTRIBUTES):
         why = cells.CONVERTED                # the rule saw its id; here it must be at the top of the folder
+    if not why and patch is not None:
+        why = unlogged(committed, *patch)
     if why:
         found.append(Finding("evidence", "wait", why))
     return found
