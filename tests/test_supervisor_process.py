@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -21,6 +21,7 @@ from commands.machine_lock import host_platform
 from commands.probes import Call, Probe
 from commands.view import LedgerView
 from effects.authority import ESCALATION
+from effects.kinds import key
 from effects.runner import Result
 from ledger.clone import SETTINGS
 from ledger.records import Lease
@@ -310,7 +311,7 @@ class RunTests(HostCase):
             built.append(parts.failed_limit)
             return real(parts)
 
-        answers = iter([{**full_constants(), "supervisor_cycle_s": 1}])
+        answers = iter([{**full_constants(), "supervisor_cycle_s": 1}] * 2)      # for the ledger, and for the rest
         after = {**full_constants(), "supervisor_cycle_s": 1, "failed_start_limit": 9}
         with mock.patch("commands.view.LedgerView.constants", lambda view: next(answers, after)), \
                 mock.patch.object(P, "Cycle", cycle):
@@ -337,19 +338,21 @@ class RunTests(HostCase):
         self.assertEqual(len(self.fake.sessions), 1)      # with the same session all the time
 
     def test_new_constants_reach_everything_that_was_built_with_the_old_ones(self):
-        made, names = {}, ("Snapshots", "Renewal", "HolderClock", "LeaseObserver", "Children", "Stuck", "Handover", "Heartbeat", "Watch", "Fleet")
+        made, views, names = {}, [], ("Snapshots", "Renewal", "HolderClock", "LeaseObserver", "Children", "Stuck", "Handover", "Heartbeat", "Watch", "Fleet", "Wake", "ledger_of", "LedgerView")
 
         def keep(name, real):
             def make(*a, **kw):
                 made[name] = real(*a, **kw)
+                if name == "LedgerView":
+                    views.append(made[name])
                 return made[name]
             return make
 
         want = {"wip_snapshot_interval_s": 11, "lease_renewal_interval_s": 12, "stuck_threshold_s": 13, "holder_safety_window_s": 14,
                 "observer_takeover_window_s": 15, "stuck_grace_s": 16, "supervisor_hang_limit_s": 17, "heartbeat_period_s": 18,
                 "longest_declared_duration_s": 19, "supervisor_restart_past_stuck_s": 20, "supervisor_restart_past_declared_s": 21,
-                "stale_limit_s": 1190}
-        answers = iter([{**full_constants(), "supervisor_cycle_s": 1}])
+                "stale_limit_s": 1190, "ledger_push_retry_s": 22, "supervisor_call_timeout_s": 23}
+        answers = iter([{**full_constants(), "supervisor_cycle_s": 1}] * 2)      # for the ledger, and for the rest
         after = {**full_constants(), "supervisor_cycle_s": 1, **want}
         patches = [mock.patch.object(P, name, keep(name, getattr(P, name))) for name in names]
         patches.append(mock.patch("commands.view.LedgerView.constants", lambda view: next(answers, after)))
@@ -363,9 +366,12 @@ class RunTests(HostCase):
                "supervisor_hang_limit_s": made["Handover"].hang_s, "heartbeat_period_s": made["Heartbeat"].period_s,
                "longest_declared_duration_s": made["Children"].longest_s,
                "supervisor_restart_past_stuck_s": made["Stuck"].past_stuck_s, "stale_limit_s": made["Watch"].stale_s,
-               "supervisor_restart_past_declared_s": made["Stuck"].past_declared_s}
+               "supervisor_restart_past_declared_s": made["Stuck"].past_declared_s,
+               "ledger_push_retry_s": made["ledger_of"].retry_window_s, "supervisor_call_timeout_s": made["ledger_of"].call_timeout_s}
         self.assertEqual(got, want)
-        self.assertEqual(made["Fleet"].interval_s, 12)
+        self.assertEqual((made["Fleet"].interval_s, made["Wake"].interval_s), (12, 12))
+        # The one that reads the constants keeps its own, or a value that is too small would stay for ever.
+        self.assertEqual([v.call_timeout_s for v in views], [120, 23])
 
     def test_a_shorter_period_is_not_waited_for(self):
         before = {**full_constants(), "supervisor_cycle_s": 1, "heartbeat_period_s": 3600}
@@ -569,19 +575,28 @@ class RunTests(HostCase):
                 calls.append(a)
                 return Result(self.state, "why", "k")
 
-        runner, day = Runner(), datetime(2026, 11, 30, 23, 59, tzinfo=timezone.utc)
+        runner, day = Runner(), datetime.now(timezone.utc)
         runner.state = "done"
         write = P.escalate(self.mine, runner, "ORG/docs", lambda: day)
         write("sessions", "will not end")
         write("sessions", "another reason")
         self.assertEqual([r.body for r in self.mine.records(HOST) if r.kind == "escalation"],
                          [{"condition": "sessions", "why": "will not end"}, {"condition": "sessions", "why": "another reason"}])
-        self.assertEqual(calls[0], calls[1])
         kind, fields, _, claim = calls[0]
+        keys = [key(kind, call[1]) for call in calls]
+        self.assertEqual(keys[0], keys[1])
         self.assertEqual((kind, fields["repo"], fields["label"], claim), ("issue", "ORG/docs", "vadgr-escalation", ESCALATION))
-        self.assertIn("2026-11-30", fields["body"])
+        self.assertIn(f"{day:%Y-%m-%d}", fields["body"])
         self.assertIn(HOST, fields["title"])
-        self.assertNotIn("will not end", json.dumps(fields))      # the reason stays in the ledger
+        self.assertIn("\n    will not end\n", fields["body"])
+        self.assertEqual(fields["assignee"], "-")
+        P.escalate(self.mine, runner, "ORG/docs", lambda: day, lambda: "owner-1")("sessions", "after a restart")
+        self.assertEqual((calls[2][1]["assignee"], key(kind, calls[2][1])), ("owner-1", keys[0]))
+        P.escalate(self.mine, runner, "ORG/docs", lambda: day + timedelta(days=1))("sessions", "x" * 3000)
+        self.assertNotEqual(key(kind, calls[3][1]), keys[0])
+        self.assertIn("    " + "x" * 2000 + "\n", calls[3][1]["body"])
+        P.escalate(self.mine, runner, "ORG/docs", lambda: day)("another", "two\nlines")
+        self.assertIn("\n    two\n    lines\n", calls[4][1]["body"])
 
     def test_a_ledger_that_cannot_be_written_stops_no_issue(self):
         calls = []
@@ -606,23 +621,36 @@ class RunTests(HostCase):
 
         class Runner:
             def perform(self, *a):
+                of.append(a[1]["of"])
                 return Result(states.pop(0), "HALT", "k")
+        day, of = [datetime.now(timezone.utc)], []
 
         def whys():
             return [r.body["why"] for r in self.mine.records(HOST) if r.kind == "escalation"]
-        write = P.escalate(self.mine, Runner(), "ORG/docs", lambda: datetime.now(timezone.utc))
+        write = P.escalate(self.mine, Runner(), "ORG/docs", lambda: day[0])
         with mock.patch.object(self.mine, "append", side_effect=OSError("no clone")), self.assertRaises(RuntimeError):
             write("c", "never written")
         with self.assertRaises(RuntimeError):
             write("c", "61 s")
+        day[0] += timedelta(days=1)
         write("c", "121 s")
         self.assertEqual(whys(), ["61 s"])
+        self.assertEqual(of[1], of[2])                    # on the next day too
         write("c", "it came back")
         self.assertEqual(whys(), ["61 s", "it came back"])
+
+    def test_the_owner_is_an_account_or_nobody(self):
+        for owner, want in (("owner-1", "owner-1"), ("bot_corp", "bot_corp"), ("octo cat", "-"), ("owner-1\n", "-"), ("-x", "-")):
+            with mock.patch.object(P, "settings_of", lambda view: {"owner": owner}):
+                self.assertEqual(P.owner_of(None), want, owner)
+        with mock.patch.object(P, "settings_of", mock.Mock(side_effect=P.Unjudged("x"))):
+            self.assertEqual(P.owner_of(None), "-")
 
     def test_with_no_home_repository_it_is_a_record_alone(self):
         P.escalate(self.mine, None, "", lambda: datetime.now(timezone.utc))("c", "w")
         self.assertEqual(len([r for r in self.mine.records(HOST) if r.kind == "escalation"]), 1)
+        with mock.patch.object(self.mine, "append", side_effect=OSError("no clone")), self.assertRaises(OSError):
+            P.escalate(self.mine, None, "", lambda: datetime.now(timezone.utc))("c", "w")
 
     def test_the_oracle_holds_only_with_the_lease_and_without_halt(self):
         view = LedgerView(self.home / "ledger", control_branch="control")
@@ -739,7 +767,7 @@ class CommandCase(HostCase):
     def run_it(self, module, *argv) -> tuple[int, list[str]]:
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), \
-                mock.patch.object(host, "RETRY_WINDOW_S", 0.1):
+                mock.patch.object(host, "push_retry_s", lambda clone: 0.1):
             code = module.main([*argv, "--home", str(self.home)])
         return code, out.getvalue().splitlines()
 

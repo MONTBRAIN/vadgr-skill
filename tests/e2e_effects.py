@@ -6,6 +6,9 @@ workflow, pushed and deleted. The lookups of the other kinds are read against re
 pull requests. The temporary ledger branch is deleted.
 
     python tests/e2e_effects.py --evidence <dir>
+
+With --lookups it runs the lookups alone, on this host: GitHub is only read, and
+nothing is pushed.
 """
 
 from __future__ import annotations
@@ -81,6 +84,27 @@ def remote_branch(host: str) -> str:
     return r.stdout.split("\t")[0]
 
 
+def lookups(home: Path) -> dict:
+    """What each lookup says of real pull requests. It only reads."""
+    t = tools(home)
+    pull = json.loads(call(["gh", "api", f"repos/{REPO}/pulls/206"], check=True).stdout)
+    look = lambda kind, **x: KINDS[kind].look(t, {"repo": REPO, **x}).state  # noqa: E731
+    owner = pull["head"]["user"]["login"]
+    found = {
+        "open_206": look("open-pull-request", owner=owner, branch=pull["head"]["ref"], base="master", title="x", body="x"),
+        "open_none": look("open-pull-request", owner=owner, branch="no-such-branch", base="master", title="x", body="x"),
+        "edited_206": look("edit-pull-request", number="206", title=pull["title"], body=pull["body"]),
+        "not_edited": look("edit-pull-request", number="206", title="another", body=pull["body"]),
+        "closed_206": look("close-pull-request", number="206"),
+        "review_none": look("submit-review", number="206", head=pull["head"]["sha"], host="vadgr-none-01", gate="code-review",
+                            findings="0", model="claude-fable-5-2"),
+        "comment_none": look("comment", number="206", body="no such comment"),
+        "issue_none": look("issue", label="vadgr-escalation", title="x", of="x", assignee="-", body="x"),
+        "no_repository": KINDS["comment"].look(t, {"repo": "MONTBRAIN/no-such", "number": "1", "body": "x"}).state,
+    }
+    return {"lookups": found, "state_of_206": pull["state"]}
+
+
 def worker(home: Path, branch: str, host: str) -> dict:
     work = home / "work"
     work.mkdir(parents=True)
@@ -119,24 +143,7 @@ def worker(home: Path, branch: str, host: str) -> dict:
     out["twice"] = [twice.perform("push-branch", f, "e2e").state, twice.perform("push-branch", f, "e2e").state]
     out["cleaned"] = [twice.perform("delete-branch", {"repo": REPO, "branch": f["branch"]}, "e2e").state, remote_branch(host)]
 
-    t = tools(home)
-    pull = json.loads(call(["gh", "api", f"repos/{REPO}/pulls/206"], check=True).stdout)
-    look = lambda kind, **x: KINDS[kind].look(t, {"repo": REPO, **x}).state  # noqa: E731
-    owner = pull["head"]["user"]["login"]
-    out["lookups"] = {
-        "open_206": look("open-pull-request", owner=owner, branch=pull["head"]["ref"], base="master", title="x", body="x"),
-        "open_none": look("open-pull-request", owner=owner, branch="no-such-branch", base="master", title="x", body="x"),
-        "edited_206": look("edit-pull-request", number="206", title=pull["title"], body=pull["body"]),
-        "not_edited": look("edit-pull-request", number="206", title="another", body=pull["body"]),
-        "closed_206": look("close-pull-request", number="206"),
-        "review_none": look("submit-review", number="206", head=pull["head"]["sha"], host="vadgr-none-01", gate="code-review",
-                            findings="0", model="claude-fable-5-2"),
-        "comment_none": look("comment", number="206", body="no such comment"),
-        "issue_none": look("issue", label="vadgr-escalation", title="x", body="x"),
-        "no_repository": KINDS["comment"].look(t, {"repo": "MONTBRAIN/no-such", "number": "1", "body": "x"}).state,
-    }
-    out["state_of_206"] = pull["state"]
-    return out
+    return {**out, **lookups(home)}
 
 
 class Run:
@@ -178,6 +185,31 @@ class Run:
         assert r.returncode == 0, r.stderr
         return [line.split("\t")[1] for line in r.stdout.splitlines()]
 
+    def lookups(self, number: int, where: str, got: dict) -> None:
+        want = {"open_206": "done", "open_none": "absent", "edited_206": "done", "not_edited": "absent",
+                "closed_206": "absent" if got.get("state_of_206") == "open" else "done",
+                "review_none": "absent", "comment_none": "absent", "issue_none": "absent", "no_repository": "unknown"}
+        self.cell(f"E2E-RC{number} lookups on {where}", "each lookup tells the truth about a real pull request",
+                  {k: got[k] for k in ("lookups", "state_of_206", "error") if k in got}, got.get("lookups") == want)
+
+    def write(self, **more) -> None:
+        remove_tree(self.work)
+        result = {"run_id": self.run_id, "started": self.started,
+                  "finished": datetime.now(timezone.utc).isoformat(), "remote": URL, **more,
+                  "skill_commit": call(["git", "-C", str(SKILL), "rev-parse", "HEAD"]).stdout.strip(),
+                  "uncommitted_changes": call(["git", "-C", str(SKILL), "status", "--porcelain", "."]).stdout.strip(),
+                  "cells": self.cells}
+        (self.evidence / "results.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8", newline=chr(10))
+
+    def read_only(self) -> int:
+        """The lookups of this host alone: nothing is pushed, so nothing is left to delete."""
+        try:
+            self.lookups(4 if host_platform() == "windows" else 8, host_platform(), lookups(self.work))
+        finally:
+            self.write(only="lookups")
+            print(self.run_id, "read only", flush=True)
+        return 0 if [c["result"] for c in self.cells] == ["pass"] else 1
+
     def execute(self) -> int:
         try:
             for n, where in enumerate(("windows", "wsl")):
@@ -199,24 +231,12 @@ class Run:
                           "once, and the deletion is read back", pick("twice", "cleaned"),
                           got.get("twice") == ["done", "done"] and got.get("cleaned") == ["done", ""]
                           and a.get("deleted") == ["done", ""] and b.get("deleted") == ["done", ""])
-                want = {"open_206": "done", "open_none": "absent", "edited_206": "done", "not_edited": "absent",
-                        "closed_206": "absent" if got.get("state_of_206") == "open" else "done",
-                        "review_none": "absent", "comment_none": "absent", "issue_none": "absent",
-                        "no_repository": "unknown"}
-                self.cell(f"E2E-RC{4 * n + 4} lookups on {where}", "each lookup tells the truth about a real pull request",
-                          pick("lookups", "state_of_206"), got.get("lookups") == want)
+                self.lookups(4 * n + 4, where, got)
         finally:
             for name in self.left():
                 call(["git", "push", "-q", URL, f":{name}"], cwd=HERE.parent)
             self.cleaned = self.left() == []
-            remove_tree(self.work)
-            result = {"run_id": self.run_id, "started": self.started,
-                      "finished": datetime.now(timezone.utc).isoformat(), "remote": URL, "branches_deleted": self.cleaned,
-                      "skill_commit": call(["git", "-C", str(SKILL), "rev-parse", "HEAD"]).stdout.strip(),
-                      "uncommitted_changes": call(["git", "-C", str(SKILL), "status", "--porcelain", "."]).stdout.strip(),
-                      "cells": self.cells}
-            (self.evidence / "results.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8",
-                                                        newline=chr(10))
+            self.write(branches_deleted=self.cleaned)
             print(self.run_id, "deleted" if self.cleaned else f"LEFT {self.left()}", flush=True)
         return 0 if len(self.cells) == 8 and all(c["result"] == "pass" for c in self.cells) and self.cleaned else 1
 
@@ -224,6 +244,7 @@ class Run:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--evidence", type=Path)
+    parser.add_argument("--lookups", action="store_true", help="read GitHub alone, push nothing")
     parser.add_argument("--worker", action="store_true")
     parser.add_argument("--stop-at")
     parser.add_argument("--home", type=Path)
@@ -235,4 +256,5 @@ if __name__ == "__main__":
     if args.worker:
         print(json.dumps(worker(args.home, args.branch, args.host)), flush=True)
         sys.exit(0)
-    sys.exit(Run(args.evidence).execute())
+    run = Run(args.evidence)
+    sys.exit(run.read_only() if args.lookups else run.execute())

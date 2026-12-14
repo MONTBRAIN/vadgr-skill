@@ -334,7 +334,7 @@ class MoveTests(ItemCase):
         hook = self.remote / "hooks" / "update"
         hook.write_text("#!/bin/sh\nexit 1\n", newline="\n")
         hook.chmod(0o755)
-        with mock.patch("commands.host.RETRY_WINDOW_S", 0.1):
+        with mock.patch("commands.host.push_retry_s", lambda clone: 0.1):
             self.assertEqual(self.move("designed")[1]["result"], "refused")
 
 

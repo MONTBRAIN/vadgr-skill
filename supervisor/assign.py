@@ -38,7 +38,7 @@ from supervisor import plan as P  # noqa: E402
 from supervisor.config import read_config  # noqa: E402
 from supervisor.lead import believed  # noqa: E402
 from supervisor.machine import boot_id  # noqa: E402
-from supervisor.process import escalate  # noqa: E402
+from supervisor.process import issue, owner_of  # noqa: E402
 from supervisor.shipped import Shipped, shipped  # noqa: E402
 from supervisor.spend import github_time  # noqa: E402
 from supervisor.state import State  # noqa: E402
@@ -86,7 +86,7 @@ class _Teller:
         if not why or newest.body.get("told") is True:
             return
         try:
-            escalate(self._ledger, self._runner(), self._repo, lambda: self._now, {what}, newest.id[-8:])(what, why)
+            issue(self._runner(), newest.host, self._repo, owner_of(self._view), what, why, f"reading {newest.id[-8:]}")
         except RuntimeError as exc:
             self.untold = str(exc)
             return

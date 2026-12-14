@@ -20,7 +20,7 @@ FIELDS = {
     "submit-review": {"repo": REPO, "number": "7", "head": SHA, "host": "vadgr-win-01", "gate": "code-review", "findings": "2",
                       "model": "claude-fable-5-2"},
     "comment": {"repo": REPO, "number": "7", "body": "hello"},
-    "issue": {"repo": REPO, "label": "escalation", "title": "t", "body": "b"},
+    "issue": {"repo": REPO, "label": "escalation", "title": "t", "of": "2026-12-13", "assignee": "owner-1", "body": "b"},
     "close-issue": {"repo": REPO, "number": "7"},
 }
 
@@ -85,7 +85,8 @@ class TableTests(KindCase):
 
     def test_no_command_uses_a_shell_and_every_value_is_one_argument(self):
         for name in GITHUB:
-            nasty = {k: (v if k in ("repo", "number", "branch", "commit", "head", "owner", "base", "label", "host", "gate", "findings", "model")
+            nasty = {k: (v if k in ("repo", "number", "branch", "commit", "head", "owner", "base", "label", "host", "gate", "findings", "model",
+                                             "assignee")
                          else 'a"; rm -rf ~ $(x) `y` \n@file') for k, v in FIELDS[name].items()}
             command = KINDS[name].command(self.tools, nasty)
             self.assertNotIn(command[0], ("sh", "bash", "cmd", "powershell"))
@@ -236,7 +237,8 @@ class TextTests(KindCase):
     def test_a_quoted_marker_is_not_the_effect(self):
         # Somebody who quotes the comment repeats its marker inside a longer body.
         self.api.answers[f"repos/{REPO}/issues/7/comments?per_page=100&page=1"] = [
-            {"body": "> hello\n> \n> " + self.marker("comment") + "\n\nI agree"}]
+            {"body": "> hello\n> \n> " + self.marker("comment") + "\n\nI agree"}, {"body": "I agree\n\n> " + self.marker("comment")},
+            {"body": "hello\n\n" + self.marker("comment") + "\n\nand more"}]
         self.assertEqual(self.state("comment"), "absent")
 
     def test_the_marker_is_found_on_any_page(self):
@@ -260,6 +262,22 @@ class TextTests(KindCase):
         self.api.answers[path] = [{"number": 5, "body": "b\n\n" + self.marker("issue")}]
         self.assertEqual((self.state("issue"), self.look("issue").detail), ("done", "#5"))
         self.assertIn("labels[]=escalation", self.command("issue"))
+
+    def test_an_issue_is_found_again_by_its_title_and_its_occasion_and_not_by_its_text(self):
+        path, fields = f"repos/{REPO}/issues?labels=escalation&state=all&per_page=100&page=1", FIELDS["issue"]
+        self.api.answers[path] = [{"number": 5, "body": "what GitHub\r\nmade of it\r\n\r\n" + self.marker("issue") + "\r\n"}]
+        for other in ({"body": "another text"}, {"assignee": "-"}):
+            self.assertEqual(KINDS["issue"].look(self.tools, {**fields, **other}).state, "done", other)
+            self.assertEqual(key("issue", {**fields, **other}), key("issue", fields))
+        for other in ({"of": "2026-12-14"}, {"title": "t2"}):
+            self.assertEqual(KINDS["issue"].look(self.tools, {**fields, **other}).state, "absent", other)
+        self.assertNotEqual(key("comment", {**FIELDS["comment"], "body": "another"}), key("comment", FIELDS["comment"]))
+
+    def test_an_issue_is_assigned_to_an_account_or_to_nobody(self):
+        self.assertIn("assignees[]=owner-1", self.command("issue"))
+        self.assertNotIn("assignee", " ".join(KINDS["issue"].command(self.tools, {**FIELDS["issue"], "assignee": "-"})))
+        with self.assertRaises(ValueError):
+            KINDS["issue"].command(self.tools, {**FIELDS["issue"], "assignee": "a b"})
 
     def test_close_issue(self):
         path = f"repos/{REPO}/issues/7"

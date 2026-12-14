@@ -96,7 +96,7 @@ class Ledger:
         if not git_dir.is_dir():
             return
         for left in git_dir.rglob("*.lock"):
-            left.unlink(missing_ok=True)                      # no other writer runs: we hold the lock
+            left.unlink(missing_ok=True)                      # we hold the lock; a view that loses one fetches again
         if self._git("rev-parse", "--git-dir", check=False).returncode != 0:
             return                                            # half made: create_or_join makes it again
         self._settle()

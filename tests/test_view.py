@@ -1,4 +1,5 @@
 import json
+import os
 import unittest
 from unittest import mock
 from datetime import datetime, timezone
@@ -6,6 +7,7 @@ from datetime import datetime, timezone
 from tests.control_support import VERSION_ONE, ControlCase
 from tests.support import full_constants, git
 
+from ledger import gitcmd
 from ledger.control import DEFAULT_CONSTANTS
 from commands.view import LedgerView
 from ledger.store import LedgerUnreachable, PushOutcome
@@ -220,6 +222,53 @@ class RefreshTests(ViewCase):
         v.refresh()
         self.assertEqual(len(v.records("vadgr-win-01")), 1)
         self.assertIsNotNone(v.halted())
+
+    def losing(self, why: str, times: int):
+        """Git, whose first fetches fail with that text, and the number of fetches."""
+        real, calls = gitcmd.run, []
+
+        def run(cwd, *args, **kwargs):
+            if args[0] == "fetch":
+                calls.append(args)
+                if len(calls) <= times:
+                    raise gitcmd.GitError(args, None, why)
+            return real(cwd, *args, **kwargs)
+        return mock.patch.object(gitcmd, "run", run), calls
+
+    def test_a_fetch_that_another_process_overtook_is_made_again(self):
+        a = self.joined("vadgr-win-01")
+        v = self.refreshed()
+        a.append("event", {})
+        a.push()
+        for n, why in enumerate(("error: cannot lock ref 'refs/vadgr-view/control': is at 1 but expected 2",
+                                 "error: couldn't set 'refs/vadgr-view/ledger'"), 1):       # a writer of the ledger cleared its lock
+            with self.subTest(why=why):
+                git_as, calls = self.losing(why, 2)
+                with git_as:
+                    v.refresh()
+                self.assertEqual((len(calls), len(v.records("vadgr-win-01"))), (3, n))
+                a.append("event", {})
+                a.push()
+
+    def test_a_fetch_is_not_made_again_for_ever_nor_for_another_reason(self):
+        self.joined("vadgr-win-01")
+        v = self.refreshed()
+        for why, made in (("error: cannot lock ref 'refs/vadgr-view/control': is at 1 but expected 2", 3), ("fatal: no such host", 1)):
+            with self.subTest(why=why):
+                git_as, calls = self.losing(why, 9)
+                with git_as, self.assertRaisesRegex(LedgerUnreachable, why[-10:]):
+                    v.refresh()
+                self.assertEqual(len(calls), made)
+
+    def test_a_refresh_starts_no_maintenance_beside_the_writer_of_the_clone(self):
+        # The ledger packs its clone itself, under its lock, and its heal clears the lock files of any other git.
+        self.joined("vadgr-win-01")
+        v, trace = self.view(), self.tmp / "trace.txt"
+        with mock.patch.dict(os.environ, {"GIT_TRACE": str(trace)}):
+            v.refresh()
+        ran = trace.read_text(encoding="utf-8")
+        self.assertIn("fetch", ran)
+        self.assertNotRegex(ran, r"maintenance run|gc --auto")
 
     def test_a_folder_that_is_not_a_clone_is_unreadable(self):
         plain = self.tmp / "plain"

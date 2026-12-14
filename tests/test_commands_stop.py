@@ -7,9 +7,11 @@ from pathlib import Path
 from unittest import mock
 
 from tests.control_support import ControlCase
+from tests.set_one import full_constants
 from tests.support import git
 
 from commands import halt, host, retry, stop
+from commands.view import LedgerView
 from ledger.lease import conductor_record as lease_record
 from ledger.records import Lease
 from ledger.store import Ledger
@@ -38,7 +40,7 @@ class HostCase(ControlCase):
     def run_it(self, module, *argv) -> tuple[int, list[str]]:
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), \
-                mock.patch.object(host, "RETRY_WINDOW_S", 0.1):
+                mock.patch.object(host, "push_retry_s", lambda clone: 0.1):
             code = module.main([*argv, "--home", str(self.home)])
         return code, out.getvalue().splitlines()
 
@@ -47,6 +49,14 @@ class HostCase(ControlCase):
 
     def on_remote(self, kind: str) -> list[dict]:
         return [r.body for r in self.remote_records(HOST) if r.kind == kind]
+
+
+class LoadTests(HostCase):
+    def test_a_command_tries_a_push_for_as_long_as_the_owner_says(self):
+        self.assertEqual(host.load(self.home).ledger.retry_window_s, 120)
+        self.owner_writes("constants.json", json.dumps({**full_constants(), "ledger_push_retry_s": 7}), "seven")
+        LedgerView(self.home / "ledger").refresh_control()
+        self.assertEqual(host.load(self.home).ledger.retry_window_s, 7)
 
 
 class HomeTests(unittest.TestCase):
@@ -211,7 +221,7 @@ class HaltTests(HostCase):
     def test_a_reason_that_looks_like_an_option_is_printed_as_none(self):
         # A pasted "--clear" would lift a halt instead of setting it.
         out = io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()),                 mock.patch.object(host, "RETRY_WINDOW_S", 0.1):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()),                 mock.patch.object(host, "push_retry_s", lambda clone: 0.1):
             halt.main(["--home", str(self.home), "--", "--clear"])
         line = [l for l in out.getvalue().splitlines() if "owner/halt.py" in l][0]
         self.assertNotIn('"--clear"', line)

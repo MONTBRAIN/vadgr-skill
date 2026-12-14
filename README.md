@@ -8,6 +8,8 @@ a ledger on disk, so a power cut or a lost machine costs no work.
 The skill runs under an agent CLI. `SKILL.md` is what the agent reads; the scripts it names
 decide every step, and the agent does the work between them.
 
+`bootstrap.md` has the one line that starts setup on a new machine.
+
 ## Layout
 
 | folder | what it holds |

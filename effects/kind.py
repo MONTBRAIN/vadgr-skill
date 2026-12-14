@@ -17,13 +17,17 @@ class Found:
 @dataclass(frozen=True)
 class Kind:
     name: str
-    fields: tuple[str, ...]      # all of them text, and together the key
+    fields: tuple[str, ...]      # all of them text, and together the key, but for `_SAID`
     at_most_once: bool
     look: Callable[[Any, dict], Found]
     command: Callable[[Any, dict], list[str]]
 
 
+# What an effect says and is not known by: a reason is never twice the same, and GitHub may store it otherwise.
+_SAID = {("issue", "assignee"), ("issue", "body")}
+
+
 def key(kind: str, fields: dict) -> str:
     """The same wish has the same key on every host and in every session."""
-    text = json.dumps([kind, sorted(fields.items())], separators=(",", ":"), ensure_ascii=True)
+    text = json.dumps([kind, sorted((name, value) for name, value in fields.items() if (kind, name) not in _SAID)], separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(text.encode("ascii")).hexdigest()

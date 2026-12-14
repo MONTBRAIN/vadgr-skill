@@ -12,6 +12,7 @@ import json
 import signal
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 
@@ -29,6 +30,7 @@ from commands.protections import Api  # noqa: E402
 from commands.register import heartbeat  # noqa: E402
 from commands.view import LedgerView  # noqa: E402
 from effects.authority import ESCALATION, LABEL, Authority  # noqa: E402
+from effects.github import NOBODY, is_login  # noqa: E402
 from effects.runner import Runner  # noqa: E402
 from effects.tools import Tools  # noqa: E402
 from effects.kinds import KINDS  # noqa: E402
@@ -81,10 +83,12 @@ from supervisor.spend import Spend, github_day, github_time  # noqa: E402
 from supervisor.starts import Backoff, Starts  # noqa: E402
 from supervisor.state import State  # noqa: E402
 from supervisor.stuck import Stuck  # noqa: E402
+from supervisor.wake import Wake  # noqa: E402
 from supervisor.worktrees import Registry, refreshed, snapshot_chore, unlock, unlock_chore  # noqa: E402
 
 SKILL = Path(__file__).resolve().parents[1]
 _POLL_S = 0.2
+_REASON = 2000           # of characters, in an issue
 
 
 def copy_hash(root: Path = SKILL) -> str:
@@ -128,33 +132,42 @@ def reclone(home: Path, host_id: str, config: Config) -> Callable[[Path], str | 
     return again
 
 
-def escalate(ledger: Ledger, runner: Runner | None, home_repo: str, now, recorded: set[str] = frozenset(),
-             reading: str = "") -> Callable[[str, str], None]:
-    """`reading` tells two issues of one condition and one day apart, since an issue is found again
-    by its text."""
-    untold = set(recorded)        # recorded, with no issue yet: a caller tries again each minute
+def owner_of(view: LedgerView) -> str:
+    """The account of the owner, or nobody when the settings name none, which is told too."""
+    try:
+        owner = settings_of(view)["owner"]
+    except (Unjudged, gitcmd.GitError, OSError):
+        return NOBODY
+    return owner if is_login(owner) else NOBODY
+
+
+def issue(runner: Runner, host_id: str, home_repo: str, owner: str, condition: str, why: str, of: str) -> None:
+    """One for each host, condition and `of`, whatever the reason says by now."""
+    body = f"`{condition}` on `{host_id}`, {of}.\n\n" + textwrap.indent(why[:_REASON], "    ") \
+        + "\n\nThis is a report, and nothing waits for an answer: what the host did is in its ledger. " \
+          "`/vadgr status` names what only you can do."
+    result = runner.perform("issue", {"repo": home_repo, "label": LABEL, "title": f"{host_id}: {condition}", "of": of,
+                                      "assignee": owner, "body": body}, "an escalation", ESCALATION)
+    if result.state != "done":
+        raise RuntimeError(result.why)
+
+
+def escalate(ledger: Ledger, runner: Runner | None, home_repo: str, now, owner: Callable[[], str] = lambda: NOBODY) -> Callable[[str, str], None]:
+    untold: dict[str, str] = {}        # the day of each that is recorded and has no issue yet: a caller tries again each minute
 
     def write(condition: str, why: str) -> None:
-        # The reason changes and may name a path, so the issue, which is found again
-        # by its text, holds none of it.
+        day = untold.get(condition) or f"{now():%Y-%m-%d}"
         try:
             if condition not in untold:
                 ledger.append("escalation", {"condition": condition, "why": why})
-                untold.add(condition)
+                untold[condition] = day
                 ledger.push()
         except (gitcmd.GitError, OSError):
             if runner is None:
                 raise
-        if runner is None:
-            untold.discard(condition)
-            return
-        body = f"`{condition}` on `{ledger.host_id}`, {now():%Y-%m-%d}. The reason is in the ledger of that host." \
-            + (f" Reading {reading}." if reading else "")
-        result = runner.perform("issue", {"repo": home_repo, "label": LABEL, "title": f"{ledger.host_id}: {condition}",
-                                          "body": body}, "an escalation", ESCALATION)
-        if result.state != "done":
-            raise RuntimeError(result.why)
-        untold.discard(condition)
+        if runner is not None:
+            issue(runner, ledger.host_id, home_repo, owner(), condition, why, day)
+        untold.pop(condition, None)
     return write
 
 
@@ -318,6 +331,9 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
                 beats.period_s = values["heartbeat_period_s"]
                 beats.beat_now()         # not after the old period
             hand.hang_s = values["supervisor_hang_limit_s"]
+            ledger.retry_window_s = values["ledger_push_retry_s"]
+            # Not of `view`, which reads the constants: a value that is too small would stay for ever.
+            ledger.call_timeout_s = judging.call_timeout_s = values["supervisor_call_timeout_s"]
             snaps.interval_s, renewal.interval_s = values["wip_snapshot_interval_s"], values["lease_renewal_interval_s"]
             renewal.stuck_s, clock.window = values["stuck_threshold_s"], values["holder_safety_window_s"]
             observer.window = values["observer_takeover_window_s"]
@@ -327,7 +343,7 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
             watch.stale_s, fleet.interval_s = values["stale_limit_s"], values["lease_renewal_interval_s"]
             stuck.stuck_s, stuck.past_stuck_s = values["stuck_threshold_s"], values["supervisor_restart_past_stuck_s"]
             stuck.past_declared_s = values["supervisor_restart_past_declared_s"]
-            pin.interval_s = result.interval_s = binder.interval_s = values["lease_renewal_interval_s"]
+            pin.interval_s = result.interval_s = binder.interval_s = wake.interval_s = values["lease_renewal_interval_s"]
             result.window_s, alone.window_s = values["canary_window_s"], values["observer_takeover_window_s"]
             children.grace_s, children.longest_s = values["stuck_grace_s"], values["longest_declared_duration_s"]
             return Cycle(Parts(
@@ -344,7 +360,7 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
                 escalate=raise_it,
                 chores={"enabled": out.step, "stuck": stuck.step, "snapshots": snapshots, "lease": led.step, "spend": spend.step, "launcher": marker_chore(home, record, raise_it), "pin": pin.step, "canary": result.step, "alone": alone.step, "binder": binder.step, "children": children.step,
                         "unlock": unlock_chore(home, lambda: machine.git_running(platform)),
-                        "fleet": fleet.step, "relay": relay.step, "oracle": oracle.step, "hosted": hosted.step, "bridge": bridge.step, "phone": phone, "phone-said": phone_says, "cannot": lambda: cannot.step(stamp.phase, ticked()),
+                        "fleet": fleet.step, "relay": relay.step, "oracle": oracle.step, "hosted": hosted.step, "wake": wake.step if config.home_repo else lambda: None, "bridge": bridge.step, "phone": phone, "phone-said": phone_says, "cannot": lambda: cannot.step(stamp.phase, ticked()),
                         "ledger": lambda: _pending(ledger)},
                 failed_limit=values["failed_start_limit"], grace_s=values["stale_limit_s"], now=facts.now,
                 monotonic=time.monotonic, gate=pin.gate, limit=pin.limit, completed=pin.completed,
@@ -428,7 +444,7 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
         relay = Relay(ledger, judging, api, holds=led.holds, home_repo=config.home_repo,
                       interval_s=values["lease_renewal_interval_s"], monotonic=time.monotonic, date=lambda: github_time(api))
 
-        raise_it = escalate(ledger, runner, config.home_repo, facts.now)     # one for every cycle: it knows what it recorded
+        raise_it = escalate(ledger, runner, config.home_repo, facts.now, lambda: owner_of(judging))     # one for every cycle: it knows what it recorded
 
         def prove() -> None:
             starts.completed_tick()
@@ -438,6 +454,8 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
                         window_s=values["canary_window_s"], interval_s=values["lease_renewal_interval_s"], monotonic=time.monotonic)
         oracle = oracle_chore(home, api, ledger, judging, view, led.holds, lambda: values, raise_it)
         hosted = hosted_chore(home, api, ledger, judging, led.holds, lambda: values, record, raise_it)
+        wake = Wake(supervisor.state, api, host_id=host.host_id, docs=config.home_repo, records=judging.all_records,
+                    halted=judging.halted, run=run, interval_s=values["lease_renewal_interval_s"], monotonic=time.monotonic)
         beats = Heartbeat(beat, lambda: stamp.phase, values["heartbeat_period_s"])
         cycle = build(values)
         beats.start()
