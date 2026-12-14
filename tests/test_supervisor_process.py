@@ -752,6 +752,12 @@ class RunTests(HostCase):
         write("snapshots", "again", True)
         self.assertEqual(len(set(keys)), 2)
 
+    def test_a_report_of_one_time_that_fails_lasts_never(self):
+        write = P.Teller(self.mine, None, "", lambda: datetime.now(timezone.utc))
+        with mock.patch.object(self.mine, "append", side_effect=OSError("disk")), self.assertRaises(OSError):
+            write("canary-bad", "w")
+        self.assertEqual(write.lasting(), set())
+
     def test_an_end_is_kept_when_it_cannot_be_pushed_and_tried_again_when_it_cannot_be_written(self):
         write = P.Teller(self.mine, None, "", lambda: datetime.now(timezone.utc))
         write("c", "w", True)

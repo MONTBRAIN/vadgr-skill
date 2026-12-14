@@ -156,7 +156,11 @@ class FetchTests(ArchiveCase):
         got = self.fetch()[1]
         self.assertEqual((got["result"], "hash" in got["why"]), ("error", True))
         self.assertFalse(any((self.wsl.home / "archives").glob("**/*.tar.gz")))
-        (row,) = [r for r in self.linux.open() if r["what"] == "wsl-archive"]
+        self.assertEqual(len(self.rebuilds()), 1)
+        view = self.view()
+        view.refresh()
+        (owed,) = [r.body for r in view.all_records() if r.kind == "obligation" and r.body.get("refused")]
+        self.assertIn("not what was recorded", owed["why"])
         self.assertEqual(self.build()[1]["result"], "built")
         self.assertEqual(self.fetch()[1]["result"], "fetched")
 
