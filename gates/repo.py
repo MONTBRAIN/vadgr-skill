@@ -187,20 +187,21 @@ def _changelog(c: Context) -> str:
     return ""
 
 
+def held(*places: tuple[Path, str]) -> Callable[[str], bool]:
+    """Whether a commit of one of those clones holds that word."""
+    return lambda one: any(gitcmd.run(clone, "grep", "-q", "-w", "-F", "-e", one, commit, timeout=_TIMEOUT_S, check=False).returncode == 0
+                           for clone, commit in places)
+
+
 def _no_machine(c: Context) -> None:
     """A machine of a tailnet is not named, in a private repository too, unless it was there before.
     A private one may also quote what a product holds, as the output of its tests does."""
     places = [(c.tree, c.base)]
     if c.worktree.repo not in PUBLIC:
         places += [(clone, _BASE) for clone in (c.home / "repos").iterdir()]
-
-    def known(one: str) -> bool:
-        return any(gitcmd.run(clone, "grep", "-q", "-w", "-F", "-e", one, commit, timeout=_TIMEOUT_S, check=False).returncode == 0
-                   for clone, commit in places)
-
     texts = [(n, (c.tree / n).read_bytes()) for n in c.changed() if (c.tree / n).is_file()]
     for name, data in [*texts, ("a commit message", c.git("log", "--format=%B", f"{c.base}..{c.head}").encode())]:
-        if tailnet(data, known) is not None:
+        if tailnet(data, held(*places)) is not None:
             raise Refused(f"{name} names a machine of a tailnet: write <tailnet address>")
 
 
