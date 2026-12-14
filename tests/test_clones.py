@@ -84,6 +84,7 @@ class ForkTests(HubCase):
         self.assertIsNone(C.ensure_fork(work, PRODUCT))
         self.assertIsNone(C.ensure_fork(work, PRODUCT))
         self.assertEqual(len(self.fork_calls), 1)
+        self.assertIn("--default-branch-only", self.fork_calls[0])
 
     def test_it_waits_for_a_fork_that_is_not_ready(self):
         self.delay = 3
@@ -126,6 +127,21 @@ class CloneTests(HubCase):
         self.assertEqual(git(self.path, "remote", "get-url", "origin").stdout.strip(), self.origin)
         self.assertEqual(git(self.path, "remote", "get-url", "upstream").stdout.strip(), self.upstream)
         self.assertTrue((self.path / "README").exists())
+
+    def test_a_clone_holds_the_default_branch_alone(self):
+        """One unmerged branch can hold more than a hundred times what the default branch does."""
+        seed = self.tmp / "side"
+        git(self.tmp, "clone", "-q", self.origin, str(seed))
+        git(seed, "checkout", "-q", "-b", "big")
+        (seed / "big.bin").write_text("big", encoding="utf-8")
+        git(seed, "add", "-A")
+        git(seed, "-c", "user.name=s", "-c", "user.email=s@vadgr.invalid", "commit", "-q", "-m", "big")
+        git(seed, "push", "-q", "origin", "big")
+        big = git(seed, "rev-parse", "HEAD").stdout.strip()
+        self.assertIsNone(self.ensure())
+        self.assertEqual(git(self.path, "for-each-ref", "--format=%(refname)", "refs/remotes").stdout.split(),
+                         ["refs/remotes/origin/HEAD", "refs/remotes/origin/main"])
+        self.assertNotEqual(git(self.path, "cat-file", "-e", big, check=False).returncode, 0)
 
     def test_every_clone_is_forced_to_disk(self):
         self.ensure()

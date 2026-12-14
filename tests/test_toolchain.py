@@ -1,5 +1,6 @@
 import hashlib
 import http.client
+import os
 import re
 import tempfile
 import unittest
@@ -9,7 +10,7 @@ from unittest import mock
 from tests import support  # noqa: F401  puts the skill on the path
 
 from commands import toolchain as T
-from commands.probes import Call
+from commands.probes import Call, run_tool
 
 GOOD = {"git": "git version 2.53.0.windows.2", "gh": "gh version 2.95.0 (2026-06-17)", "python": "Python 3.12.10",
         "python3": "Python 3.12.3", "rustc": "rustc 1.97.1 (8bab26f4f 2026-07-14)", "node": "v22.12.0",
@@ -54,6 +55,8 @@ class Machine:
 
     @staticmethod
     def name(check):
+        if check[-1] == "android-sdk-license":
+            return "android licences"
         last = check[0].replace(chr(92), "/").rpartition("/")[2].removesuffix(".bat")
         return {"vswhere.exe": "cl", "python3.12": "python3"}.get(last, last)
 
@@ -157,7 +160,25 @@ class HomeTests(unittest.TestCase):
 
     def test_only_the_licence_of_xcode_and_its_tools_are_left_to_a_person(self):
         by_hand = {(t.name, p) for t in T.TOOLS for p, i in t.install.items() if i.by_hand}
-        self.assertEqual(by_hand, {("xcode", "macos"), ("c compiler", "macos")})
+        self.assertEqual(by_hand, {("xcode", "macos"), ("c compiler", "macos"), *(("android licences", p) for p in T.NATIVE)})
+
+    def test_the_android_licences_are_a_file_of_the_hosts_own_sdk(self):
+        home = Path(tempfile.mkdtemp(prefix="vadgr-sdk-"))
+        self.addCleanup(__import__("shutil").rmtree, home, True)
+        def left():
+            return [m for m in T.missing(run_tool, "windows" if os.name == "nt" else "linux", 6, home) if m.tool == "android licences"]
+        (one,) = left()
+        self.assertIn("not accepted", one.why)
+        self.assertIn(f"--sdk_root={home.as_posix()}/tools/android-sdk", one.commands[0])
+        # No step installs `sdkmanager`, so the other way is said too.
+        self.assertIn("copy of the folder `licenses`", one.why)
+        held = home / "tools" / "android-sdk" / "licenses" / "android-sdk-license"
+        held.parent.mkdir(parents=True)
+        for text in ("", "\n", "accepted"):
+            held.write_text(text)
+            self.assertEqual(len(left()), 1, text)
+        held.write_text(40 * "a")
+        self.assertEqual(left(), [])
 
     def test_each_command_carries_its_own_elevation(self):
         # rustup as root would install for root, and Homebrew refuses root.
@@ -379,8 +400,8 @@ class InstallShapeTests(unittest.TestCase):
             (home / "tools" / "flutter" / ".git" / "index.lock").mkdir(parents=True)
             machine = Machine(absent=["flutter"])
             left = T.ensure(machine, "linux", 6, lambda: True, home, fetch=machine.fetch)
-            self.assertEqual([m.tool for m in left], ["flutter"])
-            self.assertFalse(any(c[0] == "git" for c in machine.ran))
+            self.assertIn("flutter", [m.tool for m in left])
+            self.assertFalse(any(c[0] == "git" and "android-sdk-license" not in c for c in machine.ran))
         finally:
             support.discard(home)
 

@@ -159,8 +159,8 @@ in an A iteration, as `owner-design` is for the design. The verifying job merges
 until it is built, an item stops at `ready`. `merged-upstream` and `released-upstream` of
 `delivery.py` read the merge and the release. No patch is released before its row is on the default
 branch of the documents, so keep its evidence pull request passing until that one merges too. Then
-write the tracker, and remove every branch and worktree of the item, a worktree with `work.py close --key
-<key>`: `tracker` and `clean-trees`. Then move the item to `closed`.
+write the tracker, and remove every worktree of the item with `work.py close --key <key>`, then every
+branch: `tracker` and `clean-trees`. Then move the item to `closed`.
 A branch with commits that no merged pull request holds may not be deleted. `clean-trees` names it,
 the conductor then keeps it in the store, and a later tick can delete it.
 

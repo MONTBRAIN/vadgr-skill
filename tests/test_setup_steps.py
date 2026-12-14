@@ -411,7 +411,7 @@ class RefusalTests(StepsCase):
     def test_wsl_gets_no_device_tools_and_the_same_registration(self):
         self.run_setup(platform="wsl")
         self.assertEqual(self.states()[9], "pass", self.reasons(9) if 9 in self.states() else self.states())
-        self.assertEqual(len(self.record("vadgr-wsl-01")), 3)
+        self.assertEqual([r["kind"] for r in self.record("vadgr-wsl-01")], ["expiry", "setup-steps", "setup", "admission", "setup"])
 
 
 if __name__ == "__main__":

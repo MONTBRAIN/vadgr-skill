@@ -195,8 +195,11 @@ class TableTests(unittest.TestCase):
                 mine = [c for c in cells if c.product == product]
                 self.assertTrue(any(c.makes for c in mine), (platform, product, "no build"))
                 self.assertTrue(any(c.proof for c in mine), (platform, product, "no suite"))
-            self.assertTrue(any(c.blocked for c in cells), platform)
-        self.assertEqual(A.cells_for("wsl"), [])
+        # What each platform owes once the product has the script that makes it.
+        self.assertEqual({p: [c.needs_file for c in A.cells_for(p) if c.needs_file] for p in ("windows", "linux", "macos", "wsl")},
+                         {"windows": ["packaging/windows/build.ps1"], "linux": ["packaging/linux/build.sh"],
+                          "macos": ["packaging/macos/build.sh"], "wsl": ["packaging/wsl/build.sh"]})
+        self.assertEqual([c.id for c in A.cells_for("wsl") if c.proof], ["wsl-throwaway"])
 
     def test_ids_are_unique_and_needs_come_before(self):
         for platform in ("windows", "linux", "macos"):
@@ -207,6 +210,10 @@ class TableTests(unittest.TestCase):
                     self.assertIn(need, seen, c.id)
                 seen.append(c.id)
 
+    def test_the_throwaway_of_a_host_stays_in_its_own_home(self):
+        (one,) = [c for c in A.CELLS if c.id == "wsl-throwaway"]
+        self.assertEqual(one.command[-2:], ["--home", "{home}"])
+
     def test_no_cell_uses_a_shell(self):
         for c in A.CELLS:
             if c.command:
@@ -214,7 +221,7 @@ class TableTests(unittest.TestCase):
 
     def test_each_cell_proves_something_or_is_a_preparation(self):
         for c in A.CELLS:
-            self.assertEqual(sum(map(bool, (c.proof, c.makes, c.blocked, c.prepares, c.silent))), 1, c.id)
+            self.assertEqual(sum(map(bool, (c.proof, c.makes, c.prepares, c.silent, c.needs_file))), 1, c.id)
 
     def test_only_a_check_that_prints_nothing_at_all_is_silent(self):
         self.assertEqual([c.id for c in A.CELLS if c.silent], ["vadgr-fmt"])
@@ -259,11 +266,38 @@ class AdmitTests(HubCase):
 
     def test_admit(self):
         out = self.admit(cell(id="a"), cell("raise SystemExit(3)", id="b"), cell(id="c", needs=("b",)),
-                         cell(id="d", needs=("a",)), cell(id="e", needs=("c",)), cell(id="f", command=[], proof=None, blocked="later"))
+                         cell(id="d", needs=("a",)), cell(id="e", needs=("c",)))
         self.assertEqual([(o.id, o.result) for o in out],
-                         [("a", "pass"), ("b", "fail"), ("c", "blocked"), ("d", "pass"), ("e", "blocked"), ("f", "blocked")])
+                         [("a", "pass"), ("b", "fail"), ("c", "blocked"), ("d", "pass"), ("e", "blocked")])
         self.assertIn("b", out[2].why)
-        self.assertEqual(out[5].why, "later")
+
+    def upstream(self, name: str) -> None:
+        seed = self.tmp / "seed-ORG-vadgr"
+        (seed / name).parent.mkdir(parents=True, exist_ok=True)
+        (seed / name).write_text("new", encoding="utf-8")
+        git(seed, "add", "-A")
+        git(seed, "commit", "-q", "-m", name)
+        git(seed, "push", "-q", self.url("ORG/vadgr"), "main")
+
+    def test_a_script_that_the_product_does_not_have_is_absent(self):
+        owed = cell(id="p", command=[], proof=None, needs_file="packaging/x/build.sh")
+        first = self.admit(owed, cell(id="a"))
+        self.assertEqual([(o.id, o.result) for o in first], [("p", "absent"), ("a", "pass")])
+        self.assertIn("packaging/x/build.sh", first[0].why)
+        self.assertEqual(first[0].head, first[1].head)
+        self.upstream("packaging/x/build.sh")
+        then = self.admit(owed)
+        self.assertEqual(then[0].result, "blocked")
+        self.assertIn("packaging/x/build.sh", then[0].why)
+
+    def test_a_product_that_cannot_be_read_is_not_one_without_the_script(self):
+        (self.hub / "ORG" / "vadgr.git").rename(self.tmp / "gone")
+        self.assertEqual(self.admit(cell(command=[], proof=None, needs_file="x"))[0].result, "fail")
+
+    def test_a_cell_of_no_product_runs_with_no_upstream(self):
+        (self.hub / "ORG" / "vadgr.git").rename(self.tmp / "gone")
+        out = self.admit(cell(product=""))
+        self.assertEqual((out[0].result, out[0].head), ("pass", ""))
 
     def test_the_worktree_is_the_upstream_head(self):
         seed = self.tmp / "seed-ORG-vadgr"

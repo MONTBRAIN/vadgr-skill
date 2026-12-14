@@ -37,7 +37,6 @@ from supervisor.config import write_config  # noqa: E402
 
 # Written only when the host is admitted, and read by everything that asks
 # whether this host is enabled: gone.ENABLED_FILE.
-_WSL_WAITS = "a command line only host waits for an archive of a Linux host"
 
 
 def user_home() -> Path:
@@ -183,7 +182,7 @@ def _register(context: Context) -> Result:
     elif waits:
         state, reason = "waiting", waits[0].reasons[0].partition(";")[0]
     else:
-        state, reason = "waiting", _WSL_WAITS if context.platform == "wsl" else "the admission test has not run"
+        state, reason = "waiting", "the admission test has not run"
     dates = expiry.read(protections.Api(context.run), context.run)
 
     def records() -> str | None:
@@ -207,18 +206,16 @@ def _admission(context: Context) -> Result:
         return result(PASS)
     if any(r.state == BLOCKED for r in context.results):
         return result(BLOCKED, "an earlier step is blocked")
-    if context.platform == "wsl":
-        return result(BLOCKED, _WSL_WAITS)
     before: set[str] = set()
     unread = _written(lambda: before.update(named_out(_ledger_now(context), context.ledger.host_id)))
     if unread is not None:
         return result(BLOCKED, unread)
     outcomes = admission.admit(context.work, context.platform, context.settings["products"])
     failed = [f"{o.id}: {o.why}" for o in outcomes if o.result == "fail"]
-    waiting = [f"{o.id}: {o.why}" for o in outcomes if o.result != "pass"]
+    waiting = [f"{o.id}: {o.why}" for o in outcomes if o.result not in ("pass", "absent")]
     if failed:
         state, mine, reasons = "not a host", REFUSED, failed
-    elif waiting or not outcomes:
+    elif waiting or not any(o.result == "pass" for o in outcomes):
         state, mine, reasons = "waiting", BLOCKED, waiting or ["no cell of the admission test ran"]
     else:
         state, mine, reasons = "admitted", PASS, []

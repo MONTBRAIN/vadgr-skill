@@ -47,6 +47,7 @@ class Tool:
     check: dict[str, list[str]]
     install: dict[str, Install]
     pattern: str = r"\d+(?:\.\d+)+"
+    fault: str = "does not run"  # what it means that the check ends with another code
     platforms: tuple[str, ...] = field(init=False)
 
     def __post_init__(self):
@@ -121,7 +122,7 @@ _GH_FETCH = Fetch("https://github.com/cli/cli/releases/download/v2.104.0/gh_2.10
                   "f90d578cbc4c3b067dfc4a1a540cef41faef64eebfb280b548ab32455977a21f")
 _GH_LINUX = Install([_APT_UPDATE, ["sudo", "-n", "apt-get", "install", "-y", "--no-install-recommends", _GH_DEB]],
                     elevated=True, fetch=(_GH_FETCH,))
-_FLUTTER = "{home}/tools/flutter"
+_FLUTTER, _SDK = "{home}/tools/flutter", "{home}/tools/android-sdk"
 FLUTTER_URL = "https://github.com/flutter/flutter.git"
 _FLUTTER_CHECK = {"windows": [f"{_FLUTTER}/bin/flutter.bat", "--version"],
                   **{p: [f"{_FLUTTER}/bin/flutter", "--version"] for p in ("linux", "macos")}}
@@ -205,6 +206,12 @@ TOOLS: tuple[Tool, ...] = (
           "macos": _brew("--cask", "android-platform-tools")}),
     # In the host's own folder, so the owner's own Flutter is neither used nor moved.
     Tool("flutter", 6, "==3.44.0", _FLUTTER_CHECK, {p: _flutter(p) for p in NATIVE}),
+    # Gradle brings every package of the SDK once this file is there, and only a person accepts a licence.
+    # What was accepted is a line of 40 digits.
+    Tool("android licences", 6, "any",
+         _same(NATIVE, "git", "-C", f"{_SDK}/licenses", "grep", "--no-index", "-hE", "[0-9a-f]{40}", "--", "android-sdk-license"),
+         {p: _hand(["sdkmanager", f"--sdk_root={_SDK}", "--licenses"]) for p in NATIVE},
+         fault="are not accepted: put there a copy of the folder `licenses` of an SDK where you accepted them, or use the command line tools of Android"),
 )
 
 
@@ -227,7 +234,7 @@ def _satisfies(tool: Tool, call: Call) -> str:
     if call.code is None:
         return "is not installed"
     if call.code != 0:
-        return "does not run"
+        return tool.fault
     if tool.version == "any":
         return "" if call.out.strip() else "gives no version"
     wanted = _numbers(tool.version[2:])

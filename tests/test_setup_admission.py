@@ -16,6 +16,7 @@ from ledger.store import LedgerUnreachable
 
 PASS = [Outcome("a", "pass", "", "h1", 3, 12), Outcome("b", "pass", "", "h1", 1, 0)]
 FAIL = [PASS[0], Outcome("b", "fail", "exit 1", "h1", 1, 0)]
+ABSENT = Outcome("b", "absent", "no script", "h1", 0, 0)
 BLOCKED = [PASS[0], Outcome("b", "blocked", "no producer", "", 0, 0)]
 
 
@@ -184,12 +185,25 @@ class AdmissionTests(AdmissionCase):
         self.assertFalse(self.enabled())
         self.assertEqual(self.states()[10], "blocked")
 
-    def test_wsl_waits_for_an_archive(self):
-        self.admitted_by(PASS, platform="wsl")
-        self.assertEqual((self.calls, self.states()[10]), ([], "blocked"))
-        self.assertIn("archive", self.reasons(10)[0])
-        self.assertEqual(self.setup_states("vadgr-wsl-01"), ["waiting"])
-        self.assertIn("archive", [r for r in self.record("vadgr-wsl-01") if r["kind"] == "setup"][-1]["body"]["reason"])
+    def test_what_the_product_does_not_have_holds_nobody_back(self):
+        code, out = self.admitted_by([PASS[0], ABSENT])
+        self.assertEqual((code, self.enabled(), self.setup_states()[-1]), (0, True, "admitted"), out)
+        self.assertIn(("b", "absent", "no script"), [(r["body"]["cell"], r["body"]["result"], r["body"]["why"]) for r in self.record()
+                                                     if r["kind"] == "admission"])
+
+    def test_only_absent_rows_admit_nobody(self):
+        self.admitted_by([ABSENT])
+        self.assertEqual((self.enabled(), self.setup_states()[-1]), (False, "waiting"))
+
+    def test_absent_hides_no_failure_and_no_wait(self):
+        for row, state in ((FAIL[1], "not a host"), (BLOCKED[1], "waiting")):
+            self.admitted_by([PASS[0], ABSENT, row])
+            self.assertEqual((self.enabled(), self.setup_states()[-1]), (False, state))
+
+    def test_a_wsl_host_is_admitted_by_its_own_rows(self):
+        code, out = self.admitted_by(PASS, platform="wsl")
+        self.assertEqual([c[1] for c in self.calls], ["wsl"], out)
+        self.assertEqual(self.setup_states("vadgr-wsl-01"), ["waiting", "admitted"])
 
     def test_an_admission_that_cannot_be_recorded_enables_nothing(self):
         real = setup.register.register

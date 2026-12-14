@@ -13,7 +13,7 @@ from tests.test_effects_run import HOST, REPO, SETTINGS, TokenCase
 from tests.test_supervisor_cycle import CycleCase
 
 from commands.probes import Call
-from supervisor import scan, stuck, ticks, work, worktrees
+from supervisor import scan, snapshot, stuck, ticks, work, worktrees
 from supervisor.cycle import SAME
 from supervisor.process import Clone, Config, write_config
 from supervisor.recovery import FLAG
@@ -203,6 +203,25 @@ class WorkCase(TokenCase):
         return Registry(self.home).read()
 
 
+class OneBranchTests(WorkCase):
+    def test_only_the_branches_that_hosts_push_are_fetched(self):
+        git(self.seed, "checkout", "-q", "-b", "big")
+        git(self.seed, "commit", "-q", "--allow-empty", "-m", "big")
+        big = git(self.seed, "rev-parse", "HEAD").stdout.strip()
+        git(self.seed, "push", "-q", self.fork.as_uri(), "big")
+        git(self.seed, "checkout", "-q", "-b", "side", "main")
+        git(self.seed, "commit", "-q", "--allow-empty", "-m", "side")
+        side = git(self.seed, "rev-parse", "HEAD").stdout.strip()
+        git(self.seed, "push", "-q", self.fork.as_uri(), f"side:refs/heads/{HOST}/fix", "side:refs/heads/vadgr/1.14/item-2")
+        code, got = self.open()
+        self.assertEqual(code, 0, got)
+        clone = self.home / "repos" / "vadgr"
+        self.assertEqual(git(Path(got["path"]), "rev-parse", "HEAD").stdout.strip(), side)
+        for name in (f"{HOST}/fix", "vadgr/1.14/item-2"):       # a worktree closes when what it has is on one of them
+            self.assertEqual(git(clone, "rev-parse", f"refs/remotes/origin/{name}").stdout.strip(), side)
+        self.assertNotEqual(git(clone, "cat-file", "-e", big, check=False).returncode, 0)
+
+
 class PullBranchTests(WorkCase):
     """The worktree command names the branch that the pull request is opened from."""
 
@@ -334,6 +353,25 @@ class OpenTests(WorkCase):
         self.assertEqual((code, path.exists(), self.registered()), (0, False, []), got)
         self.assertEqual(self.call("close", "--key", key)[0], 1)
 
+    def test_one_with_no_work_closes_where_the_fork_is_behind_the_upstream(self):
+        git(self.seed, "commit", "-q", "--allow-empty", "-m", "the upstream moves")
+        git(self.seed, "push", "-q", self.upstream.as_uri(), "main")
+        self.open()
+        (w,) = self.registered()
+        self.assertIsNone(snapshot.take(w, HOST))
+        code, got = self.call("close", "--key", w.key)
+        self.assertEqual((code, got["state"]), (0, "closed"), got)
+
+    def test_what_was_pushed_to_an_address_is_pushed(self):
+        """The runner pushes so, and git notes nothing of it in the clone."""
+        path = Path(self.open()[1]["path"])
+        (path / "new.txt").write_text("x")
+        git(path, "add", "-A")
+        git(path, "commit", "-q", "-m", "x")
+        git(path, "push", "-q", self.fork.as_uri(), "HEAD:refs/heads/vadgr/1.14/item-1")
+        code, got = self.call("close", "--key", self.registered()[0].key)
+        self.assertEqual((code, got["state"]), (0, "closed"), got)
+
 
 class ResumeTests(WorkCase):
     def setUp(self):
@@ -406,6 +444,7 @@ class ResumeTests(WorkCase):
         self.cut()
 
     def test_a_commit_that_only_the_clone_set_aside_has_comes_back(self):
+        git(self.path, "commit", "-q", "--allow-empty", "-m", "an older one, which the store has")
         self.snapshot()
         (self.path / "code.txt").write_text("committed\n", newline="\n")
         git(self.path, "commit", "-q", "-am", "never pushed")
@@ -414,6 +453,26 @@ class ResumeTests(WorkCase):
         code, got = self.resume()
         self.assertEqual((code, got["base"], (self.path / "code.txt").read_text()), (0, tip, "committed\n"), got)
         self.assertEqual(git(self.home / "repos" / "vadgr", "cat-file", "-t", tip).stdout.strip(), "commit")
+
+    def test_a_commit_that_comes_back_is_still_scanned_before_it_goes_out(self):
+        (self.path / "bad.txt").write_text("ghp_" + "A1" * 18)
+        git(self.path, "add", "-A")
+        git(self.path, "commit", "-q", "-m", "never pushed")
+        tip = git(self.path, "rev-parse", "HEAD").stdout.strip()
+        self.damaged()
+        self.assertEqual(self.resume()[1]["base"], tip)
+        self.assertIn("bad.txt", scan.Scanner(self.home)(self.path, tip, tip) or "")
+
+    def test_a_commit_that_only_the_store_has_is_still_scanned_before_it_goes_out(self):
+        (self.path / "bad.txt").write_text("ghp_" + "A1" * 18)
+        git(self.path, "add", "-A")
+        git(self.path, "commit", "-q", "-m", "never pushed")
+        tip = git(self.path, "rev-parse", "HEAD").stdout.strip()
+        (self.path / "code.txt").write_text("more\n", newline="\n")
+        self.snapshot()
+        self.cut()
+        self.assertEqual(self.resume()[1]["base"], tip)
+        self.assertIn("bad.txt", scan.Scanner(self.home)(self.path, tip, tip) or "")
 
     def test_what_the_clone_set_aside_lost_is_read_from_upstream(self):
         (self.path / "code.txt").write_text("committed\n", newline="\n")

@@ -30,7 +30,7 @@ class Cell:
     makes: str | None = None        # a file the cell must create, as a pattern
     prepares: bool = False          # its exit code is the whole result
     silent: bool = False            # a check that says nothing when it is right
-    blocked: str | None = None      # why it cannot run yet
+    needs_file: str | None = None   # the product's script that it waits for
     cwd: str = "."
     timeout_s: int = 3600
     needs: tuple[str, ...] = ()
@@ -40,7 +40,7 @@ class Cell:
 @dataclass(frozen=True)
 class Outcome:
     id: str
-    result: str                     # pass, fail or blocked
+    result: str                     # pass, fail, blocked, or absent: the product does not have it yet
     why: str = ""
     head: str = ""
     seconds: int = 0
@@ -94,7 +94,10 @@ CELLS: tuple[Cell, ...] = (
     Cell("vadgr-fmt", "vadgr", NATIVE, ["cargo", "fmt", "--all", "--", "--check"], silent=True, timeout_s=600),
     *_python_cells("vadgr", "vadgr", ["pytest"]),
     *_python("vadgr", "vadgr", "vadgr-gates", NATIVE, ["-m", "pytest", "scripts/tests", "-q"], proof=_PYTEST),
-    Cell("vadgr-package", "vadgr", NATIVE, [], blocked="no script builds this platform's installer on a host alone yet"),
+    *(Cell(f"vadgr-package-{p}", "vadgr", (p,), [], needs_file=f"packaging/{p}/build.{'ps1' if p == 'windows' else 'sh'}") for p in NATIVE),
+    Cell("wsl-archive", "vadgr", ("wsl",), [], needs_file="packaging/wsl/build.sh"),
+    Cell("wsl-throwaway", "", ("wsl",), ["python3", "-B", str(Path(__file__).with_name("throwaway.py")), "--home", "{home}"],
+         proof="^a distribution ran and is gone$"),
     *_python_cells(_CUA, "cua", [".[dev]", "build"]),
     *_python("cua", _CUA, "cua-wheel", NATIVE, ["-m", "build", "--wheel", "--outdir", "{tree}/dist"], makes="dist/*.whl"),
     *_python("cua", _CUA, "cua-scientific", ("windows", "linux"), ["-m", "pytest", "scripts/scientific_tests", "-q"],
@@ -230,15 +233,14 @@ def admit(work: clones.Work, platform: str, products: list[str]) -> list[Outcome
     results: dict[str, Outcome] = {}
     names = {clones.name_of(p) for p in products}
     for cell in cells_for(platform):
-        if cell.blocked:
-            results[cell.id] = Outcome(cell.id, "blocked", cell.blocked)
-            continue
         waits = [n for n in cell.needs if results[n].result != "pass"]
         if waits:
             results[cell.id] = Outcome(cell.id, "blocked", f"needs {waits[0]}")
             continue
         if cell.product not in trees:
-            if cell.product not in names:
+            if not cell.product:
+                trees[cell.product] = work.home, ""
+            elif cell.product not in names:
                 trees[cell.product] = f"{cell.product} is not a product of the settings record"
             else:
                 try:
@@ -248,6 +250,11 @@ def admit(work: clones.Work, platform: str, products: list[str]) -> list[Outcome
         tree = trees[cell.product]
         if isinstance(tree, str):
             results[cell.id] = Outcome(cell.id, "fail", tree)
+            continue
+        if cell.needs_file:
+            there = (tree[0] / cell.needs_file).is_file()
+            results[cell.id] = Outcome(cell.id, "blocked" if there else "absent", f"the default branch has {cell.needs_file}, and no row here runs it"
+                                       if there else f"the default branch has no {cell.needs_file} yet", tree[1])
             continue
         log = work.home / "logs" / "admission" / f"{cell.id}.log"
         results[cell.id] = run_cell(cell, tree[0], log, env, head=tree[1], home=work.home)
