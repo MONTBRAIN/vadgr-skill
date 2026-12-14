@@ -163,7 +163,7 @@ class Teller:
         self._ledger, self._runner, self._home_repo, self._now, self._owner = ledger, runner, home_repo, now, owner
         self._lasting: dict[str, str] | None = None     # each condition with no end yet, and the day of its record
         self._untold: dict[str, str] = {}        # of those of one time: recorded, and no issue yet. A caller tries again
-        self._first: dict[str, str] = {}         # the day of the first try of each that is not told in full yet
+        self._first: dict[str, str] = {}         # of those that last, not told in full yet: the day of the first try
 
     def _days(self) -> dict[str, str]:
         if self._lasting is None:
@@ -171,11 +171,13 @@ class Teller:
         return self._lasting
 
     def lasting(self) -> set[str]:
-        return set(self._days())
+        return {*self._days(), *self._first}
 
     def __call__(self, condition: str, why: str, lasts: bool = False) -> None:
         days = self._days() if lasts else self._untold
-        day = days.get(condition) or self._first.setdefault(condition, f"{self._now():%Y-%m-%d}")
+        day = days.get(condition) or f"{self._now():%Y-%m-%d}"
+        if lasts:
+            day = self._first.setdefault(condition, day)
         failed = None
         try:
             if condition not in days:
@@ -192,8 +194,10 @@ class Teller:
         self._first.pop(condition, None)
 
     def over(self, condition: str) -> None:
-        self._ledger.append(told.KIND, {"condition": condition, "why": "", "state": told.CLEARED})
-        self._days().pop(condition, None)
+        if condition in self._days():
+            self._ledger.append(told.KIND, {"condition": condition, "why": "", "state": told.CLEARED})
+            del self._lasting[condition]
+        self._first.pop(condition, None)
         with contextlib.suppress(gitcmd.GitError, OSError):      # a chore pushes what is pending
             self._ledger.push()
 

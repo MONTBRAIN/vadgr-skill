@@ -173,7 +173,8 @@ class ControlProblemTests(ViewCase):
         self.assertIn("surprise", line)
         self.assertIn("daily_spend_usd_per_host", line)
         self.assertEqual(self.seen.constants(), full_constants())
-        self.assertEqual([line.partition(":")[0] for line in self.problems({"hosts.json": "{"})], ["hosts.json", "constants.json"])
+        hosts, constants = self.problems({"hosts.json": "{"})
+        self.assertTrue(hosts.startswith("hosts.json: not valid JSON") and constants.startswith("constants.json: "), hosts)
 
     def test_one_that_was_never_there_is_no_fault_and_one_that_is_gone_is(self):
         self.assertEqual(self.problems({}), [])
