@@ -119,7 +119,7 @@ class LookTests(ItemCase):
         Registry(self.home).add(Worktree(tree, "vadgr", "item-2", f"{HOST}/other", 3))
         for name in ("general/NONE.md", "general", "", "README.md", "../../host.json", str(Path(self.documents / "general" / "PLANS.md"))):
             got = self.look("--owner", "change", *self.READ, "--read", name)[1]
-            self.assertEqual(got["result"], "refused", name)
+            self.assertEqual((got["result"], "is no file of the documents" in got["why"]), ("refused", True), got)
         self.assertEqual(self.looks(), [])
 
     def test_what_is_no_row_of_this_host_is_refused(self):

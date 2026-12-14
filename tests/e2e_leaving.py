@@ -12,17 +12,13 @@ line that this driver writes in its book.
 from __future__ import annotations
 
 import argparse
-import io
 import json
 import shutil
 import sys
 import time
-import zipfile
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
-
-from pip._vendor import distlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -33,7 +29,7 @@ from supervisor.process import Clone, Config, write_config  # noqa: E402
 from supervisor.sessions import Sessions  # noqa: E402
 from supervisor.state import State  # noqa: E402
 from tests.control_support import host, host_map  # noqa: E402
-from tests.pair_world import HOST, SKILL, World, head  # noqa: E402
+from tests.pair_world import HOST, SKILL, World, head, stand_in  # noqa: E402
 from verify.records import Item  # noqa: E402
 
 # In parts, so that no check of this repository reads one here.
@@ -122,17 +118,7 @@ def main(evidence: Path) -> int:
         return set(w.git(w.storage, "for-each-ref", "--format=%(refname)", "refs/vadgr/").splitlines())
 
     try:
-        (w.bin / "gh.py").write_text(GH, encoding="utf-8", newline="\n")
-        if w.platform == "windows":
-            # The launcher that pip gives each tool, since a .cmd file cuts an argument at its first line break.
-            main_, made = f'import runpy, sys\nsys.argv[0] = r"{w.bin / "gh.py"}"\nrunpy.run_path(sys.argv[0], run_name="__main__")\n', io.BytesIO()
-            with zipfile.ZipFile(made, "w") as z:
-                z.writestr("__main__.py", main_)
-            launcher = (Path(distlib.__file__).parent / "t64.exe").read_bytes()
-            (w.bin / "gh.exe").write_bytes(launcher + f'#!"{sys.executable}"\n'.encode() + made.getvalue())
-        else:
-            (w.bin / "gh").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$(dirname "$0")/gh.py" "$@"\n')
-            (w.bin / "gh").chmod(0o755)
+        stand_in(w.bin, "gh", GH)
         w.owner_writes("hosts.json", json.dumps(host_map([host(HOST, "m1", "windows", (20000, 20099))])))
         for bare in (upstream, fork):
             bare.parent.mkdir()

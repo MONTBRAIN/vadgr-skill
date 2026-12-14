@@ -522,6 +522,14 @@ class RunCase(TokenCase):
 
 
 class RunTests(RunCase):
+    def test_a_text_that_may_not_leave_is_refused_before_the_intent(self):
+        # In parts, so that no check of this repository reads one here.
+        code, got = self.run_it("do", "comment", "--field", f"repo={REPO}", "--field", "number=5", "--field", "body=at 100." + "101.102.103",
+                                "--reason", "why", "--item", "item-1", "--epoch", "3")
+        self.assertNotEqual(code, 0)
+        self.assertIn("names a machine of a tailnet", json.dumps(got))
+        self.assertEqual(self.intents(), [])
+
     def test_do(self):
         self.look_after()
         code, got = self.do()

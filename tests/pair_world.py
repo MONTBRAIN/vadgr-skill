@@ -61,6 +61,23 @@ def head() -> tuple[str, str]:
     return here("rev-parse", "HEAD"), here("status", "--porcelain", ".")
 
 
+def stand_in(folder: Path, name: str, source: str) -> None:
+    """A tool of that name whose code is `source`, in a folder that is on the PATH."""
+    script = folder / f"{name}.py"
+    script.write_text(source, encoding="utf-8", newline="\n")
+    if os.name != "nt":
+        (folder / name).write_text(f'#!/bin/sh\nexec "{sys.executable}" "$(dirname "$0")/{name}.py" "$@"\n')
+        (folder / name).chmod(0o755)
+        return
+    # The launcher that pip gives each tool, since a .cmd file cuts an argument at its first line break.
+    from pip._vendor import distlib
+    made = io.BytesIO()
+    with zipfile.ZipFile(made, "w") as z:
+        z.writestr("__main__.py", f'import runpy, sys\nsys.argv[0] = r"{script}"\nrunpy.run_path(sys.argv[0], run_name="__main__")\n')
+    launcher = (Path(distlib.__file__).parent / "t64.exe").read_bytes()
+    (folder / f"{name}.exe").write_bytes(launcher + f'#!"{sys.executable}"\n'.encode() + made.getvalue())
+
+
 class World:
     def __init__(self, prefix: str, **constants):
         self.packed = subprocess.run(["git", "-C", str(SKILL), "-c", "core.autocrlf=false", "archive", "--format=zip",

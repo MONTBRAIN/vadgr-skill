@@ -190,6 +190,16 @@ class PushedTests(KeepCase):
         L.conductor_record(self.mine, "judgement", body)
         self.assertEqual(self.step(), [])
 
+    def test_one_that_its_own_host_may_not_delete_is_kept_once_the_gate_names_it(self):
+        self.intent()
+        self.assertEqual(self.step(), [])
+        for result, kept in (("pass", 0), ("refused", 1)):
+            for item in ("item-2", "item-1"):
+                self.assertEqual(self.step(), [], (result, item))
+                self.mine.append("gate", {"item": item, "epoch": 3, "gate": "clean-trees", "head": self.head, "result": result, "why": ""})
+                self.mine.push()
+            self.assertEqual(len(self.step()), kept, result)
+
     def test_an_iteration_branch_is_kept_under_its_whole_name(self):
         git(self.path, "push", "-q", "origin", "HEAD:refs/heads/vadgr/1.14/item-1")
         self.intent(branch="vadgr/1.14/item-1")

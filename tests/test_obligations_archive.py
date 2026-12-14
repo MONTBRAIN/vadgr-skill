@@ -140,6 +140,17 @@ class FetchTests(ArchiveCase):
         self.assertIn("stop all", self.fetch()[1]["why"])
         self.assertEqual((self.copies, self.rebuilds()), ([], []))
 
+    def test_a_halt_that_comes_while_the_command_runs_stops_the_copy(self):
+        self.build()
+        real = archive.local
+
+        def local(home, body):
+            self.owner_writes("HALT", "", "stop all")
+            return real(home, body)
+        with mock.patch.object(archive, "local", local):
+            self.assertIn("stop all", self.fetch()[1]["why"])
+        self.assertEqual(self.copies, [])
+
     def test_one_that_is_here_is_not_copied_again(self):
         self.build()
         self.fetch()

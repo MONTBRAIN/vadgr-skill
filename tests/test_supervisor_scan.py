@@ -24,7 +24,8 @@ class TailnetTests(unittest.TestCase):
         for text in ("100.64.0.0/10", "fd7a:115c:a1e0::/48", "100.100.100.100", "100.63.1.1", "100.128.0.1", "1100." + "101.2.3",
                      "2.100." + "101.2", "example.ts.net", "x.ts.network", "100.101.2", "1.2.3", "", "100." + "101.102.103.4"):
             self.assertIsNone(scan.tailnet(text.encode()), text)
-        self.assertEqual(scan.tailnet(f"{ADDRESS}/32".encode()), f"{ADDRESS}")
+        for one, after in ((ADDRESS, "/32"), (ADDRESS, "/24"), (ADDRESS, "/2/status"), (SIX, "/128"), (SIX, "/64")):
+            self.assertEqual(scan.tailnet(f"{one}{after}".encode()), one, after)
 
     def test_one_that_is_known_is_passed_over(self):
         text = f"{ADDRESS} and {OTHER}".encode()
@@ -34,6 +35,9 @@ class TailnetTests(unittest.TestCase):
     def test_a_text_of_two_bytes_each(self):
         for code in ("utf-16", "utf-16-le", "utf-16-be"):
             self.assertEqual(scan.tailnet(f"at {ADDRESS} x".encode(code)), ADDRESS, code)
+
+    def test_one_between_two_numbers_of_a_binary_file(self):
+        self.assertEqual(scan.tailnet(b"7\0" + ADDRESS.encode() + b"\0" + b"5"), ADDRESS)
 
 
 class HomeCase(unittest.TestCase):
@@ -61,6 +65,9 @@ class HiddenTests(HomeCase):
                                "<credential>, 100.100.100.100")
         self.assertIsNone(self.scanner.found("x", said.encode()))
         self.assertIsNone(scan.tailnet(said.encode()))
+
+    def test_a_long_dash_is_a_hyphen_in_every_form(self):
+        self.assertEqual(self.scanner.hidden("a " + chr(0x2014) + " b " + chr(0x2013) + " c &" + "MDASH; d"), "a - b - c - d")
 
     def test_a_key_in_lines_goes_whole(self):
         key = "-----BEGIN RSA " + "PRIVATE KEY-----\nabc\ndef\n-----END RSA " + "PRIVATE KEY-----"

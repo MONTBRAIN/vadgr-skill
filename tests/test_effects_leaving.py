@@ -108,6 +108,15 @@ class PushTests(LeavingCase):
     def push(self, commit, repo=REPO):
         return self.ask("push-branch", {"repo": repo, "branch": f"{HOST}/x", "commit": commit})
 
+    def test_a_branch_named_after_a_machine(self):
+        self.passed(self.base)
+        fields = {"repo": REPO, "branch": f"{HOST}/at-{ADDRESS}", "commit": self.base}
+        self.assertIn("the branch names a machine", self.ask("push-branch", fields) or "")
+
+    def test_a_commit_of_another_form_reaches_no_command(self):
+        for commit in ("--help", "main", self.base[:12]):
+            self.assertIn("is not a full commit id", self.push(commit) or "", commit)
+
     def test_the_four_gates_of_that_commit(self):
         self.assertEqual(set(GATES), {"secrets", "attribution", "style", "public-text"})
         one = self.commit("b.txt", "two")
@@ -217,6 +226,7 @@ class DeleteTests(LeavingCase):
         self.refused()
         self.archived(OTHER, 2, branch=self.branch, commit=self.TIP)
         self.assertIsNone(self.delete())
+        self.assertIsNone(self.ask("delete-branch", {"repo": REPO, "branch": self.branch}, work_claim("item-2", 1)))
 
     def test_one_that_is_gone_needs_nothing(self):
         self.github.answers.clear()
