@@ -278,6 +278,12 @@ class WhoseHostTests(ControlCase):
                 self.assertIs(owner_control.of_another(self.tmp), other, sids)
 
     @unittest.skipUnless(os.name == "nt", "the accounts of Windows")
+    def test_the_system_says_who_owns_a_file_and_who_asks(self):
+        owner, me = owner_control._sids(Path(os.environ["SystemRoot"]) / "win.ini")
+        self.assertTrue(owner.startswith("S-1-5-") and owner != me, (owner, me))
+        self.assertRegex(me, r"\AS-1-5-21-")
+
+    @unittest.skipUnless(os.name == "nt", "the accounts of Windows")
     def test_what_cannot_be_read_is_refused(self):
         self.assertFalse(owner_control.of_another(self.tmp / "none"))
 
@@ -292,11 +298,12 @@ class WhoseHostTests(ControlCase):
     def test_the_commands_ask_it_for_each_home_that_has_a_host(self):
         homes = [self.tmp / name for name in ("a", "b", "c")]
         for home in homes[:2]:
-            home.mkdir()
+            (home / "supervisor").mkdir(parents=True)
             (home / "host.json").write_text("{}")
-        for mine, code in ((None, 0), (homes[1], 1)):
+        # Setup can run elevated, and then the host file is of no person. What its supervisor writes is.
+        for mine, code in ((None, 0), (homes[1] / "supervisor" / "alive", 1), (homes[1] / "host.json", 0)):
             with mock.patch.object(owner_control, "host_homes", lambda: homes), contextlib.redirect_stderr(io.StringIO()) as said, \
-                    mock.patch.object(owner_control, "of_another", lambda path: path.parent != mine):
+                    mock.patch.object(owner_control, "of_another", lambda path: path != mine):
                 self.assertEqual(owner_control.Control(self.control, "control").open(), code)
             self.assertEqual("account of a host" in said.getvalue(), code == 1)
 

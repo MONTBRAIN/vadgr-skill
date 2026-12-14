@@ -27,8 +27,8 @@ class ChildrenCase(SessionsCase):
         self.s, self.main = self.started_main()
         self.children = self.make(self.s)
 
-    def make(self, sessions) -> Children:
-        return Children(self.home, sessions, preflight=lambda: self.verdict, grace_s=GRACE, longest_s=LONGEST, stopped=lambda: self.stop,
+    def make(self, sessions, stopped=None) -> Children:
+        return Children(self.home, sessions, preflight=lambda: self.verdict, grace_s=GRACE, longest_s=LONGEST, stopped=stopped or (lambda: self.stop),
                         monotonic=lambda: self.mono)
 
     def ask(self, kind="review", item="item-1", duration_s=600, brief="look at #5", nonce=NONCE, token=None) -> str:
@@ -57,6 +57,15 @@ class StopTests(ChildrenCase):
         self.assertIsNone(self.children.step())
         self.assertEqual((self.live(), self.s.children()), ([], []))
         self.assertEqual([C.outcome(self.home, t) for t in tokens], ["stopped", "stopped"])
+
+    def test_a_stop_that_cannot_be_read_ends_none_and_hides_no_other_end(self):
+        over, late = self.started(), self.started(kind="closing")
+        self.fake.sessions[-2].running = False
+        def unread():
+            raise OSError("the control branch cannot be read")
+        self.children = self.make(self.s, unread)
+        self.assertIsNone(self.children.step())
+        self.assertEqual((C.outcome(self.home, over), C.outcome(self.home, late), len(self.live())), ("ended", None, 1))
 
     def test_one_that_had_ended_keeps_how_it_ended(self):
         token = self.started(kind="closing")

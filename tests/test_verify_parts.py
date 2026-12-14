@@ -126,6 +126,45 @@ class MatrixTests(unittest.TestCase):
             parse(BOOK).owed("bsd")
 
 
+# The same runbook, with a column that says where each cell of Part A runs.
+NAMED = BOOK.replace("| # | Precondition | Goal", "| # | Operating system and architecture | Goal").replace(
+    "| A1 | fresh |", "| A1 | every supported host |").replace("| **AW2** | A1 |", "| **AW2** | WSL x64, then macOS |")
+
+
+class CellPlatformTests(unittest.TestCase):
+    def ids(self, text, platform):
+        return [c.id for c in parse(text).cells_of(platform)]
+
+    def test_a_cell_is_owed_by_the_platforms_that_its_row_names(self):
+        self.assertEqual({p: self.ids(NAMED, p) for p in PLATFORMS},
+                         {"windows": ["A1"], "linux": ["A1"], "macos": ["A1", "AW2", "CU-L1", "CU-L2a"], "wsl": ["A1", "AW2"]})
+
+    def test_a_row_that_names_none_and_a_table_that_does_not_say_are_of_all(self):
+        for platform in ("windows", "linux", "wsl"):
+            self.assertEqual(self.ids(BOOK, platform), ["A1", "AW2"])
+            self.assertEqual(self.ids(NAMED.replace("WSL x64, then macOS", "same matrix"), platform), ["A1", "AW2"])
+        # Another column may name a platform and says nothing of where the cell runs.
+        self.assertEqual(self.ids(BOOK.replace("| start it |", "| start it as on macOS |"), "windows"), ["A1", "AW2"])
+
+    def test_each_title_of_that_column(self):
+        for title in ("platform", "Platforms", "OS", "operating system"):
+            self.assertEqual(self.ids(NAMED.replace("Operating system and architecture", title), "windows"), ["A1"], title)
+
+    def test_a_part_with_no_cell_for_a_platform_is_not_owed_by_it(self):
+        book = parse(NAMED.replace("every supported host", "macOS"))
+        self.assertEqual({p: book.owed(p) for p in PLATFORMS}, {"windows": [], "linux": [], "macos": ["A", "CU"], "wsl": ["A"]})
+
+    def test_a_cell_that_only_excluded_platforms_have_is_an_error(self):
+        cu = BOOK.replace("| cell | exact action | expected result |\n|---|---|---|\n| CU-L1 | use it |", "| cell | platform | expected result |\n|---|---|---|\n| CU-L1 | {} |")
+        self.assertEqual(self.ids(cu.format("macOS"), "macos"), ["A1", "AW2", "CU-L1", "CU-L2a"])
+        with self.assertRaisesRegex(Unreadable, "CU-L1"):
+            parse(cu.format("native Linux"))
+
+    def test_the_column_is_part_of_the_definition(self):
+        was, now = ({c.id: c.definition for c in parse(t).cells} for t in (NAMED, NAMED.replace("WSL x64, then macOS", "WSL x64")))
+        self.assertEqual([i for i in was if was[i] != now[i]], ["AW2"])
+
+
 class DefinitionTests(unittest.TestCase):
     def of(self, text) -> dict:
         return {c.id: c.definition for c in parse(text).cells}

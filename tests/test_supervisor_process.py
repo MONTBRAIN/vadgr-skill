@@ -469,11 +469,15 @@ class RunTests(HostCase):
         self.assertGreaterEqual(len(seen), 4)
 
     def test_a_stop_of_this_host_ends_its_session_and_its_role(self):
-        stopped, leads, real = [], [], P.Lead
+        stopped, leads, ends, real, children = [], [], [], P.Lead, P.Children
 
         def made(*a, **kw):
             leads.append(kw["out"])
             return real(*a, **kw)
+
+        def kids(*a, **kw):
+            ends.append(kw["stopped"])
+            return children(*a, **kw)
 
         def ended():
             if not stopped:
@@ -483,9 +487,9 @@ class RunTests(HostCase):
                 return False
             return self.phase() == "waiting" and not any(s.running for s in self.fake.sessions)
         with mock.patch("commands.view.LedgerView.constants", lambda view: {**full_constants(), "supervisor_cycle_s": 1}), \
-                mock.patch.object(P, "Lead", made):
+                mock.patch.object(P, "Lead", made), mock.patch.object(P, "Children", kids):
             self.run_it(ended)
-        self.assertEqual((stopped, leads[0]()), ([False], True))
+        self.assertEqual((stopped, leads[0](), ends[0]()), ([False], True, "50 USD"))
         self.assertEqual([r for r in self.mine.records(HOST) if r.kind == "session-end"], [])
 
     def test_halt_ends_the_session_and_keeps_the_role(self):

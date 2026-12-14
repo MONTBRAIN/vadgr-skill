@@ -186,7 +186,9 @@ class PullRequestTests(KindCase):
         self.api.answers[path] = [row]
         self.assertEqual((self.state("open-pull-request"), self.look("open-pull-request").detail), ("done", "#9"))
         self.api.answers[path] = [dict(row, state="closed", head={**row["head"], "sha": OTHER})]
-        self.assertEqual(self.state("open-pull-request"), "done")                  # its branch is gone, so nothing can be opened
+        self.assertEqual(self.state("open-pull-request"), "absent")                # of an earlier holder, before this one pushed
+        self.api.answers[path] = [dict(row, state="closed", merged_at="2026-12-14T00:00:00Z", head={**row["head"], "sha": OTHER})]
+        self.assertEqual(self.state("open-pull-request"), "done")                  # it merged and its branch is gone
         ref = f"repos/{REPO}/git/ref/heads/vadgr-win-01/item"
         self.api.answers[ref] = {"object": {"sha": OTHER}}
         self.assertEqual(self.look("open-pull-request").detail, "#9")              # and it was of this tip

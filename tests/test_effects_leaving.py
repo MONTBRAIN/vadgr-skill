@@ -9,6 +9,8 @@ from commands.protections import Answer
 from effects.authority import ESCALATION, work_claim
 from effects.leaving import GATES, Leaving
 from effects.tools import Tools
+from ledger import lease as L
+from ledger.store import PushOutcome
 from supervisor.scan import Scanner
 from tests.support import git
 from tests.test_effects_run import DESIGN_BRANCH, DOCS, HOST, ITEM_BRANCH, OTHER, REPO, IterationCase
@@ -187,15 +189,16 @@ class WhoseTests(LeavingCase):
                 self.assertEqual(why is None, ok, (branch, kind))
                 self.assertTrue(ok or "#5" in why, why)
 
-    def test_a_place_where_the_owner_asked_may_have_an_answer_and_nothing_more(self):
-        for kind in self.KINDS:
-            self.assertIsNotNone(self.on(kind, DOCS), kind)
-        for record, body in (("owner-request", {"request": "r1", "where": f"{DOCS}#5", "detail": "x", "from": "github"}),
-                             ("finding", {"item": "item-1", "where": f"{DOCS}#5"})):
-            self.mine.append(record, body)
+    def test_a_place_where_somebody_asked_may_have_an_answer_and_nothing_more(self):
+        def may(repo):
+            return [kind for kind in self.KINDS if self.on(kind, repo) is None]
+        for item, want in (("item-2", []), ("item-1", ["comment"])):
+            self.mine.append("finding", {"item": item, "where": f"{DOCS}#5"})
             self.mine.push()
-            self.assertEqual([k for k in self.KINDS if self.on(k, DOCS) is None], ["comment"], record)
-            self.assertIsNotNone(self.on("comment"), "the same number of another repository")
+            self.assertEqual((may(DOCS), may(REPO)), (want, []), item)
+        asked = {"request": "r1", "where": f"{REPO}#5", "detail": "x", "from": "github"}
+        self.assertIs(L.conductor_record(self.mine, "owner-request", asked), PushOutcome.PUSHED)
+        self.assertEqual(may(REPO), ["comment"])
 
     def test_no_answer_is_no_reason(self):
         self.github.down = True

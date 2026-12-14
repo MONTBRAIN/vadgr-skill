@@ -9,7 +9,7 @@ from tests.control_support import VERSION_ONE
 from tests.support import git
 from tests.test_effects_run import HOST, REPO
 from tests.test_gates_plan import TOKEN, PlanCase
-from tests.test_verify_parts import BOOK
+from tests.test_verify_parts import BOOK, NAMED
 
 from gates import items
 from ledger import lease as L
@@ -86,6 +86,11 @@ class OwedTests(unittest.TestCase):
         self.assertEqual(self.of("macos", ["docs/x.md"], book=book)[0], ["CU"])
         self.assertEqual(self.of("windows", ["docs/x.md"], book=book)[0], [])
 
+    def test_a_change_of_a_cell_that_it_does_not_have_is_not_its_own(self):
+        was = {c.id: c.definition for c in parse(NAMED).cells}
+        book = NAMED.replace("| start it |", "| start it twice |")
+        self.assertEqual([self.of(p, [], was=was, book=book)[0] for p in ("windows", "linux", "macos", "wsl")], [[], [], ["A"], ["A"]])
+
     def test_a_new_cell_is_owed_and_one_that_is_gone_is_not(self):
         book = BOOK.replace("| **AW2** |", "| A3 | x | y | z | |\n| **AW2** |")
         self.assertEqual(self.of("windows", [], book=book)[0], ["A"])
@@ -157,6 +162,13 @@ class RaiseTests(RaiseCase):
             want = {p: {c.id: c.definition for c in book.cells if c.part == p} for p in row["parts"]}
             self.assertEqual(row["definitions"], want, row["platform"])
 
+    def test_it_names_no_cell_that_the_platform_does_not_have(self):
+        self.head = self.write({f"E2E/{self.minor}/e2e.md": NAMED})
+        self.owes()
+        rows = {r["platform"]: r["definitions"] for r in self.recorded() if r["what"] == "cells"}
+        self.assertEqual({p: set(d["A"]) for p, d in rows.items()},
+                         {"windows": {"A1"}, "linux": {"A1"}, "macos": {"A1", "AW2"}, "wsl": {"A1", "AW2"}})
+
     def test_a_backup_host_owes_nothing(self):
         spare = {**VERSION_ONE["hosts"][3], "host_id": "vadgr-macos-02", "machine_id": "m3", "hostname": "M3", "role": "backup"}
         self.owner_writes("hosts.json", json.dumps({**VERSION_ONE, "machines": [*VERSION_ONE["machines"], {"machine_id": "m3"}],
@@ -213,7 +225,7 @@ class RaiseTests(RaiseCase):
     def test_what_a_platform_proved_is_not_asked_again(self):
         q = heads.qualified(self.path, self.head)
         self.mine.append("cell", {"item": "item-1", "epoch": 4, "platform": "windows", "head": self.head, "qualified": q, "part": "A",
-                                  "cells": {"A1": {"result": "pass"}, "AW2": {"result": "elsewhere"}},
+                                  "cells": {"A1": {"result": "pass"}, "AW2": {"result": "pass"}},
                                   "definitions": {c: NOW[c] for c in ("A1", "AW2")}, "result": "pass"})
         self.mine.push()
         self.head = self.write({f"E2E/{self.minor}/e2e.md": BOOK + "\nmore prose\n"})
@@ -229,7 +241,7 @@ class RaiseTests(RaiseCase):
     def test_the_final_pass_is_owed_whatever_was_proved(self):
         q = heads.qualified(self.path, self.head)
         self.mine.append("cell", {"item": "item-1", "epoch": 4, "platform": "windows", "head": self.head, "qualified": q, "part": "A",
-                                  "cells": {"A1": {"result": "pass"}, "AW2": {"result": "elsewhere"}},
+                                  "cells": {"A1": {"result": "pass"}, "AW2": {"result": "pass"}},
                                   "definitions": {c: NOW[c] for c in ("A1", "AW2")}, "result": "pass"})
         self.mine.push()
         self.head = self.write({f"E2E/{self.minor}/e2e.md": BOOK + "\nmore prose\n"})
@@ -241,7 +253,7 @@ class RaiseTests(RaiseCase):
 
     def test_a_proved_head_that_is_not_here_owes_everything(self):
         self.mine.append("cell", {"item": "item-1", "epoch": 4, "platform": "windows", "head": "f" * 40, "qualified": "other", "part": "A",
-                                  "cells": {"A1": {"result": "pass"}, "AW2": {"result": "elsewhere"}},
+                                  "cells": {"A1": {"result": "pass"}, "AW2": {"result": "pass"}},
                                   "definitions": {c: NOW[c] for c in ("A1", "AW2")}, "result": "pass"})
         self.mine.push()
         code, got = self.owes()
@@ -255,7 +267,7 @@ class OwnerAskedTests(RaiseCase):
     def proved_windows(self):
         q = heads.qualified(self.path, self.head)
         self.mine.append("cell", {"item": "item-1", "epoch": 4, "platform": "windows", "head": self.head, "qualified": q, "part": "A",
-                                  "cells": {"A1": {"result": "pass"}, "AW2": {"result": "elsewhere"}},
+                                  "cells": {"A1": {"result": "pass"}, "AW2": {"result": "pass"}},
                                   "definitions": {c: NOW[c] for c in ("A1", "AW2")}, "result": "pass"})
         self.mine.push()
 
