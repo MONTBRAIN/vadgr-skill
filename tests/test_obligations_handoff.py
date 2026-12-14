@@ -568,6 +568,11 @@ class RequestTests(HandoffCase):
             with self.assertRaisesRegex(ValueError, "to approve", msg=given):
                 named.whole(Record(id="1", host=HOST, kind="request", at="2026-12-04T00:00:00Z", body={**body, "exclusions": given}))
 
+    def test_a_finding_that_names_no_exclusion_answers_none(self):
+        for given in ("all", None, [["CU"], {"wsl": 1}]):
+            got = named.answered([Record(id="1", host=HOST, kind="finding", at="2026-12-04T00:00:00Z", body={"item": "item-1", "exclusion": given})], "item-1")
+            self.assertFalse(("CU", "wsl", "it has no window") in got, given)
+
     def test_a_host_that_does_not_conduct_any_more_approves_nothing(self):
         self.approval()
         (row,) = [r for r in self.mine_(handoff, "list")[1]["open"] if r["what"] == "approval"]

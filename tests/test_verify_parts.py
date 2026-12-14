@@ -68,6 +68,12 @@ class PartTests(unittest.TestCase):
         with self.assertRaisesRegex(Unreadable, "Part B"):
             parse(BOOK.replace("## Evidence", "## Part B: nothing\n\nIt says so.\n\n## Evidence"))
 
+    def test_a_row_of_nothing_is_no_crash(self):
+        for line in ("| # | Precondition", "| A1 "):
+            at = BOOK.index(line)
+            with self.assertRaises(Unreadable, msg=line):
+                parse(BOOK[:at] + "|" + BOOK[BOOK.index("\n", at):])
+
     def test_a_part_twice_and_a_cell_twice(self):
         for old, new in (("## Part CU: computer use", "## Part A: again"), ("| CU-L1 |", "| A1 |")):
             with self.assertRaises(Unreadable):

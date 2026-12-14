@@ -294,11 +294,14 @@ class CannotStartTests(CycleCase):
 
     def test_one_that_ended_after_a_tick_is_no_such_host(self):
         self.starts.completed_tick()
-        for n in range(3):
-            self.ends(self.running(), code=1, ticks=2)
-            self.once()
-            self.once(STALE)
-        self.assertEqual(self.told, [])
+        for how in ({"code": 1, "ticks": 2}, {}):    # also one that left no record
+            for n in range(3):
+                main = self.running()
+                self.ticks[main.token] = 2
+                self.ends(main, **how)
+                self.once()
+                self.once(STALE)
+            self.assertEqual(self.told, [], how)
 
     def test_it_is_no_chore_and_a_cycle_does_not_end_it(self):
         self.lasts = {"start"}
