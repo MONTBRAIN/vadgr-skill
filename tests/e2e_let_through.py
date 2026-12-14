@@ -46,6 +46,7 @@ def main(evidence: Path) -> int:
 
     w, left = World("vadgr-through-", **LIMITS), -1
     state = State(w.home)
+    w.env["VADGR_HOME"] = str(w.home)         # as the settings of a session's folder say it
     try:
         w.owner_writes("hosts.json", json.dumps(host_map([host(HOST, "m1", "windows", (20000, 20099))])))
         tool = w.bin / "stand_in.py"
@@ -79,7 +80,7 @@ def main(evidence: Path) -> int:
             return next((r.body["why"] for r in view.all_records() if r.kind == "escalation" and r.body["condition"] == name), "")
 
         def screen(*name: str) -> list[str]:
-            return w.run(str(SKILL / "commands" / "status.py"), *name, "--home", str(w.home))["out"].splitlines()
+            return w.run(str(SKILL / "commands" / "status.py"), *name)["out"].splitlines()
 
         def command(name: str) -> dict:
             return w.run(str(SKILL / "commands" / f"{name}.py"), "--home", str(w.home))
@@ -139,9 +140,11 @@ def main(evidence: Path) -> int:
         on = command("auto_implement")
         gone = w.until(lambda: told("start") == ["set"], 120)
         (w.bin / "out").unlink()
-        over = w.until(lambda: told("start") == ["set", "cleared"] and acting(), 120)
-        cell("E2E-LT4 the agent's login is gone", "a host that cannot start a session is told once, with the reason, and its end too",
-             {"start": on, "told": told("start"), "why": why("start")}, gone and over)
+        in_ = w.until(acting, 120)
+        ticked = call("supervisor/tick.py", "begin").get("state"), call("supervisor/tick.py", "finish").get("state")
+        over = w.until(lambda: told("start") == ["set", "cleared"], 60)
+        cell("E2E-LT4 the agent's login is gone", "a host that cannot start a session is told once, with the reason, and the first whole tick of the next session ends that",
+             {"start": on, "tick": ticked, "told": told("start"), "why": why("start")}, gone and in_ and over)
 
         w.ledger.append("intent", {"key": "e2e", "kind": "push-branch", "fields": {"repo": "ORG/vadgr", "branch": "x"}, "reason": "e2e", "claim": {}})
         w.ledger.push()

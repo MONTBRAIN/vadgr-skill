@@ -415,6 +415,17 @@ class ResumeTests(WorkCase):
         self.assertEqual((code, got["base"], (self.path / "code.txt").read_text()), (0, tip, "committed\n"), got)
         self.assertEqual(git(self.home / "repos" / "vadgr", "cat-file", "-t", tip).stdout.strip(), "commit")
 
+    def test_what_the_clone_set_aside_lost_is_read_from_upstream(self):
+        (self.path / "code.txt").write_text("committed\n", newline="\n")
+        git(self.path, "commit", "-q", "-am", "never pushed")
+        tip, lost = (git(self.path, "rev-parse", name).stdout.strip() for name in ("HEAD", "HEAD~1:code.txt"))
+        self.damaged()
+        torn = self.home / "repos" / "vadgr.damaged-20261201T000000000000Z" / ".git" / "objects" / lost[:2] / lost[2:]
+        torn.chmod(0o644)
+        torn.write_bytes(b"")
+        code, got = self.resume()
+        self.assertEqual((code, got["base"]), (0, tip), got)
+
     def test_the_newest_one_set_aside_counts_and_one_that_cannot_be_read_stops_nothing(self):
         (self.path / "code.txt").write_text("older\n", newline="\n")
         git(self.path, "commit", "-q", "-am", "older")

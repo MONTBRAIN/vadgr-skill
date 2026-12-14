@@ -86,11 +86,13 @@ class Work:
         _git(clone, "fetch", "-q", "--no-tags", "--refmap=", remote, f"+HEAD:{_BASE}")
         return _git(clone, "rev-parse", _BASE).stdout.strip()
 
-    @staticmethod
-    def _salvaged(clone: Path, branch: str) -> str | None:
+    def _salvaged(self, clone: Path, branch: str) -> str | None:
         """The branch as the newest damaged clone that can still be read has it. The recovery set that clone
         aside, and what was never pushed is nowhere else."""
-        for aside in sorted(clone.parent.glob(f"{clone.name}.damaged-*"), reverse=True):
+        every = sorted(clone.parent.glob(f"{clone.name}.damaged-*"), reverse=True)
+        if every:
+            self._upstream(clone)       # first, so that only what is nowhere else is read from a damaged one
+        for aside in every:
             if _git(clone, "fetch", "-q", "--no-tags", "--refmap=", str(aside), f"+refs/heads/{branch}:{_SALVAGED}", check=False).returncode == 0:
                 return _git(clone, "rev-parse", _SALVAGED).stdout.strip()
         return None
