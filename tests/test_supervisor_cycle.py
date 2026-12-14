@@ -303,6 +303,16 @@ class CannotStartTests(CycleCase):
                 self.once(STALE)
             self.assertEqual(self.told, [], how)
 
+    def test_one_that_ended_after_a_tick_starts_no_clock_for_the_next(self):
+        self.starts.completed_tick()
+        for ticks in (1, 0):
+            main = self.running()
+            self.ticks[main.token] = ticks
+            self.ends(main)
+            self.once()
+            self.assertEqual(self.told, [])           # the second one has ended once, and not for long
+            self.once(STALE)
+
     def test_it_is_no_chore_and_a_cycle_does_not_end_it(self):
         self.lasts = {"start"}
         self.verdict = Verdict(WAIT, "x", None)
