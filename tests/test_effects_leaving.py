@@ -228,6 +228,12 @@ class DeleteTests(LeavingCase):
         self.assertIsNone(self.delete())
         self.assertIsNone(self.ask("delete-branch", {"repo": REPO, "branch": self.branch}, work_claim("item-2", 1)))
 
+    def test_one_that_is_named_after_a_machine_can_go(self):
+        self.branch = f"{HOST}/at-{ADDRESS}"
+        self.at(self.TIP)
+        self.archived(OTHER, 2, branch=self.branch, commit=self.TIP)
+        self.assertIsNone(self.delete())
+
     def test_one_that_is_gone_needs_nothing(self):
         self.github.answers.clear()
         self.assertIsNone(self.delete())

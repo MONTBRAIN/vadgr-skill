@@ -190,15 +190,24 @@ class PushedTests(KeepCase):
         L.conductor_record(self.mine, "judgement", body)
         self.assertEqual(self.step(), [])
 
-    def test_one_that_its_own_host_may_not_delete_is_kept_once_the_gate_names_it(self):
+    def gate(self, result, item="item-1", epoch=3, gate="clean-trees", ledger=None):
+        ledger = ledger or self.mine
+        ledger.append("gate", {"item": item, "epoch": epoch, "gate": gate, "head": self.head, "result": result, "why": ""})
+        ledger.push()
+
+    def test_one_that_its_own_host_may_not_delete_is_kept_once_its_gate_names_it(self):
         self.intent()
+        other = self.joined(LINUX)                         # its records are read after or before, and never count
+        for more in ({"item": "item-2"}, {"epoch": 2}, {"gate": "tracker"}, {"ledger": other}, {"item": ["item-1"]}):
+            self.gate("refused", **more)
+            self.assertEqual(self.step(), [], more)
+        self.gate("pass")
         self.assertEqual(self.step(), [])
-        for result, kept in (("pass", 0), ("refused", 1)):
-            for item in ("item-2", "item-1"):
-                self.assertEqual(self.step(), [], (result, item))
-                self.mine.append("gate", {"item": item, "epoch": 3, "gate": "clean-trees", "head": self.head, "result": result, "why": ""})
-                self.mine.push()
-            self.assertEqual(len(self.step()), kept, result)
+        self.gate("refused")
+        self.gate("pass", ledger=other)
+        self.gate("pass", epoch=2)
+        ((body, _, commit),) = self.step()
+        self.assertEqual((body["host"], commit), (HOST, self.head))
 
     def test_an_iteration_branch_is_kept_under_its_whole_name(self):
         git(self.path, "push", "-q", "origin", "HEAD:refs/heads/vadgr/1.14/item-1")

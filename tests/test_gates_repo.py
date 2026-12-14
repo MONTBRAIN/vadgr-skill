@@ -463,6 +463,11 @@ class PublicTextTests(GateCase):
         self.commit("feat: x", {f"src/{self.ADDRESS}.txt": "fine"})
         got = self.gate("public-text")[1]
         self.assertEqual((got["result"], "a file name" in got["why"], self.ADDRESS in got["why"]), ("refused", True, False), got)
+        git(self.path, "push", "-q", self.upstream.as_uri(), "HEAD:main")
+        git(self.path, "fetch", "-q", "upstream", "main")
+        git(self.path, "rm", "-q", f"src/{self.ADDRESS}.txt")
+        git(self.path, "commit", "-q", "-m", "chore: gone")
+        self.assertEqual(self.gate("public-text")[1]["result"], "pass")
 
     def test_one_that_is_a_part_of_what_the_base_holds_is_new(self):
         (self.seed / "tests.txt").write_text(f"{self.ADDRESS}\n", newline="\n")
@@ -481,9 +486,9 @@ class PublicTextTests(GateCase):
         git(there, "update-ref", "refs/vadgr-work/base", "HEAD")
         self.commit("docs: a run", {"e2e_evidence/run/host.log": f"left: {self.ADDRESS}"})
         self.assertEqual(self.gate("public-text")[1]["result"], "refused")
-        with mock.patch.object(repo, "PUBLIC", {"vadgr-mobile"}):
+        with mock.patch.object(repo, "PUBLIC", set()):
             self.assertEqual(self.gate("public-text")[1]["result"], "pass")
-        with mock.patch.object(repo, "PUBLIC", {"vadgr-computer-use"}):
+            there.rename(there.with_name("documents"))
             self.assertEqual(self.gate("public-text")[1]["result"], "refused")          # what no product holds is no quote
 
     def test_a_private_repository_may_name_its_documents(self):

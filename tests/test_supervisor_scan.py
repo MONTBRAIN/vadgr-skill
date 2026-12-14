@@ -66,6 +66,9 @@ class HiddenTests(HomeCase):
         self.assertIsNone(self.scanner.found("x", said.encode()))
         self.assertIsNone(scan.tailnet(said.encode()))
 
+    def test_a_text_of_two_bytes_for_each_letter(self):
+        self.assertEqual(self.scanner.hidden(f"wsl: {ADDRESS}".encode("utf-16-le").decode()), "wsl: <tailnet address>")
+
     def test_a_long_dash_is_a_hyphen_in_every_form(self):
         self.assertEqual(self.scanner.hidden("a " + chr(0x2014) + " b " + chr(0x2013) + " c &" + "MDASH; d"), "a - b - c - d")
 
