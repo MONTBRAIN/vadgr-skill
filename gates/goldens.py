@@ -32,7 +32,7 @@ _WORKFLOW, _ARTIFACT, _PLACE = "goldens.yml", "goldens", "test/golden"
 _IMAGE = re.compile(r"\Agoldens/[a-z0-9][a-z0-9_.-]*\.png\Z")
 _PNG, _DIGEST = b"\x89PNG\r\n\x1a\n", re.compile(r"\Asha256:([0-9a-f]{64})\Z")
 _MOST, _BYTES, _TIMEOUT_S = 1000, 200 * 2 ** 20, 1800
-_LARGE = "the artifact is larger than any set of images"
+_LARGE = "the artifact has no size, or is larger than any set of images"
 
 
 def _rows(api: Api, path: str, key: str) -> list[dict]:
@@ -53,7 +53,7 @@ def made(api: Api, full: str, head: str) -> dict:
              if a.get("name") == _ARTIFACT and a.get("expired") is False]
     if not found or _DIGEST.match(str(found[0].get("digest"))) is None:
         raise Unjudged(f"run {runs[0]['id']} has no artifact {_ARTIFACT} with a digest, or it has expired")
-    if type(found[0].get("size_in_bytes")) is not int or found[0]["size_in_bytes"] > _BYTES:
+    if not isinstance(found[0].get("size_in_bytes"), int) or found[0]["size_in_bytes"] > _BYTES:
         raise Unjudged(_LARGE)
     return found[0]
 

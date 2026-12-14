@@ -97,7 +97,7 @@ def _linux(run: Run, user: str) -> tuple[list[Missing], list[Missing]]:
             found.append(_need("lock", f"{key} of the desktop cannot be read: {call.why}"))
         elif call.out.strip() != right:
             found.append(_need("lock", f"{key} of the desktop is {call.out.strip()}", ["gsettings", "set", schema, key, value]))
-    call, held = run(["cat", _GDM], _TIMEOUT_S), configparser.ConfigParser(strict=False)
+    call, held = run(["cat", _GDM], _TIMEOUT_S), configparser.ConfigParser(strict=False, interpolation=None)
     try:
         held.read_string(call.out if call.code == 0 else "")
         right = held.getboolean("daemon", "AutomaticLoginEnable", fallback=False) and held.get("daemon", "AutomaticLogin", fallback="") == user

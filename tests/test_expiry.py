@@ -82,6 +82,7 @@ class ReadTests(unittest.TestCase):
 class PlanTests(unittest.TestCase):
     def test_the_day_that_the_owner_wrote(self):
         self.assertEqual(E.plan({"plan": {"name": "team", "renews": "2027-06-01"}}), E.Expiry("plan period", "date", datetime(2027, 6, 1, tzinfo=timezone.utc)))
+        self.assertEqual(E.plan({"plan": {"renews": "20270601"}}).at, datetime(2027, 6, 1, tzinfo=timezone.utc))       # any date of ISO 8601
         for found in (None, {}, {"plan": "team"}, {"plan": {}}, {"plan": {"renews": "soon"}}, {"plan": {"renews": 3}}, {"plan": {"renews": "2027-02-30"}}):
             self.assertEqual(E.plan(found), E.Expiry("plan period", "unknown", None), found)
 

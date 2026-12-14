@@ -25,6 +25,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parents[1]))
 
+from commands.clones import remove_tree  # noqa: E402
 from commands.identity import os_hostname  # noqa: E402
 from commands.protections import ENVIRONMENTS, RECORDED  # noqa: E402
 from ledger import lease as L  # noqa: E402
@@ -122,21 +123,27 @@ class Checks(Run):
 
     def this_pc(self) -> None:
         winlogon = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"
+        system, power = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", r"HKLM\SOFTWARE\Policies\Microsoft\Power\PowerSettings"
+        # Only the names of the values: one of them can be a password.
+        names = call(["powershell.exe", "-NoProfile", "-Command", f"(Get-Item -LiteralPath 'Registry::{winlogon.replace('HKLM', 'HKEY_LOCAL_MACHINE')}').Property"]).stdout.split()
         user = registry(winlogon, "DefaultUserName") or ""
         logon = registry(winlogon, "AutoAdminLogon") == "1" and user.lower() == os.environ["USERNAME"].lower() \
-            and (registry(winlogon, "DefaultDomainName") or ".").lower() in (".", os.environ["COMPUTERNAME"].lower())
-        limit = registry(r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", "InactivityTimeoutSecs")
-        own = {"sleeps": on_mains("STANDBYIDLE") != 0, "hibernates": on_mains("HIBERNATEIDLE") != 0,
-               "locks": registry(r"HKCU\Control Panel\Desktop", "SCRNSAVE.EXE") is not None or limit not in (None, "0x0"), "waits_for_a_login": not logon}
+            and (registry(winlogon, "DefaultDomainName") or ".").lower() in (".", os.environ["COMPUTERNAME"].lower()) and "AutoLogonCount" not in names
+        own = {"sleeps": any(on_mains(s) != 0 for s in ("STANDBYIDLE", "HIBERNATEIDLE"))
+               or any(registry(rf"{power}\{g}", "ACSettingIndex") not in (None, "0x0") for g in ("29f6c1db-86da-48c5-9fdb-f2b67b1f44da", "9d7815a6-7ee4-497e-8888-515a05f02364")),
+               "locks": any(registry(key, "SCRNSAVE.EXE") for key in (r"HKCU\Control Panel\Desktop", r"HKCU\Software\Policies\Microsoft\Windows\Control Panel\Desktop"))
+               or registry(system, "InactivityTimeoutSecs") not in (None, "0x0"),
+               "waits_for_a_login": not logon or any((registry(key, name) or "").strip(" \0") for key in (winlogon, system) for name in ("LegalNoticeCaption", "LegalNoticeText")),
+               "password_in_clear": "DefaultPassword" in names}
         here = self.asked([sys.executable, "-B", "-c", NEEDS, str(SKILL)])
         there = self.asked(wsl("python3", "-B", "-c", NEEDS, to_wsl(SKILL)))
-        wanted = {"power": own["sleeps"] + own["hibernates"], "lock": int(own["locks"]), "login": int(own["waits_for_a_login"])}
-        self.cell("SK1 what lets this PC stop, on Windows", "a need exactly where another read of the same setting finds one, and the login is no need once the owner said so",
-                  {"read_another_way": own, "needs": here}, (len(here["by itself"]) > 0) == any(own.values())
-                  and len(here["by itself"]) >= sum(1 for n in wanted.values() if n) and (len(here["by hand"]) > 0) == bool(wanted["power"] or wanted["lock"]))
-        self.cell("SK2 the same from WSL", "the same needs, each one by hand with no command",
-                  {"needs": there}, [len(there[w]) for w in there] == [len(here[w]) for w in here]
-                  and all(by_hand and commands == 0 for rows in there.values() for _, commands, by_hand in rows))
+        kinds = {word: sorted({why.partition(":")[0] for why, _, _ in rows}) for word, rows in here.items()}
+        always = {k for k, on in (("sleep", own["sleeps"]), ("lock", own["locks"]), ("login", own["password_in_clear"])) if on}
+        self.cell("SK1 what lets this PC stop, on Windows", "a need of each kind exactly where another read of the same settings finds one, and the login is no need once the owner said so",
+                  {"read_another_way": own, "needs": here}, kinds["by hand"] == sorted(always)
+                  and kinds["by itself"] == sorted(always | ({"login"} if own["waits_for_a_login"] else set())))
+        self.cell("SK2 the same from WSL", "the same needs, each one by hand with no command, and each says where to put it right",
+                  {"needs": there}, there == {word: [[f"{why}; run setup of the Windows host of this machine", 0, True] for why, _, _ in rows] for word, rows in here.items()})
 
     def environments(self) -> None:
         branch, facts = jq(f"repos/{DOCS}", ".default_branch"), {}
@@ -154,13 +161,13 @@ class Checks(Run):
         self.control({"hosts.json": host_map([host("vadgr-win-01", "m1", "windows", (20000, 20099), hostname=name),
                                               host("vadgr-wsl-01", "m1", "wsl", (20100, 20199), hostname=wsl_name)]),
                       "authority/settings.json": {"schema": 1, "owner": login, "docs": DOCS, "store": STORE, "skill": SKILL_REPO,
-                                                  "products": PRODUCTS, "recorded": {k: "2026-11-30" for k in RECORDED},
-                                                  "plan": {"name": "team", "renews": "2099-01-01"}}})
+                                                  # No plan: a setup that went past the lock would stop at step 2, before it makes anything.
+                                                  "products": PRODUCTS, "recorded": {k: "2026-11-30" for k in RECORDED}}})
         if LOCKED.exists():
             raise SystemExit("this machine has a C:\\vadgr: the lock was not tried")
         first, holder = self.setup("wsl"), None
-        LOCKED.mkdir()
         try:
+            LOCKED.mkdir()
             holder = subprocess.Popen([sys.executable, "-B", "-c", HOLD, str(SKILL), str(LOCKED)], stdout=subprocess.PIPE, text=True)
             held = holder.stdout.readline().strip() == "held"
             second = self.setup("wsl")
@@ -168,14 +175,13 @@ class Checks(Run):
             if holder is not None:
                 holder.kill()
                 holder.wait()
-            for left in LOCKED.iterdir():
-                left.unlink()
-            LOCKED.rmdir()
+            if LOCKED.exists():
+                remove_tree(LOCKED)
         made = call(wsl("test", "-e", self.wsl_home)).returncode == 0
         self.cell("SK4 setup of a WSL host takes the lock of Windows", "with no C:\\vadgr it says to run setup of the Windows host first, and while a process of Windows holds "
                   "the lock it names that process; each time exit 1, no step and no home",
                   {"no_folder": first, "held": held, "second": second, "home": made, "folder_left": LOCKED.exists()},
-                  held and first["exit"] == second["exit"] == 1 and "setup of the Windows host" in " ".join(first["steps"])
+                  held and first["exit"] == second["exit"] == 1 and len(first["steps"]) == len(second["steps"]) == 1 and "setup of the Windows host" in " ".join(first["steps"])
                   and "a build of Windows of vadgr-win-01" in " ".join(second["steps"]) and not made and not LOCKED.exists())
 
     def images(self) -> None:
@@ -219,10 +225,11 @@ class Checks(Run):
             ran("gates/items.py", "plan", "--item", "item-1", "--epoch", "1")
             opened = ran("supervisor/work.py", "open", "--repo", "vadgr-mobile", "--item", "item-1", "--epoch", "1", "--branch", "screens")
             tree, key = Path(opened.get("path", w.work / "none")), opened.get("key", "")
+            w.git(tree, "commit", "-q", "--allow-empty", "-m", "feat: screens")
             head = w.git(tree, "rev-parse", "HEAD")
             packed = io.BytesIO()
             with zipfile.ZipFile(packed, "w") as z:
-                for entry, data in (("goldens/home.png", PNG + b"new"), ("goldens/more.png", PNG + b"more"), ("screens_test.dart", b"code"), ("goldens/../../../out.png", PNG)):
+                for entry, data in (("goldens/home.png", PNG + b"new"), ("goldens/more.png", PNG + b"more"), ("screens_test.dart", b"code"), ("goldens/../../../../out.png", PNG)):
                     z.writestr(entry, data)
             (w.bin / "made.zip").write_bytes(packed.getvalue())
             real = "sha256:" + hashlib.sha256(packed.getvalue()).hexdigest()
@@ -230,7 +237,7 @@ class Checks(Run):
             def take(digest: str, of: str) -> dict:
                 (w.bin / "runs.json").write_text(json.dumps({
                     "runs": [{"id": 7, "head_sha": of, "status": "completed", "conclusion": "success"}],
-                    "artifacts": [{"id": 70, "name": "goldens", "expired": False, "digest": digest, "size_in_bytes": packed.tell()}]}))
+                    "artifacts": [{"id": 70, "name": "goldens", "expired": False, "digest": digest, "size_in_bytes": len(packed.getvalue())}]}))
                 return ran("gates/goldens.py", "take", "--key", key)
 
             other, torn = take(real, "0" * 40), take("sha256:" + "0" * 64, head)
@@ -244,7 +251,7 @@ class Checks(Run):
                       up and "no successful run" in other.get("why", "") and "digest" in torn.get("why", "") and clean == "" and good.get("result") == "taken"
                       and found == {f"test/golden/goldens/{n}.png": t for n, t in (("home", "new"), ("more", "more"), ("gone", "old"))}
                       and good["not_in_the_artifact"] == ["goldens/gone.png"] and not list(tree.rglob("*.dart")) and folder.is_dir()
-                      and not (w.work / "out.png").exists() and not list(w.home.glob("goldens-*")))
+                      and not list(w.work.rglob("out.png")) and not list(w.home.glob("goldens-*")))
         finally:
             left = w.end()
         if left:

@@ -102,7 +102,7 @@ class LinuxTests(AwakeCase):
                 ({"lock-enabled": "true\n"}, "lock-enabled", [["gsettings", "set", "org.gnome.desktop.screensaver", "lock-enabled", "false"]], False),
                 ({"lock-enabled": None}, "cannot be read", [], False),
                 ({"cat": GDM.format(on="false", user=ME)}, "log in", [], False), ({"cat": GDM.format(on="true", user="other")}, "log in", [], False),
-                ({"cat": GDM.format(on="maybe", user=ME)}, "log in", [], False), ({"cat": "no section\n"}, "log in", [], False), ({"cat": None}, "log in", [], False)):
+                ({"cat": GDM.format(on="maybe", user=ME)}, "log in", [], False), ({"cat": GDM.format(on="true", user="%(x)s\nx=" + ME)}, "log in", [], False), ({"cat": "no section\n"}, "log in", [], False), ({"cat": None}, "log in", [], False)):
             with self.subTest(changed=changed):
                 found = self.needs("linux", **{**self.RIGHT, **changed})
                 self.assertEqual(len(found), 1, found)
