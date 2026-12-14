@@ -169,6 +169,11 @@ class CellPlatformTests(unittest.TestCase):
         book = parse(NAMED.replace("every supported host", "macOS"))
         self.assertEqual({p: book.owed(p) for p in PLATFORMS}, {"windows": [], "linux": [], "macos": ["A", "CU"], "wsl": ["A"]})
 
+    def test_a_part_that_every_platform_excludes_is_owed_by_none(self):
+        row = next(line for line in BOOK.splitlines() if line.startswith("| Part CU"))
+        none = "| Part CU |" + " Not-Needed: it is not built yet |" * (row.count("|") - 2)
+        self.assertEqual({p: parse(BOOK.replace(row, none)).owed(p) for p in PLATFORMS}, {p: ["A"] for p in PLATFORMS})
+
     def test_a_cell_that_only_excluded_platforms_have_is_an_error(self):
         cu = BOOK.replace("| cell | exact action | expected result |\n|---|---|---|\n| CU-L1 | use it |", "| cell | platform | expected result |\n|---|---|---|\n| CU-L1 | {} |")
         self.assertEqual(self.ids(cu.format("macOS"), "macos"), ["A1", "AW2", "CU-L1", "CU-L2a"])
