@@ -45,8 +45,8 @@ class ConstantsValidationTests(unittest.TestCase):
         self.assertEqual(
             (c["lease_duration_s"], c["holder_safety_window_s"], c["observer_takeover_window_s"],
              c["lease_renewal_interval_s"], c["ledger_push_retry_s"], c["supervisor_call_timeout_s"],
-             c["failed_start_limit"], c["absence_window_s"]),
-            (900, 480, 900, 120, 120, 120, 3, 21 * 86400),
+             c["failed_start_limit"], c["absence_window_s"], c["canary_ticks"], c["canary_window_s"]),
+            (900, 480, 900, 120, 120, 120, 3, 21 * 86400, 10, 86400),
         )
 
     def _problems(self, **changes) -> list:

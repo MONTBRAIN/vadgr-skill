@@ -28,10 +28,11 @@ from effects.run import runner_of  # noqa: E402
 from ledger import lease as L  # noqa: E402
 from ledger.gitcmd import GitError  # noqa: E402
 from ledger.records import Record  # noqa: E402
+from ledger.store import LedgerUnreachable  # noqa: E402
 from fleet.verdicts import ARTIFACTS  # noqa: E402
 from gates.items import Items, Refused  # noqa: E402
 from obligations.named import named  # noqa: E402
-from supervisor import children, exits, facts, lead, ticks  # noqa: E402
+from supervisor import children, exits, facts, lead, selftest, ticks  # noqa: E402
 from supervisor.blocked import blocked, due, parts, stopped  # noqa: E402
 from supervisor.handover import REQUEST  # noqa: E402
 from supervisor.limits import changed  # noqa: E402
@@ -43,6 +44,7 @@ from supervisor.sessions import Sessions  # noqa: E402
 from supervisor.state import State  # noqa: E402
 from supervisor.tokens import main_problem  # noqa: E402
 
+SKILL = Path(__file__).resolve().parents[1]
 UNREACHABLE, MARK, DECLARED = "unreachable", "tick-mark", "declared"
 _RETRY_S, _POLL_S = 60, 5
 # Below what one call of a shell tool may last.
@@ -197,6 +199,11 @@ def _limit(s: Session, assignments: list[dict]) -> None:
         return
 
 
+def _end(s: Session, code: int, why: str, until: datetime | None = None) -> dict:
+    s.exit(code, why, False, until)
+    return {"state": "end", "code": code, "why": why}
+
+
 def begin(s: Session) -> dict:
     ready = Probe("pass", "")
     inputs = facts.inputs(s.home, s.host.host_id, s.config.control_branch, run=run_tool, model=lambda: ready,
@@ -208,8 +215,14 @@ def begin(s: Session) -> dict:
     else:
         s.state.remove(UNREACHABLE)
     if verdict.code > 0:
-        s.exit(verdict.code, verdict.reason, False, verdict.until)
-        return {"state": "end", "code": verdict.code, "why": verdict.reason}
+        return _end(s, verdict.code, verdict.reason, verdict.until)
+    if s.ticks.completed == 0:
+        try:
+            why = selftest.run(s, SKILL)
+        except LedgerUnreachable as exc:
+            return _end(s, UNREADABLE, str(exc))
+        if why is not None:
+            return _end(s, 1, f"the self-test: {why}")
     got: dict = {"state": "go", "tick": s.ticks.completed + 1}
     got["reconciled"] = [asdict(r) for r in runner_of(s.home, s.host, s.config, s.nonce, s.token).reconcile()]
     got["conductor"], claimable = lead.believed(s.state, s.boot, monotonic())

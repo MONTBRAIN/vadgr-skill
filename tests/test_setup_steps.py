@@ -8,7 +8,7 @@ from unittest import mock
 
 from tests.control_support import VERSION_ONE
 from tests.fake_github import BOT, CEILING, DOCS, PRODUCTS, SETTINGS, SKILL, STORE, FakeGitHub, empty_home
-from tests.support import full_constants, git
+from tests.support import discard, full_constants, git
 from tests.test_clones import HubCase
 from tests.test_toolchain import Machine
 
@@ -16,6 +16,7 @@ from commands import setup
 from commands.admission import Outcome
 from commands.probes import Call
 from commands.toolchain import TOOLS
+from ledger.store import Ledger, LedgerUnreachable
 from supervisor.pairs import PairStore, SkillClone
 from supervisor.process import read_config
 
@@ -187,6 +188,30 @@ class FullRunTests(StepsCase):
         self.assertEqual(self.states()[7], "refused")
         self.assertTrue(any("skill" in r for r in self.reasons(7)), self.reasons(7))
         self.assertEqual(git(self.skill, "remote", "get-url", "origin").stdout.strip(), self.url(DOCS))
+
+    def test_step_8_starts_no_commit_that_a_host_marked_bad(self):
+        self.run_setup()
+        good = git(self.skill, "rev-parse", "HEAD").stdout.strip()
+        (self.skill / "more.py").write_text("x = 1\n")
+        git(self.skill, "add", "-A")
+        git(self.skill, "-c", "user.name=w", "-c", "user.email=w@vadgr.invalid", "commit", "-q", "-m", "one more")
+        tip = git(self.skill, "rev-parse", "--abbrev-ref", "origin/HEAD").stdout.strip().removeprefix("origin/")
+        git(self.skill, "push", "-q", "origin", f"HEAD:{tip}")
+        bad = git(self.skill, "rev-parse", "HEAD").stdout.strip()
+        other = Ledger(self.tmp / "other", "vadgr-linux-01", self.url(DOCS), lock_path=self.tmp / "other.lock")
+        other.create_or_join(None)
+        other.append("canary", {"commit": bad, "result": "taken", "date": "2026-12-13T12:00:00Z"})
+        other.append("canary", {"commit": bad, "result": "bad", "why": "x"})
+        other.push()
+        discard(self.home / "supervisor")        # a host that never ran a pair
+        self.run_setup()
+        self.assertEqual(PairStore(self.home, SkillClone(self.skill)).read().installed, good)
+
+    def test_a_ledger_that_goes_away_after_step_7_blocks_step_8(self):
+        with mock.patch.object(setup, "_ledger_now", mock.Mock(side_effect=LedgerUnreachable("no route"))):
+            self.run_setup()
+        self.assertEqual(self.states()[8], "blocked")
+        self.assertIn("no route", " ".join(self.reasons(8)))
 
     def test_a_unit_that_cannot_be_installed_blocks_and_the_rest_runs(self):
         self.unit_problem = "the scheduler says no"

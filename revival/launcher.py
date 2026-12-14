@@ -23,28 +23,23 @@ from commands.launch import ALREADY, STARTED, supervise  # noqa: E402
 from commands.machine_lock import host_platform  # noqa: E402
 from commands.view import LedgerView  # noqa: E402
 from ledger.control import DEFAULT_CONSTANTS  # noqa: E402
-from supervisor import exits  # noqa: E402
+from supervisor import exits, ticks  # noqa: E402
 from supervisor.alive import hung  # noqa: E402
 from supervisor.loop import holder  # noqa: E402
 from supervisor.machine import Process, boot_id, end, holders, started  # noqa: E402
 from supervisor.pairs import PairStore, Pairs, SkillClone  # noqa: E402
+from supervisor.canary import Flag  # noqa: E402
 from supervisor.config import read_config  # noqa: E402
 from supervisor.sessions import Entry, Sessions  # noqa: E402
 from supervisor.agent_cli import AgentCli  # noqa: E402
 from commands.probes import run_tool  # noqa: E402
 from supervisor.starts import PROVEN, judge  # noqa: E402
-from supervisor.state import State  # noqa: E402
+from supervisor.state import RevivalState, State  # noqa: E402
 
 ATTEMPTS, MARKER = "attempts", "marker"
 # The hung holder limit with no duration declared.
 _REPAIR_S = 3.5 * 3600
-_EMPTY = {"schema": 1, "pair": None, "count": 0, "counted": [], "free": None, "held": None, "ready": None, "repair": None}
-
-
-class RevivalState(State):
-    def __init__(self, home: Path):
-        super().__init__(home)
-        self.folder = Path(home) / "revival"
+_EMPTY = {"schema": 1, "pair": None, "count": 0, "counted": [], "free": None, "held": None, "ready": None, "repair": None, "ticks": {}}
 
 
 def read_attempts(home: Path) -> dict:
@@ -101,14 +96,14 @@ def _session_log(entry: Entry) -> str:
 
 class Launcher:
     def __init__(self, home: Path, platform: str, *, start: Callable[[Path], str | None], constants: dict,
-                 pin: str | None, monotonic: Callable[[], float], log: Callable[[Entry], str] | None = None):
+                 monotonic: Callable[[], float], log: Callable[[Entry], str] | None = None):
         self.home, self.platform, self._start = Path(home), platform, start
         # The session's own log: a usage limit ends a session with no exit
         # record, and only the log says so, as the supervisor reads it too.
         self._log = log if log is not None else _session_log
         self._hang, self._limit = constants["supervisor_hang_limit_s"], constants["failed_start_limit"]
-        self._pin, self._monotonic = pin, monotonic
-        self._state = State(home)
+        self._enough, self._monotonic = constants["canary_ticks"], monotonic
+        self._state, self._flag = State(home), Flag(home)
         self._store = PairStore(home, SkillClone(self.home / "skill"))
 
     def fire(self) -> str:
@@ -122,7 +117,9 @@ class Launcher:
         self._a = read_attempts(self.home)
         if self._a["pair"] != pairs.installed:
             self._a = {**_EMPTY, "pair": pairs.installed}
-        self._proven = pairs.installed in ((self._state.read(PROVEN) or {}).get("copies") or [])
+        there = self._flag.of(pairs.installed)
+        self._counts = there is not None and not there["done"]
+        self._proven = (there is not None and there["done"]) or pairs.installed in ((self._state.read(PROVEN) or {}).get("copies") or [])
         said = self._look(pairs)
         self._keep()
         return said
@@ -195,13 +192,25 @@ class Launcher:
         if self._boot is None:
             return                           # every session would look as if of another boot
         for e in Sessions(self.home, self.platform, "", None).mains():
-            if e.copy != pairs.installed or e.token in self._a["counted"] or not (e.over or e.boot != self._boot):
+            if e.copy != pairs.installed or e.token in self._a["counted"]:
+                continue
+            over = e.over or e.boot != self._boot
+            record = exits.read(self._state, e.token) if over else None
+            if self._counts:
+                done = record.ticks if record is not None else 0
+                self._a["ticks"] = {**self._a["ticks"], e.token: max(done, ticks.read(self._state, e.token).completed)}
+            if not over:
                 continue
             self._a["counted"] = [*self._a["counted"], e.token][-200:]
-            ending = judge(e, exits.read(self._state, e.token), boot=self._boot, proven=self._proven, preflight_passed=True,
-                           log=self._log(e))
+            ending = judge(e, record, boot=self._boot, proven=self._proven and not self._counts, preflight_passed=True,
+                           log=self._log(e), counting=self._counts)
             if ending.kind == "failed":
-                self._count()
+                self._a["ticks"] = {}
+                if not self._proven:
+                    self._count()
+        if self._counts and sum(self._a["ticks"].values()) >= self._enough:
+            self._flag.done()
+            self._counts, self._proven = False, True
 
     def _phase(self, named: Process) -> None:
         stamp = self._state.read("alive") or {}
@@ -243,9 +252,10 @@ class Launcher:
         if named is not None and not end(named, self.platform):
             mark(self.home, "hung", "a supervisor of a failed pair will not end")
             return "a supervisor of a failed pair will not end"
-        self._store.write(replace(pairs, installed=previous, refused=self._pin))
+        self._store.write(replace(pairs, installed=previous, refused=pairs.installed))
         self._a = {**_EMPTY, "pair": previous}
-        mark(self.home, "restored", f"from the pair {pairs.installed[:8]} to {previous[:8]}")
+        if not self._counts:             # what failed as a canary is said from its flag
+            mark(self.home, "restored", f"from the pair {pairs.installed[:8]} to {previous[:8]}")
         return f"restored {previous[:8]}; {self._started()}"
 
 
@@ -271,13 +281,8 @@ def fire(home: Path) -> bool:
     if host is None or config is None:
         print("this machine carries no host")
         return False
-    view = LedgerView(home / "ledger", control_branch=config.control_branch)
-    try:
-        pin = view.skill_pin(host.host_id)[0]
-    except Exception:
-        pin = None                       # a torn ledger is for the supervisor to repair
-    print(Launcher(home, host_platform(), start=supervise, constants=view.constants(), pin=pin,
-                   monotonic=time.monotonic).fire(), flush=True)
+    constants = LedgerView(home / "ledger", control_branch=config.control_branch).constants()
+    print(Launcher(home, host_platform(), start=supervise, constants=constants, monotonic=time.monotonic).fire(), flush=True)
     return True
 
 

@@ -49,6 +49,8 @@ DEFAULT_CONSTANTS: dict[str, int] = {
     "revival_cadence_s": 900,
     "session_restart_ticks": 200,
     "failed_start_limit": 3,
+    "canary_ticks": 10,
+    "canary_window_s": _DAY,
     "absence_window_s": 21 * _DAY,
     "evidence_soak_attended_s": 7 * _DAY,
     "evidence_soak_continuity_s": 14 * _DAY,

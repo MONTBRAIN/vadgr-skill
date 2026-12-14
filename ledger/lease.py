@@ -135,8 +135,12 @@ class LeaseObserver:
         """After a gap in the looking: what was not seen is not silence."""
         self._seen = None
 
+    def silent(self) -> int:
+        """How many whole windows passed with no change."""
+        return 0 if self._seen is None else int((self._monotonic() - self._since) / self.window)
+
     def expired(self) -> bool:
-        return self._seen is not None and self._monotonic() - self._since >= self.window
+        return self.silent() >= 1
 
 
 class HolderClock:

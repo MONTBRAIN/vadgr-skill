@@ -144,7 +144,7 @@ class AdmissionTests(AdmissionCase):
         self.assertEqual((last["state"], last.get("answers")), ("admitted", sorted([*before, served[0]])))
 
     def test_a_ledger_that_cannot_be_read_before_the_test_runs_no_cell(self):
-        with mock.patch.object(setup, "_ledger_now", side_effect=LedgerUnreachable("no network")):
+        with mock.patch.object(setup, "_ledger_now", side_effect=[[], LedgerUnreachable("no network")]):       # step 8 still reads it
             code, _ = self.admitted_by(PASS)
         self.assertEqual((code == 0, self.calls, self.enabled()), (False, [], False))
         self.assertIn("no network", self.reasons(10)[0])

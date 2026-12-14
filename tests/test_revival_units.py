@@ -10,6 +10,7 @@ from tests import support  # noqa: F401  puts the skill on the path
 from tests.test_supervisor_pairs import SkillCase
 
 from commands.probes import Call
+from ledger.records import Record
 from revival import launcher as R
 from revival import units as U
 from supervisor.pairs import Pairs
@@ -242,11 +243,16 @@ class AppTests(SkillCase):
 
 class FirstPairTests(SkillCase):
     def install(self):
-        return U.first_pair(self.store, self.clone, self.named)
+        return U.first_pair(self.store, self.clone, self.named, self.records, "vadgr-win-01")
 
     def setUp(self):
         super().setUp()
-        self.named = None
+        self.named, self.records = None, []
+
+    def test_with_no_pin_it_is_the_newest_that_passed(self):
+        self.records = [Record("1", "vadgr-wsl-01", "canary", "", {"commit": self.two, "result": r}) for r in ("taken", "passed")]
+        self.assertIsNone(self.install())
+        self.assertEqual((self.store.read().installed, self.clone.head()), (self.two, self.two))
 
     def test_with_no_pin_it_is_the_tip_and_the_clone_is_there(self):
         self.assertIsNone(self.install())

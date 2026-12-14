@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Callable
 
 from supervisor.exits import ExitRecord
+from supervisor.preflight import UNREADABLE
 from supervisor.sessions import Entry
 from supervisor.state import State
 
@@ -24,8 +26,9 @@ class Ending:
 
 
 def judge(entry: Entry, record: ExitRecord | None, *, boot: str | None, proven: bool, preflight_passed: bool,
-          log: str) -> Ending:
-    """How one ended session counts, from facts already read."""
+          log: str, counting: bool = False) -> Ending:
+    """How one ended session counts, from facts already read. While the ticks of a canary count, a tick
+    excuses no crash: only a ledger that went away after it does."""
     if record is not None and record.token != entry.token:
         record = None
     if record is not None and record.planned:
@@ -36,21 +39,22 @@ def judge(entry: Entry, record: ExitRecord | None, *, boot: str | None, proven: 
         return Ending("excluded", "a usage limit of the agent login", True, "usage-limit")
     if record is not None and record.code in _NEVER_FAILURES:
         return Ending("excluded", f"exit code {record.code}")
-    if record is not None and record.ticks > 0:
+    if record is not None and record.ticks > 0 and (not counting or record.code == UNREADABLE):
         return Ending("later", "it had completed a tick")
     if proven:
         return Ending("later", "this copy has completed a tick on this host")
     if not preflight_passed:
         return Ending("excluded", "its preflight had not passed")
-    return Ending("failed", f"exit code {record.code} before its first tick" if record is not None
-                  else "no exit record before its first tick")
+    when = "while its ticks count" if counting else "before its first tick"
+    return Ending("failed", f"exit code {record.code} {when}" if record is not None else f"no exit record {when}")
 
 
 class Starts:
     """The count and the proof, per copy and on disk."""
 
-    def __init__(self, state: State, copy_hash: str):
-        self._state, self._copy = state, copy_hash
+    def __init__(self, state: State, copy_hash: str, counts: Callable[[], bool] = lambda: False):
+        """`counts` says that the ticks of a canary still count: until they are enough nothing is proven."""
+        self._state, self._copy, self._counts_still = state, copy_hash, counts
 
     def _proven(self) -> list[str]:
         copies = (self._state.read(PROVEN) or {}).get("copies")
@@ -69,7 +73,7 @@ class Starts:
         return self._counts().get(self._copy, 0)
 
     def completed_tick(self) -> None:
-        if not self.proven:
+        if not self.proven and not self._counts_still():
             self._state.write(PROVEN, {"schema": 1, "copies": [*self._proven(), self._copy]})
         if self.failed:
             self._state.write(FAILED, {"schema": 1, "copies": {**self._counts(), self._copy: 0}})

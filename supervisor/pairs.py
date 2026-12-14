@@ -54,9 +54,12 @@ class SkillClone:
     def head(self) -> str | None:
         return self._read("rev-parse", "--verify", "-q", "HEAD")
 
+    def line(self) -> list[str]:
+        """The first-parent history, where every commit is a merge, the newest first."""
+        return (self._read("rev-list", "--first-parent", _REF) or "").split()
+
     def on_default(self, commit: str) -> bool:
-        """On the first-parent history, where every commit is an owner's merge."""
-        return is_commit(commit) and commit in (self._read("rev-list", "--first-parent", _REF) or "").split()
+        return is_commit(commit) and commit in self.line()
 
     def checkout(self, commit: str) -> str | None:
         try:
@@ -73,7 +76,7 @@ class SkillClone:
 class Pairs:
     installed: str | None        # the pair that a start uses
     order: list[str]             # those that completed a tick, the last one last
-    refused: str | None          # the pin that this host came back from
+    refused: str | None          # the commit that failed here, and that this host came back from
 
 
 def _digest(folder: Path) -> str:
@@ -180,13 +183,3 @@ class PairStore:
     def previous(self) -> str | None:
         pairs = self._known()
         return next((c for c in reversed(pairs.order) if c != pairs.installed and self.sound(c)), None)
-
-
-def wanted(pin: str | None, pairs: Pairs, clone: SkillClone) -> tuple[str | None, str | None]:
-    """The commit this host must run, and what is wrong with its pin."""
-    stay = pairs.installed or clone.tip()
-    if pin is None or pin == pairs.refused or pin == stay:
-        return stay, None
-    if not clone.on_default(pin):
-        return stay, f"the pin {pin[:12]} is not a commit that the owner merged"
-    return pin, None

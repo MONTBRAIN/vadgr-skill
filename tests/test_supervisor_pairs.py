@@ -13,7 +13,7 @@ from commands.view import LedgerView
 from ledger.control import validate_pin
 from owner import pin as owner_pin
 from supervisor import pairs as P
-from supervisor.pairs import Pairs, PairStore, SkillClone, wanted
+from supervisor.pairs import Pairs, PairStore, SkillClone
 from supervisor.state import State
 
 HOST = "vadgr-win-01"
@@ -220,26 +220,11 @@ class StoreTests(SkillCase):
             self.assertIsNone(P.commit_of(other, self.home))
 
 
-class WantedTests(SkillCase):
-    def setUp(self):
-        super().setUp()
-        self.clone.fetch()
-
-    def test_the_rules(self):
-        at = Pairs(self.one, [], None)
-        for pin, pairs, want, told in (
-                (None, at, self.one, False), (self.two, at, self.two, False), (self.one, at, self.one, False),
-                (self.side, at, self.one, True), (A, at, self.one, True),
-                (self.two, Pairs(self.one, [], self.two), self.one, False),       # rolled back from it
-                (self.merge, Pairs(self.one, [], self.two), self.merge, False)):  # and the pin has changed
-            got, why = wanted(pin, pairs, self.clone)
-            self.assertEqual((got, why is not None), (want, told), pin)
-
-    def test_the_first_one_is_the_tip(self):
-        self.assertEqual(wanted(None, Pairs(None, [], None), self.clone), (self.merge, None))
-        self.assertEqual(wanted(self.two, Pairs(None, [], None), self.clone), (self.two, None))
-        got, why = wanted(self.side, Pairs(None, [], None), self.clone)
-        self.assertEqual((got, bool(why)), (self.merge, True))
+class LineTests(SkillCase):
+    def test_the_merges_newest_first_and_no_commit_of_a_branch(self):
+        self.assertEqual(self.clone.fetch(), None)
+        self.assertEqual(self.clone.line(), [self.merge, self.two, self.one])
+        self.assertEqual([self.clone.on_default(c) for c in (self.merge, self.side, "main")], [True, False, False])
 
 
 class ViewPinTests(SkillCase):
