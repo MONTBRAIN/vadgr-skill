@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Callable
 
 from commands.gone import answered, retired
+from commands.told import no_host
 from commands.view import LedgerView
 from fleet.judge import newest, since
 from fleet.verdicts import Verdict
@@ -15,6 +16,7 @@ from ledger import lease as L
 from ledger.records import Record
 from ledger.store import Ledger, LedgerUnreachable
 from obligations.named import Asked, named
+from supervisor.cycle import SAME
 from supervisor.plan import values
 from supervisor.preflight import held_stop
 
@@ -37,6 +39,7 @@ class Hand:
                  date: Callable[[], datetime | None], keep: Callable[[list[Record], set[str]], list[dict]] = lambda records, retired: []):
         self._ledger, self._view, self._keep = ledger, view, keep
         self._constants, self._holds, self._date = constants, holds, date
+        self.without: list[str] = []         # what waits for a platform that no host has, as of the last step
 
     def step(self, verdicts: dict[str, Verdict]) -> str | None:
         if not self._holds():
@@ -44,7 +47,7 @@ class Hand:
         try:
             self._view.refresh()
             if self._view.halted() is not None:
-                return None
+                return SAME
             self._retire(verdicts)
             self._items(verdicts)
             self._asked(verdicts)
@@ -141,7 +144,7 @@ class Hand:
         # A record that nobody can read names no host, so it is in no host's way.
         records = [r for r in self._records() if not (r.opaque and r.kind in ("obligation", "request"))]
         rows = self._rows()
-        able, held = self._able(verdicts, records), self._held(records)
+        able, held, without = self._able(verdicts, records), self._held(records), set()
         for host in sorted({r.body.get("host") for r in records if r.kind in ("obligation", "request", "judgement") and not r.opaque} - {None}):
             if not self._gone(host, verdicts, records):
                 continue
@@ -154,7 +157,8 @@ class Hand:
                 if new is not None:
                     L.conductor_record(self._ledger, "judgement", {"what": "reassign", "id": one.id, "host": new, "item": one.body["item"]})
                 elif one.body.get("platform") and (host in retired(records) or host not in rows):
-                    self._no_host(one, records)
+                    without.add(no_host(one.body["platform"], one.body["item"]))
+        self.without = sorted(without)
 
     def _other(self, one: Asked, host: str, able: list[str], held: dict[str, dict], rows: dict[str, dict]) -> str | None:
         assignee = held.get(one.body["item"], {}).get("host")
@@ -164,9 +168,3 @@ class Hand:
             machine = rows.get(assignee, {}).get("machine_id")
             fit = [h for h in able if h not in (host, assignee) and (one.body["what"] != "code-review" or rows[h]["machine_id"] != machine)]
         return min(fit) if fit else None
-
-    def _no_host(self, one: Asked, records: list[Record]) -> None:
-        body = {"what": "no-host", "platform": one.body["platform"], "item": one.body["item"]}
-        if body not in [{k: v for k, v in r.body.items() if k != "lease"} for r in records
-                        if r.kind == "judgement" and not r.opaque]:
-            L.conductor_record(self._ledger, "judgement", body)

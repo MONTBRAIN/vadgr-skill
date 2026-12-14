@@ -10,17 +10,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from commands import expiry, screen, work  # noqa: E402
+from commands import expiry, screen, told, work  # noqa: E402
 from commands.gone import retired  # noqa: E402
 from commands.level import ceiling_words  # noqa: E402
 from commands.view import Halt  # noqa: E402
-from commands.views import blocked, item_words, named_thing, owed_line, owed_rows, owes_in  # noqa: E402
+from commands.views import blocked, item_words, named_thing, owed_line, owed_rows, owes_in, told_head  # noqa: E402
 from gates.lessons import still_open  # noqa: E402
 from gates.reviewed import lines as review_lines  # noqa: E402
 from supervisor import blocked as waiting, hosted  # noqa: E402
 from ledger.control import CEILING, ceiling_of  # noqa: E402
 from ledger.records import Record  # noqa: E402
-from ledger.lease import newest, place  # noqa: E402
+from ledger.lease import newest  # noqa: E402
 from oracle.brake import shown  # noqa: E402
 from phone.said import holder_words, newest as said_newest  # noqa: E402
 from phone.use import bridge_host  # noqa: E402
@@ -67,6 +67,8 @@ class Status:
     unreadable_owed: list[str] = field(default_factory=list)
     stops_of: dict[str, list[str]] = field(default_factory=dict)
     spent_of: dict[str, tuple[str, float, float] | None] = field(default_factory=dict)
+    told_of: dict[str, list[dict]] = field(default_factory=dict)
+    end_of: dict[str, dict] = field(default_factory=dict)          # the last end of a session that was not planned
 
 
 def _setup(records: list[Record]) -> tuple[str, str]:
@@ -141,13 +143,16 @@ def gather(view) -> Status:
     works, unreadable_items = work.works(everything, now)
     owed, unreadable_owed = work.owed(everything, [h["host_id"] for h in (host_map or {"hosts": []})["hosts"]])
     if host_map is None:
-        return Status(view.halted(), None, works=works, unreadable_items=unreadable_items, unreadable_owed=unreadable_owed)
+        return Status(view.halted(), None, view.control_problems(), works=works, unreadable_items=unreadable_items, unreadable_owed=unreadable_owed)
     holder, constants = lease.holder if lease is not None else None, view.constants()
-    hosts, ends, stops_of, spent_of = [], [], {}, {}
+    hosts, ends, stops_of, spent_of, told_of, end_of, gone = [], [], {}, {}, {}, {}, retired(everything)
     for h in host_map["hosts"]:
         records = view.records(h["host_id"])
         state, reason = _setup(records)
         stops_of[h["host_id"]], spent_of[h["host_id"]] = _stops(h["host_id"], records, now), _spent(records)
+        if h["host_id"] not in gone:
+            told_of[h["host_id"]] = [_told(r, now) for r in told.shown(records, now)]
+            end_of.update({h["host_id"]: _told(r, now) for r in records if r.kind == "session-end" and not r.opaque})
         ends += [(days, f"{screen.short(h['host_id'])} {name} {_end_text(days)}")
                  for name, days in _ends(records, view.expiry_lead_s(), now)]
         how = (work.word(everything, h["host_id"], holder, now, constants), _does(h["host_id"], works, owed)) \
@@ -159,11 +164,25 @@ def gather(view) -> Status:
     needs += _waits(everything, works)
     # The brake of the newest record; "-" says the oracle has never computed one.
     ceiling, today = f"{ceiling_words(ceiling_of(view.control_text(CEILING)))}, {shown(newest(everything))}", now.strftime("%Y-%m-%d")
-    return Status(view.halted(), hosts, needs + [line for _, line in ends] + _fleet_says(view, host_map),
+    return Status(view.halted(), hosts, view.control_problems() + needs + [line for _, line in ends] + told.for_owner(everything, [h["host_id"] for h in host_map["hosts"]]),
                   [line for lines in stops_of.values() for line in lines],
                   _spend_line(list(spent_of.values()), hosted.reviews_usd(everything, today)), phone, ceiling,
                   f"lessons open: {len(still_open(everything))}", hosted.lines(everything) + review_lines(everything, today),
-                  works, owed, unreadable_items, unreadable_owed, stops_of, spent_of)
+                  works, owed, unreadable_items, unreadable_owed, stops_of, spent_of, told_of, end_of)
+
+
+def _told(record: Record, now) -> dict:
+    said = ", ".join(str(record.body[k]) for k in ("why", "reason") if record.body.get(k))
+    return {"condition": record.body.get("condition"), "age_s": screen.age_of([record], now)[0], "lasts": "state" in record.body, "why": said}
+
+
+def _told_line(told_of: dict[str, list[dict]]) -> list[str]:
+    """How many there are, and the one that lasts longest, or else the newest."""
+    rows = [(t, host) for host, rows in told_of.items() for t in rows]
+    if not rows:
+        return []
+    t, host = min(rows, key=lambda row: (row[0]["age_s"] or 0) * (-1 if row[0]["lasts"] else 1))
+    return [f"reports: {len(rows)}, {screen.short(host)} {told_head(t)}"]
 
 
 def _phone_says(view, host_map: dict, now) -> tuple[list[str], str | None]:
@@ -184,15 +203,6 @@ def _waits(records: list[Record], works: list[work.Work]) -> list[str]:
     name_of, gone = {w.item: item_words(w)[0] for w in works}, retired(records)
     return [f"{name_of.get(row.item, row.item)}{f' {row.cell}' if row.cell else ''}: {row.why}"
             for row in waiting.blocked(records) if row.owner and row.host not in gone]
-
-
-def _fleet_says(view, host_map: dict) -> list[str]:
-    """The newest lines that the conductor wrote for the owner, by the lease."""
-    told = [r for h in host_map["hosts"] for r in view.records(h["host_id"])
-            if r.kind == "judgement" and not r.opaque and r.body.get("what") == "needs-you"]
-    newest = max(told, key=place, default=None)
-    lines = newest.body.get("lines") if newest is not None else []
-    return [line for line in lines if isinstance(line, str)] if isinstance(lines, list) else []
 
 
 def _machine_lines(hosts: list[HostStatus]) -> list[str]:
@@ -275,7 +285,7 @@ def render(status: Status, width: int = screen.WIDTH, height: int = screen.HEIGH
         head += [f"NEEDS YOU: {len(status.needs)}", *status.needs[:_NEEDS_SHOWN], *([f"+{more} more"] if more > 0 else [])]
     if status.hosts is None:
         return screen.fit(head + ["no valid host map"], width)
-    tail = screen.cut(status.reviews, _REVIEWS_SHOWN, "reviews")
+    tail = _told_line(status.told_of) + screen.cut(status.reviews, _REVIEWS_SHOWN, "reviews")
     tail += [line for line in (status.phone, status.ceiling, status.spend, status.lessons) if line is not None]
     return screen.fit(screen.cut(head + _body(status, height - len(head) - len(tail)) + tail, height, "lines"), width)
 

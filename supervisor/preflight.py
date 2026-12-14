@@ -131,7 +131,7 @@ def check(inputs: Inputs) -> Verdict:
 def read_quota(run: Run) -> tuple[int, int] | None:
     call = run(["gh", "api", "rate_limit"], _TIMEOUT_S)
     if call.code != 0:
-        return None
+        raise RuntimeError(f"the GitHub quota cannot be read: {call.why}")     # such as a token that has ended
     try:
         core = json.loads(call.out)["resources"]["core"]
         remaining, reset = core["remaining"], core["reset"]

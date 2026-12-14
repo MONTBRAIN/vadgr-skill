@@ -11,13 +11,15 @@ from pathlib import Path
 from typing import Callable
 
 from ledger import gitcmd
-from ledger.control import DEFAULT_CONSTANTS, ControlCopy, validate_hosts
+from ledger.control import CEILING, DEFAULT_CONSTANTS, MODE, ControlCopy, ceiling_of, mode_of, validate_hosts
 from ledger.records import Lease, Record, parse_lines
 from ledger.store import LEASE_FILE, REMOTE, Ledger, LedgerUnreachable
+from verify.control import settings
 
 _LEDGER_REF = "refs/vadgr-view/ledger"
 _CONTROL_REF = "refs/vadgr-view/control"
 _FETCHED = "fetched-at"
+_SETTINGS = "authority/settings.json"
 _FETCHES, _OVERTAKEN = 3, ("cannot lock ref", "couldn't set")
 
 
@@ -136,6 +138,28 @@ class LedgerView:
         loaded = ControlCopy(self._state()).load("skill-pin", text)
         pin = loaded.value or {"every": None, "hosts": {}}
         return pin["hosts"].get(host_id, pin["every"]), loaded.problems
+
+    def control_problems(self) -> list[str]:
+        """Each file of the owner that is ignored, and why. The chore of the pin tells of that one."""
+        copy, out = ControlCopy(self._state()), []
+        reads = {"hosts.json": lambda text: copy.load("hosts.json", text).problems,
+                 "constants.json": lambda text: copy.load("constants.json", text).problems,
+                 _SETTINGS: lambda text: (lambda found, why: why if found is None else [])(*settings(text)),
+                 CEILING: lambda text: [ceiling_of(text).why], MODE: lambda text: [mode_of(text).why]}
+        # Each look is checked: one that fails raises, and never says that a file is gone or whole.
+        there = self._git("ls-tree", "-r", "--name-only", _CONTROL_REF).stdout.splitlines()
+        for name, read in reads.items():
+            if name in there:
+                text = self._git("show", f"{_CONTROL_REF}:{name}").stdout
+                wrong = ", ".join(p.removeprefix(name).lstrip(": ").removeprefix("is ") for p in read(text) if p)
+            else:
+                # No ceiling and no mode have a rule, so the owner may remove them.
+                wrong = "it is gone" if name not in (CEILING, MODE) and self._had(name) else ""
+            out += [f"{name}: {wrong}"] if wrong else []
+        return out
+
+    def _had(self, path: str) -> bool:
+        return bool(self._git("log", "-1", "--format=%H", _CONTROL_REF, "--", path).stdout.strip())
 
     def expiry_lead_s(self) -> int:
         return self.constants()["expiry_watch_lead_s"]

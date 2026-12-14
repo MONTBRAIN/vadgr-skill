@@ -255,6 +255,15 @@ class PinTests(HandoverCase):
         self.assertIsNotNone(self.pin.step())
         self.assertEqual(self.h.target, self.one)
 
+    def test_a_fetch_that_failed_is_told_until_one_goes_through(self):
+        away = self.docs.rename(self.tmp / "away.git")
+        why = self.pin.step()
+        self.mono += 60
+        self.assertEqual((self.pin.step(), self.fetches, bool(why)), (why, 1, True))
+        away.rename(self.docs)
+        self.mono += 60
+        self.assertEqual((self.pin.step(), self.fetches), (None, 2))
+
     def test_the_limit_rolls_back_to_the_previous_pair(self):
         self.named = self.two
         self.pin.step()

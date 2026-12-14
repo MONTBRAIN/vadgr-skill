@@ -20,6 +20,7 @@ from ledger.records import Lease
 from supervisor import exits, lead, tick, ticks
 from supervisor import machine as M
 from supervisor.alive import Phase
+from supervisor.cycle import SAME
 from supervisor.handover import REQUEST
 from supervisor.sessions import Entry
 from supervisor.plan import READ
@@ -633,7 +634,10 @@ class LeadTests(RunCase):
 
     def test_an_unreachable_ledger_is_told(self):
         self.remote.rename(self.tmp / "away.git")
-        self.assertIsNotNone(self.step())
+        self.assertIn("unreachable", self.step())
+        self.assertIs(self.step(60), SAME)           # between two looks nothing is known to be better
+        (self.tmp / "away.git").rename(self.remote)
+        self.assertIsNone(self.step(60))
 
 
 class CycleExitTests(CycleCase):

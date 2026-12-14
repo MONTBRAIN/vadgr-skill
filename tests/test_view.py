@@ -12,6 +12,8 @@ from ledger.control import DEFAULT_CONSTANTS
 from commands.view import LedgerView
 from ledger.store import LedgerUnreachable, PushOutcome
 
+SETTINGS = json.dumps({"schema": 1, "owner": "owner-1", "docs": "ORG/docs", "store": "ORG/store", "skill": "ORG/skill",
+                       "products": ["ORG/one"], "recorded": {}})
 NOW = datetime(2026, 11, 30, 12, 0, 0, tzinfo=timezone.utc)
 
 
@@ -142,6 +144,69 @@ class HostMapTests(ViewCase):
         self.joined("vadgr-win-01")
         self.owner_writes("hosts.json", "{", "bad from the start")
         self.assertIsNone(self.refreshed().host_map())
+
+
+class ControlProblemTests(ViewCase):
+    GOOD = {"hosts.json": json.dumps(VERSION_ONE, indent=1), "constants.json": json.dumps(full_constants())}
+
+    def setUp(self):
+        super().setUp()
+        self.joined("vadgr-win-01")
+        self.seen = self.view()
+
+    def problems(self, files: dict[str, str | None]) -> list[str]:
+        for name, text in files.items():
+            self.owner_writes(name, text, name)
+        self.seen.refresh()
+        return self.seen.control_problems()
+
+    def test_files_that_are_whole_have_none(self):
+        self.assertEqual(self.problems(self.GOOD), [])
+
+    def test_what_is_wrong_with_a_file_is_one_line_of_it(self):
+        self.problems(self.GOOD)
+        bad = full_constants(surprise=1)
+        bad.pop("daily_spend_usd_per_host")
+        (line,) = self.problems({"constants.json": json.dumps(bad)})
+        self.assertEqual(line.count("constants.json"), 1, line)
+        self.assertTrue(line.startswith("constants.json: "), line)
+        self.assertIn("surprise", line)
+        self.assertIn("daily_spend_usd_per_host", line)
+        self.assertEqual(self.seen.constants(), full_constants())
+        hosts, constants = self.problems({"hosts.json": "{"})
+        self.assertTrue(hosts.startswith("hosts.json: not valid JSON") and constants.startswith("constants.json: "), hosts)
+
+    def test_one_that_was_never_there_is_no_fault_and_one_that_is_gone_is(self):
+        self.assertEqual(self.problems({}), [])
+        self.problems({**self.GOOD, "authority/settings.json": SETTINGS, "authority/ceiling.json": "{", "authority/mode.json": "{"})
+        names = ("hosts.json", "constants.json", "authority/settings.json")
+        self.assertEqual(self.problems(dict.fromkeys((*names, "authority/ceiling.json", "authority/mode.json"))),
+                         [f"{name}: it is gone" for name in names])       # no ceiling and no mode have a rule
+        new = LedgerView(self.any_clone("new"), now=lambda: NOW)
+        new.refresh()
+        self.assertEqual(len(new.control_problems()), 3)                  # a clone that never saw them says the same
+
+    def test_a_look_that_fails_is_no_answer(self):
+        self.problems({**self.GOOD, "authority/ceiling.json": "{"})
+        real = gitcmd.run
+        for word in ("show", "ls-tree", "log"):
+            if word == "log":
+                self.problems({"constants.json": None})
+
+            def run(clone, *args, check=True, **kw):
+                if args[0] == word:
+                    return real(clone, "no-such-command", check=check, **kw)
+                return real(clone, *args, check=check, **kw)
+            with mock.patch("commands.view.gitcmd.run", run), self.assertRaises(gitcmd.GitError, msg=word):
+                self.seen.control_problems()
+
+    def test_the_records_of_the_owner(self):
+        got = self.problems({**self.GOOD, "authority/settings.json": "{", "authority/ceiling.json": "[]", "authority/mode.json": "{}"})
+        self.assertEqual([line.partition(":")[0] for line in got],
+                         ["authority/settings.json", "authority/ceiling.json", "authority/mode.json"])
+
+    def test_a_setting_that_nobody_checked_yet_is_not_ignored(self):
+        self.assertEqual(self.problems({**self.GOOD, "authority/settings.json": SETTINGS}), [])
 
 
 class ExpiryLeadTests(ViewCase):

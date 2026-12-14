@@ -4,6 +4,7 @@ import json
 import os
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -13,6 +14,7 @@ from tests.test_supervisor_cycle import CycleCase
 
 from commands.probes import Call
 from supervisor import scan, stuck, ticks, work, worktrees
+from supervisor.cycle import SAME
 from supervisor.process import Clone, Config, write_config
 from supervisor.recovery import FLAG
 from supervisor.snapshot import Snapshots, Worktree
@@ -496,6 +498,27 @@ class SnapshotChoreTests(WorkCase):
     def test_a_store_that_refuses_is_told(self):
         self.storage.rename(self.tmp / "away.git")
         self.assertIsNotNone(self.chore())
+
+    def test_a_store_that_keeps_refusing_is_told_in_each_cycle(self):
+        now = [datetime(2026, 12, 14, tzinfo=timezone.utc)]
+        snaps = Snapshots(self.home, self.mine, self.storage.as_uri(), HOST, scan=scan.Scanner(self.home), holds=lambda e: True,
+                          interval_s=1800, now=lambda: now[0])
+        chore = worktrees.snapshot_chore(self.home, snaps, listed=lambda key: key in self.flagged)
+        hook = self.storage / "hooks" / "pre-receive"         # it answers, and takes nothing
+        hook.write_bytes(b"#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        self.assertIn(self.key, chore())
+        self.assertIsNone(chore())
+        now[0] += timedelta(seconds=1800)
+        for _ in range(3):
+            said = chore()
+            self.assertEqual((said.count(f"{self.key}: "), said.startswith(self.key)), (1, True))
+        self.flagged = [self.key]                              # nobody looks at it now, and it still has no copy
+        self.assertIs(chore(), SAME)
+        self.flagged = []
+        hook.unlink()
+        now[0] += timedelta(seconds=1800)
+        self.assertIsNone(chore())
 
     def test_the_epoch_is_this_hosts_own(self):
         view = self.view()

@@ -19,12 +19,14 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from commands import host as H  # noqa: E402
+from commands import host as H, work  # noqa: E402
 from commands.admission import scrubbed  # noqa: E402
 from commands.clones import discard  # noqa: E402
+from commands.gone import retired  # noqa: E402
 from commands.machine_lock import host_platform  # noqa: E402
 from commands.probes import run_tool  # noqa: E402
 from commands.procs import Tree  # noqa: E402
@@ -137,12 +139,15 @@ def fetch(desk: Desk, one: Asked) -> dict:
     if not dest.exists():
         peer = next((h["hostname"] for h in (desk.view.host_map() or {"hosts": []})["hosts"] if h["host_id"] == builder), None)
         if peer is None:
-            raise Unjudged(f"{builder} is not in the host map")
+            _lost(desk, one, builder, found.id, "off the host map")
         dest.parent.mkdir(parents=True, exist_ok=True)
         partial = dest.with_name(dest.name + ".partial")
         why = copy(peer, body["place"], partial)
         there = present(peer, body["place"]) if why is not None else True
         if there is None:
+            gone = _gone(desk, builder)
+            if gone is not None:
+                _lost(desk, one, builder, found.id, gone)
             raise Unjudged(f"{builder} cannot be reached: {why}")
         if there and why is not None:
             partial.unlink(missing_ok=True)
@@ -150,7 +155,7 @@ def fetch(desk: Desk, one: Asked) -> dict:
         data = partial.read_bytes() if why is None else b""
         partial.unlink(missing_ok=True)
         if why is not None or hashlib.sha256(data).hexdigest() != body["sha256"]:
-            _refuse(desk, one, builder, found.id)
+            _refuse(desk, one, builder, found.id, "the archive is not what was recorded")
             raise Unjudged(why or "the hash of the copy is not the one that was recorded")
         _durable(data, dest)
     return {"result": "fetched", "path": str(dest), "sha256": body["sha256"]}
@@ -161,13 +166,27 @@ def local(home: Path, body: dict) -> Path:
     return home / "archives" / body["sha256"] / body["name"]
 
 
-def _refuse(desk: Desk, one: Asked, builder: str, record: str) -> None:
+def _gone(desk: Desk, builder: str) -> str | None:
+    records, lease = desk.view.all_records(), desk.view.lease()
+    if builder in retired(records):
+        return "retired"
+    how = work.word(records, builder, lease.holder if lease is not None else None, desk.view.now(), desk.view.constants())
+    return how if how == "dead" else None
+
+
+def _lost(desk: Desk, one: Asked, builder: str, record: str, how: str) -> NoReturn:
+    """The conductor gives what a host that is gone owes to a live one of its platform."""
+    _refuse(desk, one, builder, record, f"the host that built it is {how}")
+    raise Unjudged(f"{builder}, which built the archive, is {how}: it is owed again")
+
+
+def _refuse(desk: Desk, one: Asked, builder: str, record: str, why: str) -> None:
     """The archive is owed again, and that record does not answer."""
     rows = [r.body for r in desk.view.all_records() if r.kind == "obligation" and not r.opaque and r.body.get("what") == "wsl-archive"
             and r.body.get("item") == one.body["item"] and r.body.get("qualified") == one.body["qualified"]]
     refused = sorted({record, *(s for row in rows for s in row.get("refused", []))})
     desk.append(("obligation", {**one.body, "what": "wsl-archive", "host": builder, "platform": "linux", "parts": [],
-                                "why": "the archive is not what was recorded", "refused": refused}))
+                                "why": why, "refused": refused}))
 
 
 def main(argv: list[str]) -> int:

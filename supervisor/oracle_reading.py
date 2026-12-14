@@ -21,6 +21,7 @@ from oracle import answers as A
 from oracle.brake import Brake, brake
 from oracle.read import PATCH_LOG, Inputs, Reading, compute
 from oracle.signals import Repo, Signal, number
+from supervisor.cycle import SAME
 from verify.records import in_order
 
 _TIMEOUT_S = 600
@@ -167,7 +168,7 @@ def _body(b: Brake) -> dict:
     return {"state": b.state, "tripped_at": b.tripped_at, "lifts_after": b.lifts_after, "minors": list(b.minors)}
 
 
-RETRY_S = 300
+RETRY_S = 300                    # one failed call among some seventy is soon read again
 
 
 def in_background(work: Callable[[], Any]) -> Future:
@@ -200,13 +201,12 @@ class Oracle:
         self._flight: Future | None = None
         self._started = 0.0
         self._due: float | None = None
-        self._unreadable, self._failures = False, 0
         self._untimed: set = set()
         self._first_seen: dict[tuple[str, str], str] = {}
         self._pending: list[tuple[str, str]] = []
 
     def step(self) -> str | None:
-        """Why the reading failed, on the step that found it; None on every other."""
+        """Why the reading failed, on the step that found it, and `SAME` until the next one is in."""
         if not self._holds():
             if self._flight is not None and self._flight.done():
                 self._flight, self._due = None, None     # read for a holder that is gone
@@ -214,12 +214,12 @@ class Oracle:
         if self._flight is None:
             now = self._monotonic()
             if self._due is not None and now < self._due:
-                return None
+                return SAME
             self._seed()
             first_seen = dict(self._first_seen)
             self._started, self._flight = now, self._run(lambda: self._reading(first_seen))
         if not self._flight.done():
-            return None
+            return SAME
         done, self._flight = self._flight, None
         if not self._holds():
             self._due = None             # read for a holder that is gone: read again when held
@@ -248,13 +248,7 @@ class Oracle:
                 self._first_seen[name] = min(self._first_seen.get(name, body["at"]), body["at"])
 
     def _failed(self, exc: BaseException) -> str:
-        why = f"the oracle cannot read: {str(exc) or type(exc).__name__}"
-        self._failures += 1
-        # One failed call among some seventy reads again in five minutes; two in a row are told.
-        if self._failures >= 2 and not self._unreadable:
-            self._unreadable = True
-            self._report("oracle-unreadable", why)
-        return why
+        return f"the oracle cannot read: {str(exc) or type(exc).__name__}"
 
     def _step(self, done: Future) -> str | None:
         pending, self._pending = self._pending, []
@@ -270,7 +264,6 @@ class Oracle:
             return None                  # the role is gone, and so is the right to record
         except Exception as exc:
             return self._failed(exc)
-        self._unreadable, self._failures = False, 0
         return None
 
     def _apply(self, reading) -> None:

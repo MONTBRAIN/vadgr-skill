@@ -2,12 +2,14 @@ import contextlib
 import io
 import json
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 from tests.control_support import VERSION_ONE, ControlCase, host, host_map
 
 from commands import status as S
 from commands.view import Halt
+from commands.views import named_thing
 from ledger.control import DEFAULT_CONSTANTS
 from ledger.records import Lease, Record
 
@@ -20,7 +22,8 @@ def record(host_id: str, kind: str, age_s: int, body: dict | None = None, at: st
 
 
 class FakeView:
-    def __init__(self, hosts=VERSION_ONE, halt=None, records=None, holder="vadgr-win-01", texts=None):
+    def __init__(self, hosts=VERSION_ONE, halt=None, records=None, holder="vadgr-win-01", texts=None, problems=()):
+        self.problems = list(problems)
         self._hosts, self._halt, self._records, self._texts = hosts, halt, records or {}, texts or {}
         self._lease = Lease(holder, 4, 2, 900) if holder else None
 
@@ -54,6 +57,9 @@ class FakeView:
     def control_text(self, path):
         return self._texts.get(path)
 
+    def control_problems(self):
+        return self.problems
+
     def all_records(self):
         return [r for rows in self._records.values() for r in rows]
 
@@ -75,6 +81,80 @@ class BrakeShownTests(unittest.TestCase):
         out = lines(FakeView(records={"vadgr-win-01": [off]}, texts=texts))
         self.assertIn("ceiling L0 frozen, unreadable, brake off", out)
         self.assertTrue(all(len(line) <= 40 for line in out if line.startswith("ceiling")))
+
+
+class ToldTests(unittest.TestCase):
+    def told(self, host_id, condition, age_s, why="the store refuses", **more):
+        return record(host_id, "escalation", age_s, {"condition": condition, "why": why, **more})
+
+    def line(self, records):
+        return next((line for line in lines(FakeView(records=records)) if line.startswith("reports")), None)
+
+    def test_what_lasts_has_a_line_until_it_ends(self):
+        rows = [self.told("vadgr-win-01", "snapshots", 3 * 86400, state="set")]
+        self.assertEqual(self.line({"vadgr-win-01": rows}), "reports: 1, win-01 snapshots 3d")
+        rows.append(self.told("vadgr-win-01", "snapshots", 60, "", state="cleared"))
+        self.assertIsNone(self.line({"vadgr-win-01": rows}))
+
+    def test_the_line_names_the_one_that_lasts_longest_or_else_the_newest(self):
+        records = {"vadgr-win-01": [self.told("vadgr-win-01", "canary-bad", 70000), self.told("vadgr-win-01", "canary-late", 60)]}
+        self.assertEqual(self.line(records), "reports: 2, win-01 canary-late 1m")
+        records["vadgr-macos-01"] = [self.told("vadgr-macos-01", "control", 7200, state="set"), self.told("vadgr-macos-01", "lease", 3600, state="set")]
+        self.assertEqual(self.line(records), "reports: 4, macos-01 control 2h")
+
+    def test_a_full_screen_keeps_every_line_of_the_end(self):
+        records = {"vadgr-win-01": [record("vadgr-win-01", "stop", 60, {"stop": "owner", "state": "set", "reason": "x"}),
+                                    record("vadgr-win-01", "spend", 60, {"day": "2026-11-30", "usd": 1.0, "ceiling": 50.0}),
+                                    self.told("vadgr-win-01", "a-condition-with-a-very-long-name-of-its-own", 60, state="set")]}
+        out = lines(FakeView(records=records, halt=Halt("The Owner", "a test"), problems=[f"file-{n}: bad" for n in range(6)]))
+        self.assertTrue(len(out) <= 15 and all(len(line) <= 40 for line in out), out)
+        for start in ("HALT", "STOPPED", "NEEDS YOU: 6", "file-0", "+2 more", "reports: 1, win-01 a-cond", "ceiling", "spend", "lessons"):
+            self.assertTrue(any(line.startswith(start) for line in out), (start, out))
+
+    def test_a_retired_host_shows_none(self):
+        gone = record("vadgr-win-01", "retirement", 5, {"host": "vadgr-macos-01", "reason": "x", "by": "owner"})
+        view = FakeView(records={"vadgr-win-01": [gone], "vadgr-macos-01": [
+            self.told("vadgr-macos-01", "snapshots", 60, state="set"),
+            record("vadgr-macos-01", "session-end", 60, {"kind": "failed", "why": "w", "code": 7, "reason": "", "ticks": 0})]})
+        self.assertFalse([line for line in lines(view) if line.startswith("reports")])
+        self.assertNotIn("last end", " ".join(named_thing(view, S.gather(view), "macos-01").lines))
+
+    def test_a_long_reason_is_cut_on_the_screen_and_whole_in_the_facts(self):
+        rows = [self.told("vadgr-win-01", f"c{n}", 60, "y" * n, state="set") for n in (100, 101)]
+        view = FakeView(records={"vadgr-win-01": rows})
+        got = named_thing(view, S.gather(view), "win-01")
+        said = "".join(got.lines)
+        self.assertEqual((said.count("y"), said.count("...")), (200, 1))
+        self.assertEqual([len(t["why"]) for t in got.facts["told"]], [101, 100])
+
+    def test_a_host_shows_all_of_its_own_and_its_last_end(self):
+        rows = [self.told("vadgr-win-01", f"c{n}", 600 - n, "y" * 50, state="set") for n in range(5)]
+        rows += [record("vadgr-win-01", "session-end", age, {"kind": "failed", "why": why, "code": 7, "reason": "no login", "ticks": 0})
+                 for age, why in ((9000, "another"), (7200, "no first tick"))]
+        rows.append(replace(rows[-1], body={"line": "torn"}, opaque=True))
+        view = FakeView(records={"vadgr-win-01": rows, "vadgr-macos-01": [self.told("vadgr-macos-01", "other", 60, state="set")]})
+        got = named_thing(view, S.gather(view), "win-01")
+        said = "".join(got.lines)
+        self.assertEqual(said.count("y"), 250)
+        self.assertIn("last end 2h: no first tick, no login", " ".join(got.lines))
+        self.assertNotIn("other", said)
+        self.assertEqual([t["condition"] for t in got.facts["told"]], ["c4", "c3", "c2", "c1", "c0"])
+
+
+class ControlShownTests(unittest.TestCase):
+    def test_a_control_file_that_fails_is_for_the_owner(self):
+        view = FakeView(problems=["constants.json: canary_ticks is missing"])
+        out = lines(view)
+        self.assertEqual(out[:2], ["NEEDS YOU: 1", "constants.json: canary_ticks is missing"])
+
+    def test_it_comes_before_what_a_host_needs(self):
+        rows = [record("vadgr-macos-01", "phone", 60, {"reachable": False, "why": "no cable"})]
+        out = lines(FakeView(records={"vadgr-macos-01": rows}, problems=["constants.json: x"]))
+        self.assertEqual(out[:3], ["NEEDS YOU: 2", "constants.json: x", "phone: no cable 1m"])
+
+    def test_also_with_no_valid_host_map(self):
+        out = lines(FakeView(hosts=None, problems=["hosts.json: it is gone"]))
+        self.assertEqual(out, ["NEEDS YOU: 1", "hosts.json: it is gone", "no valid host map"])
 
 
 class HaltBannerTests(unittest.TestCase):
@@ -348,7 +428,7 @@ class CommandTests(ControlCase):
         self.owner_writes("hosts.json", "{", "bad")
         self.owner_writes("HALT", "", "stop all")
         code, out = self.run_main(self.any_clone())
-        self.assertEqual((code, out), (1, ["HALT by The Owner: stop all", "no valid host map"]))
+        self.assertEqual((code, out), (1, ["HALT by The Owner: stop all", "NEEDS YOU: 1", "hosts.json: not valid JSON: Expecting pr", "no valid host map"]))
 
 
 if __name__ == "__main__":

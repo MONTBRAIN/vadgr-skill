@@ -29,6 +29,13 @@ class ControlCopyTests(unittest.TestCase):
         self.assertFalse(loaded.from_copy)
         self.assertEqual(json.loads((self.dir / "constants.json").read_text(encoding="utf-8")), full_constants())
 
+    def test_a_copy_is_written_only_when_the_file_changed(self):
+        store = ControlCopy(self.dir)
+        with mock.patch("ledger.control.write_durably", side_effect=write_durably) as write:
+            for value in (5, 5, 6):
+                store.load("constants.json", json.dumps(full_constants(failed_start_limit=value)))
+        self.assertEqual(write.call_count, 2)
+
     def test_a_file_too_deep_to_read_keeps_last_valid(self):
         store = ControlCopy(self.dir)
         store.load("constants.json", json.dumps(full_constants()))

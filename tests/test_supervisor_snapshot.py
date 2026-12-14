@@ -11,7 +11,7 @@ from tests.support import RemoteCase, git
 from ledger.records import Record
 from ledger.store import PushOutcome
 from supervisor import snapshot as SN
-from supervisor.snapshot import Snapshots, Worktree, newest, ref, take
+from supervisor.snapshot import Outcome, SnapshotError, Snapshots, Worktree, newest, ref, take
 
 HOST = "vadgr-win-01"
 
@@ -456,6 +456,77 @@ class DueTests(RunCase):
         self.assertEqual(out.kind, "stored", out)
         self.assertEqual([(r.body["slot"], r.body["commit"] == out.commit) for r in self.records()],
                          [(0, False), (0, True)])
+
+    def test_one_that_fails_for_an_interval_says_so_between_its_attempts_too(self):
+        s = self.snapshots()
+        self.write("changed.txt", "v1")
+        self.refuse(True)
+        s.run(self.wt)
+        self.assertEqual(s.failing([self.wt]), [])          # one failure can be an outage
+        self.now = self.NOW + timedelta(seconds=1799)
+        self.assertEqual(s.failing([self.wt]), [])
+        self.now = self.NOW + timedelta(seconds=1800)
+        s.run(self.wt)
+        for later in (1800, 1860, 3 * 86400):
+            self.now = self.NOW + timedelta(seconds=later)
+            ((key, why),) = self.snapshots().failing([self.wt])      # over a restart too
+            self.assertEqual((key, why.partition(" ")[0]), (self.wt.key, "store"))
+        self.assertEqual(s.failing([]), [])                 # the worktree is gone
+        self.refuse(False)
+        self.assertEqual(s.run(self.wt).kind, "stored")
+        self.assertEqual(s.failing([self.wt]), [])
+
+    def test_a_ledger_that_cannot_be_reached_is_no_lost_epoch(self):
+        def away(worktree):
+            raise SnapshotError("the ledger cannot be reached")
+        s = self.snapshots()
+        self.write("changed.txt", "v1")
+        self.refuse(True)
+        s.run(self.wt)
+        for later in (1800, 3600):
+            self.now = self.NOW + timedelta(seconds=later)
+            with mock.patch.object(s, "_holds", away):
+                self.assertEqual(s.run(self.wt), Outcome("error", "the ledger cannot be reached"))
+            ((_, why),) = s.failing([self.wt])
+            self.assertIn("store", why)
+
+    def test_the_newest_reason_counts_and_the_first_time(self):
+        s = self.snapshots()
+        self.write("changed.txt", "v1")
+        self.refuse(True)
+        s.run(self.wt)
+        self.now = self.NOW + timedelta(seconds=1800)
+        with mock.patch.object(self.ledger, "push", lambda: PushOutcome.PENDING):
+            s.run(self.wt)
+        ((_, why),) = s.failing([self.wt])
+        self.assertIn("ledger", why)
+
+    def test_one_with_nothing_to_keep_any_more_fails_no_more(self):
+        s = self.snapshots()
+        self.write("changed.txt", "v1")
+        self.refuse(True)
+        s.run(self.wt)
+        git(self.path, "checkout", "-q", "--", "changed.txt")
+        self.now = self.NOW + timedelta(seconds=1800)
+        self.assertEqual(s.run(self.wt).kind, "nothing")
+        self.assertEqual(s.failing([self.wt]), [])
+
+    def test_one_whose_epoch_is_lost_fails_no_more(self):
+        s = self.snapshots()
+        self.write("changed.txt", "v1")
+        self.refuse(True)
+        s.run(self.wt)
+        self.now, self.held = self.NOW + timedelta(seconds=1800), False
+        self.assertEqual(s.run(self.wt).kind, "epoch")
+        self.assertEqual(s.failing([self.wt]), [])
+
+    def test_a_first_failure_in_the_future_is_said_at_once(self):
+        s = self.snapshots()
+        self.write("changed.txt", "v1")
+        self.refuse(True)
+        s.run(self.wt)
+        self.now = self.NOW - timedelta(days=1)
+        self.assertEqual(len(s.failing([self.wt])), 1)
 
     def test_a_time_in_the_future_is_due_at_once(self):
         s = self.snapshots()

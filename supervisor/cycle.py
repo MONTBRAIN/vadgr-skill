@@ -3,6 +3,7 @@ itself."""
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Callable
@@ -10,12 +11,15 @@ from typing import Any, Callable
 from ledger.store import Ledger, PushOutcome
 from supervisor import exits
 from supervisor.alive import Phase, Stamp
+from supervisor.exits import ExitRecord
 from supervisor.preflight import Verdict, held_stop
 from supervisor.sessions import Entry, Sessions
-from supervisor.starts import Backoff, Starts, judge
+from supervisor.starts import Backoff, Ending, Starts, judge
 from supervisor.state import State
 
 NOT_ENABLED = "not-enabled"
+SAME = "as it was"               # of a chore that did not look: it ends no condition and begins none
+_OWN = {"recovery", "session-book", "sessions", "failed-starts"}     # the conditions that are no chore's
 
 
 @dataclass(frozen=True)
@@ -31,12 +35,15 @@ class Parts:
     log: Callable[[Entry], str]
     boot: Callable[[], str | None]
     beat: Callable[[], None]
-    escalate: Callable[[str, str], None]          # a condition, and what is wrong
+    escalate: Callable[[str, str, bool], None]    # a condition, what is wrong, and that it lasts
     chores: dict[str, Callable[[], str | None]]   # each returns a reason, or None
     failed_limit: int
     grace_s: float                                # before a condition is escalated
     now: Callable[[], datetime]
     monotonic: Callable[[], float]
+    lasting: Callable[[], set[str]] = set         # the conditions with no end on the ledger yet
+    over: Callable[[str], None] = lambda condition: None
+    ended: Callable[[Ending, ExitRecord | None], None] = lambda ending, record: None   # an end that was not planned
     gate: Callable[[], Phase | None] = lambda: None     # before a start
     limit: Callable[[], None] = lambda: None            # the failed-start limit was reached
     completed: Callable[[], None] = lambda: None        # a session completed its first tick
@@ -70,8 +77,11 @@ class Cycle:
                 why = chore()
             except Exception as exc:
                 why = str(exc) or type(exc).__name__
-            self._tell(name, why)
+            if why is not SAME:
+                self._tell(name, why)
             p.stamp.touch()
+        for name in self._lasting() - p.chores.keys() - _OWN:
+            self._tell(name, None)                # of a skill that had other chores
         return phase
 
     def _set(self, phase: Phase) -> Phase:
@@ -81,11 +91,20 @@ class Cycle:
             self.parts.beat()
         return phase
 
+    def _lasting(self) -> set[str]:
+        try:
+            return self.parts.lasting()
+        except Exception:
+            return set()                          # nothing ends before it can be read
+
     def _tell(self, condition: str, why: str | None, grace_s: float | None = None) -> None:
         """Once for each time the condition lasts past its grace."""
         if not why:
             self._since.pop(condition, None)
             self._told.discard(condition)
+            if condition in self._lasting():
+                with contextlib.suppress(Exception):      # the next cycle tries again
+                    self.parts.over(condition)
             return
         now = self.parts.monotonic()
         since = self._since.setdefault(condition, now)
@@ -93,7 +112,7 @@ class Cycle:
         if condition in self._told or now - since < grace:
             return
         try:
-            self.parts.escalate(condition, why)
+            self.parts.escalate(condition, why, True)
             self._told.add(condition)
         except Exception:
             pass                                  # the next cycle tries again
@@ -104,6 +123,7 @@ class Cycle:
         recovery = self.parts.recovery
         try:
             if not recovery.needed():
+                self._tell("recovery", None)
                 return None
             self._set(Phase("repairing", "the recovery after a restart"))
             reasons = recovery.run()
@@ -153,6 +173,7 @@ class Cycle:
         if token in self._ticked:
             return
         self._ticked = {token}
+        self._tell("failed-starts", None)
         self.parts.starts.completed_tick()
         self.parts.backoff.reset()
         self.parts.completed()
@@ -172,6 +193,8 @@ class Cycle:
         if ending.kind == "failed" and failed >= p.failed_limit:
             p.limit()
         if ending.kind != "planned":
+            with contextlib.suppress(Exception):      # a chore tells of a ledger that takes no record
+                p.ended(ending, record)
             wait = p.backoff.next()
             self._held_until = (p.monotonic() + wait, ending.why, _text(p.now() + timedelta(seconds=wait)), ending.outside, ending.stop)
 

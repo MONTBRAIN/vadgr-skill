@@ -98,8 +98,9 @@ class ControlCopy:
             else:
                 problems = validate(value)
                 if not problems:
-                    self.directory.mkdir(parents=True, exist_ok=True)
-                    write_durably(self.directory / name, json.dumps(value, indent=2, sort_keys=True) + "\n")
+                    if self._last_valid(name, validate) != value:      # a supervisor asks at every cycle
+                        self.directory.mkdir(parents=True, exist_ok=True)
+                        write_durably(self.directory / name, json.dumps(value, indent=2, sort_keys=True) + "\n")
                     return Loaded(value, [], False)
         kept = self._last_valid(name, validate)
         if kept is None:
