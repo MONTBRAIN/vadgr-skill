@@ -160,6 +160,8 @@ class ScreenTests(unittest.TestCase):
                         host("vadgr-linux-01", "m1", "linux", (20100, 20199), hostname="GUEST")])
         self.assertIn("phone m1 pass", lines(FakeView(hosts=obj), FakeRun(here="M1", peers=[node("GUEST", 5)])))
         self.assertIn("phone m1 not run", lines(FakeView(hosts=obj), FakeRun(here="GUEST", peers=[node("M1", 1)])))
+        guest_first = host_map([host("vadgr-wsl-01", "m1", "wsl", (20100, 20199), hostname="GUEST"), host("vadgr-win-01", "m1", "windows", (20000, 20099))])
+        self.assertIn("phone m1 pass", lines(FakeView(hosts=guest_first), FakeRun(here="M1", peers=[node("GUEST", 5)])))
         called = []
         N.gather(FakeView(), FakeRun(), lambda: called.append(1) or PASS)
         self.assertEqual(called, [])

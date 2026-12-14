@@ -18,6 +18,7 @@ from commands.machine_lock import host_platform  # noqa: E402
 from commands.view import Halt  # noqa: E402
 from ledger.records import Lease  # noqa: E402
 from phone.said import holder_words, newest  # noqa: E402
+from phone.use import bridge_host  # noqa: E402
 
 _PINGS_AT_ONCE = 8
 _NOT_RUN = probes.Probe("not run", "")
@@ -78,9 +79,9 @@ def _state(run: probes.Run, tailnet: probes.Tailnet, hostname: str) -> tuple[str
 
 
 def _bridge_name(host_map: dict) -> str | None:
-    """The bridge is the machine itself, never a guest on it: a guest has its
-    own loopback. The machine's first row is not a guest."""
-    return next((h["hostname"].lower() for h in host_map["hosts"] if h["machine_id"] == host_map["phone_bridge_machine"]), None)
+    """The bridge is the machine itself, never a guest on it: a guest has its own loopback."""
+    row = bridge_host(host_map)
+    return row["hostname"].lower() if row is not None else None
 
 
 def gather(view, run: probes.Run, phone_probe: Callable[[], probes.Probe]) -> Network:

@@ -9,8 +9,8 @@ from unittest import mock
 
 from tests.control_support import VERSION_ONE
 from tests.test_awake import GOOD as SET, Machine as Awake, right
-from tests.fake_github import BOT, CEILING, DOCS, PRODUCTS, SETTINGS, SKILL, STORE, FakeGitHub, empty_home
-from tests.support import discard, full_constants, git
+from tests.fake_github import BOT, CEILING, DOCS, NAMED, PRODUCTS, SETTINGS, SKILL, STORE, FakeGitHub, empty_home
+from tests.support import SET_ONE, discard, full_constants, git
 from tests.test_clones import HubCase
 from tests.test_toolchain import Machine
 
@@ -78,7 +78,7 @@ class StepsCase(HubCase):
         git(self.owner, "checkout", "-q", "--orphan", "control")
         git(self.owner, "rm", "-q", "-rf", ".")
         (self.owner / "authority").mkdir()
-        for name, obj in (("hosts.json", VERSION_ONE), ("constants.json", full_constants()),
+        for name, obj in (("hosts.json", VERSION_ONE), ("constants.json", full_constants(repositories={**SET_ONE["repositories"], **NAMED})),
                           ("authority/ceiling.json", CEILING), ("authority/settings.json", SETTINGS)):
             (self.owner / name).write_text(json.dumps(obj), encoding="utf-8")
         self.publish()
@@ -405,7 +405,7 @@ class RefusalTests(StepsCase):
         (self.owner / "constants.json").write_text("{", encoding="utf-8")
         self.publish()
         self.run_setup()
-        self.assertEqual(self.states()[7], "refused")
+        self.assertEqual((self.states()[2], "constants" in self.reasons(2)[0]), ("refused", True), self.reasons(2))
         self.assertEqual(git(self.hub / f"{DOCS}.git", "branch", "--list", "ledger").stdout.strip(), "")
 
     def test_wsl_gets_no_device_tools_and_the_same_registration(self):

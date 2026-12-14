@@ -8,17 +8,20 @@ from pathlib import Path
 from unittest import mock
 
 from tests.control_support import VERSION_ONE
-from tests.fake_github import (BOT, CEILING, DOCS, ENVIRONMENTS, LOCKED, OWNER, PR_RULE, PRODUCTS, READ, RECORDED,
+from tests.fake_github import (BOT, CEILING, DOCS, ENVIRONMENTS, LOCKED, NAMED, OWNER, PR_RULE, PRODUCTS, READ, RECORDED,
                                SETTINGS, SKILL, STORE, WRITE, FakeGitHub, FakeView, content, empty_home, rules, tag_ruleset)
 
 from commands import protections as P
 from commands.probes import Call
 
 MOBILE = "ORG/vadgr-mobile"
+CONSTANTS = {"repositories": NAMED,
+             "set_one_workflows": {"docs": [".github/workflows/verify.yml"], "vadgr": [".github/workflows/secret-scan.yml"]},
+             "set_one_code": {"skill": ["verify/", "oracle/"]}}
 
 
 def repositories(github) -> list[str]:
-    return P.check_repositories(P.Api(github), SETTINGS, BOT)
+    return P.check_repositories(P.Api(github), SETTINGS, BOT, CONSTANTS)
 
 
 class ProtectedStateTests(unittest.TestCase):
@@ -91,6 +94,32 @@ class MissingProtectionTests(unittest.TestCase):
         for repo in (MOBILE, DOCS):
             self.one_reason(f"repos/{repo}/rulesets/7", lambda r: tag_ruleset(["refs/tags/v*"]), repo, "every tag")
 
+    def test_a_rule_of_every_tag_is_enough_for_each_repository(self):
+        for repo in PRODUCTS + [DOCS]:
+            self.assertEqual(self.broken(f"repos/{repo}/rulesets/7", lambda r: tag_ruleset(["~ALL"])), [], repo)
+
+    def test_each_pattern_that_a_rule_leaves_out_needs_rules_of_its_own(self):
+        every = tag_ruleset(["~ALL"])
+        every["conditions"]["ref_name"]["exclude"] = ["refs/tags/v*", "refs/tags/claims/**"]
+        for mine, good in ((["refs/tags/v*"], False), (["refs/tags/v*", "refs/tags/claims/**"], True)):
+            github = FakeGitHub()
+            github.answers[f"repos/{DOCS}/rulesets?targets=tag&per_page=100"] = [{"id": 7}, {"id": 8}]
+            github.answers.update({f"repos/{DOCS}/rulesets/7": every, f"repos/{DOCS}/rulesets/8": dict(tag_ruleset(mine), id=8)})
+            self.assertEqual(repositories(github) == [], good, mine)
+
+    def test_a_tag_that_the_rule_of_every_tag_leaves_out_has_a_rule_of_its_own(self):
+        """The release app may create a version tag, so the rule of every other tag leaves those out."""
+        every = tag_ruleset(["~ALL"])
+        every["conditions"]["ref_name"]["exclude"] = ["refs/tags/v*"]
+        versions = dict(tag_ruleset(["refs/tags/v*"]), id=8)
+        for repo in PRODUCTS + [DOCS]:
+            for own, good in ((versions, True), (dict(versions, rules=LOCKED[:2]), False), (dict(versions, enforcement="evaluate"), False),
+                              (dict(tag_ruleset(["refs/tags/v1*"]), id=8), False), (dict(every, id=8), False)):
+                github = FakeGitHub()
+                github.answers[f"repos/{repo}/rulesets?targets=tag&per_page=100"] = [{"id": 7}, {"id": 8}]
+                github.answers.update({f"repos/{repo}/rulesets/7": every, f"repos/{repo}/rulesets/8": own})
+                self.assertEqual(repositories(github) == [], good, (repo, own))
+
     def test_workflow_push_rule(self):
         path = f"repos/{DOCS}/rulesets/9"
         self.one_reason(path, lambda r: dict(r, enforcement="evaluate"), "workflows")
@@ -108,31 +137,54 @@ class MissingProtectionTests(unittest.TestCase):
         self.assertFalse([p for p in github.asked if p.startswith(f"repos/{SKILL}/rules/branches/")
                           and "/main?" not in p])
 
-    def test_the_skill_repositorys_code_owners(self):
-        path = f"repos/{SKILL}/contents/.github/CODEOWNERS"
-        for text, missing in (("", "verify"), (f"/verify/ @{OWNER}\n", "oracle"),
-                              (f"/verify/ @{OWNER}\n/oracle/ @{OWNER}\n", ".github"),
-                              (f"/scripts/ @{OWNER}\n/.github/ @{OWNER}\n", "verify")):
-            self.assertTrue(any(missing in r and SKILL in r for r in self.broken(path, lambda c, t=text: content(t))),
-                            text)
-        for text in (f"* @{OWNER}\n", f"/verify/ @{OWNER}\n/oracle/ @{OWNER}\n/.github/ @{OWNER}\n"):
-            self.assertEqual(self.broken(path, lambda c, t=text: content(t)), [], text)
-
-    def test_code_owners(self):
-        for repo in PRODUCTS + [SKILL, DOCS]:
+    def test_code_owners_hold_what_only_the_owner_may_change(self):
+        """Each file that the owner alone may change has the owner as its one code owner, and an ordinary file needs none."""
+        own = f"/.github/CODEOWNERS @{OWNER}\n"
+        asked = {SKILL: ["/verify/", "/oracle/"], DOCS: ["/.github/workflows/verify.yml"], "ORG/vadgr": ["/.github/workflows/secret-scan.yml"], MOBILE: []}
+        for repo, paths in asked.items():
             self.one_reason(f"repos/{repo}/codeowners/errors", lambda r: {"errors": [{"line": 1}]}, repo, "code owners")
-        path = f"repos/{DOCS}/contents/.github/CODEOWNERS"
-        for text, missing in (
-            ("", "scripts"), (f"/vadgr-skill/ @{OWNER}\n", "scripts"),
-            (f"/scripts/ @{OWNER}\n", ".github"),
-            (f"* @{OWNER}\n/scripts/\n", "scripts"), (f"* @{OWNER}\n/scripts/ @{BOT}\n", "scripts"),
-            (f"* @{OWNER}\n/scripts/ @{OWNER} @{BOT}\n", "scripts"),
-            (f"# * @{OWNER}\n", "scripts"), (f"*.md @{OWNER}\n", "scripts"),
-        ):
-            self.assertTrue(any(missing in r for r in self.broken(path, lambda c, t=text: content(t))), text)
-        for text in (f"* @{OWNER}\n", f"/scripts/ @{OWNER}\n/.github/ @{OWNER}\n",
-                     f"scripts/ @{OWNER.upper()}\n.github/ @{OWNER} # all of it\n"):
-            self.assertEqual(self.broken(path, lambda c, t=text: content(t)), [], text)
+            at, lines = f"repos/{repo}/contents/.github/CODEOWNERS", [f"{p} @{OWNER}\n" for p in paths]
+            whole = own + "".join(lines)
+            for text in (whole, f"* @{OWNER}\n", "# a note\n" + whole.replace(OWNER, OWNER.upper())):
+                self.assertEqual(self.broken(at, lambda c, t=text: content(t)), [], (repo, text))
+            self.one_reason(at, lambda c: content("".join(lines)), repo, ".github/CODEOWNERS")
+            for n, path in enumerate(paths):
+                rest = "".join(lines[:n] + lines[n + 1:])
+                self.one_reason(at, lambda c, t=own + rest: content(t), repo, path.strip("/"))
+            for text in ("", f"# * @{OWNER}\n", f"*.md @{OWNER}\n"):
+                self.assertEqual(len(self.broken(at, lambda c, t=text: content(t))), 1 + len(paths), (repo, text))
+
+    def test_without_the_list_of_what_the_owner_alone_changes_nothing_passes(self):
+        for constants in ({}, *({k: v for k, v in CONSTANTS.items() if k != gone} for gone in CONSTANTS)):
+            reasons = P.check_repositories(P.Api(FakeGitHub()), SETTINGS, BOT, constants)
+            self.assertEqual((len(reasons), "constants" in reasons[0]), (1, True), reasons)
+
+    def test_the_lists_are_found_by_the_name_that_the_constants_give_the_repository(self):
+        own, at = f"/.github/CODEOWNERS @{OWNER}\n", f"repos/{DOCS}/contents/.github/CODEOWNERS"
+        github = FakeGitHub()
+        github.answers[at] = content(own)
+        named = {**CONSTANTS, "repositories": {**CONSTANTS["repositories"], "papers": DOCS},
+                 "set_one_workflows": {**CONSTANTS["set_one_workflows"], "papers": [".github/workflows/verify.yml"]}}
+        for gone in (named["repositories"], named["set_one_workflows"]):
+            gone.pop("docs")
+        reasons = P.check_repositories(P.Api(github), SETTINGS, BOT, named)
+        self.assertEqual((len(reasons), "verify.yml" in reasons[0]), (1, True), reasons)
+        named["repositories"].pop("papers")
+        reasons = P.check_repositories(P.Api(FakeGitHub()), SETTINGS, BOT, named)
+        self.assertEqual((len(reasons), DOCS in reasons[0], "constants" in reasons[0]), (1, True, True), reasons)
+
+    def test_a_folder_is_covered_with_the_folders_in_it(self):
+        own, at = f"/.github/CODEOWNERS @{OWNER}\n", f"repos/{SKILL}/contents/.github/CODEOWNERS"
+        self.one_reason(at, lambda c: content(own + f"/verify/* @{OWNER}\n/oracle/ @{OWNER}\n"), SKILL, "verify/")
+
+    def test_a_line_of_the_code_owners_names_the_owner_alone(self):
+        at = f"repos/{DOCS}/contents/.github/CODEOWNERS"
+        for line in ("/scripts/", f"/scripts/ @{BOT}", f"/scripts/ @{OWNER} @{BOT}"):
+            self.one_reason(at, lambda c, x=line: content(f"* @{OWNER}\n{x}\n"), DOCS, "/scripts/")
+
+    def test_a_line_that_github_reads_in_another_way_refuses(self):
+        at = f"repos/{DOCS}/contents/.github/CODEOWNERS"
+        self.one_reason(at, lambda c: content(f"* @{OWNER}\n!/scripts/ @{OWNER}\n"), DOCS, "!/scripts/")
 
     def test_the_accounts_own_role(self):
         for repo in PRODUCTS + [SKILL]:
@@ -173,7 +225,11 @@ class MissingProtectionTests(unittest.TestCase):
                          '"on": {"workflow_run": {}}\n',
                          "on: issue_comment\njobs: x refs/pull/1/head\n",
                          "on: pull_request_review\njobs: ${{ github.event.pull_request.head.sha }}\n",
-                         "on: issues\njobs: gh pr checkout 3\n"):
+                         "on: issues\njobs: gh pr checkout 3\n",
+                         "on: repository_dispatch\n", "on: push\npermissions:\n  actions: write\n", "on: push\npermissions: {contents: read, actions: write}\n",
+                         "on: push\npermissions:\n  actions : write\n", "on: push\npermissions: {'actions' : write}\n",
+                         "on: push\nx: {name: ' #1', permissions: {actions: write}}\n",
+                         "on: push\npermissions:\n  actions: 'write'\n", "on: push\npermissions: write-all\n"):
                 self.one_reason(path, lambda c, t=text: content(t), repo, "ci.yml")
             read_only = "on: issue_comment\npermissions:\n  contents: read\njobs: ${{ github.event.pull_request.head.sha }}\n"
             for more in ("\n      issues: write\n", "\npermissions: write-all\n", "\n x: ${{ secrets.TOKEN }}\n",
@@ -181,7 +237,8 @@ class MissingProtectionTests(unittest.TestCase):
                 self.one_reason(path, lambda c, t=read_only + more: content(t), repo, "ci.yml")
             self.assertEqual(self.broken(path, lambda c: content(read_only)), [])
             for text in ("on: push # pull_request_target\n", "on: issue_comment\njobs: echo hi\n",
-                         "on: push\njobs: refs/pull/1/head\n"):
+                         "on: push\njobs: refs/pull/1/head\n", "on: push\npermissions:\n  actions: read\n",
+                         "on: push\nwith:\n  permission-actions: write\n"):
                 self.assertEqual(self.broken(path, lambda c, t=text: content(t)), [], text)
 
     def test_a_repository_without_workflows_passes(self):

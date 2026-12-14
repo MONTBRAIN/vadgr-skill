@@ -13,9 +13,10 @@ from commands.probes import Call
 OWNER, BOT = "the-owner", "vadgr-bot"
 DOCS, STORE, SKILL = "ORG/docs", "ORG/store", "ORG/skill"
 PRODUCTS = ["ORG/vadgr", "ORG/vadgr-mobile"]
+NAMED = {repo.rpartition("/")[2]: repo for repo in (*PRODUCTS, DOCS, SKILL)}         # as the constants name them
 RECORDED = ("bypass_actors", "collaborators", "members_cannot_create", "fork_workflows_read_only",
             "store_actions_off", "secretless_trusts", "tailnet_copy_rule", "tailnet_host_policy",
-            "agent_login_connectors_off")
+            "agent_login_connectors_off", "workflow_tokens_read_only", "no_secret_outside_an_environment")
 SETTINGS = {"schema": 1, "owner": OWNER, "docs": DOCS, "store": STORE, "skill": SKILL, "products": PRODUCTS,
             "recorded": {key: "2026-12-01" for key in RECORDED},
             "plan": {"name": "enterprise", "renews": "2027-06-01"}}

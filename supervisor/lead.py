@@ -60,13 +60,13 @@ class Lead:
         return f"the lease: {got.kind} {got.why}".strip() if got.kind in ("unreachable", "conflict", "pending") else None
 
 
-def believed(state: State, boot: str | None, now: float, fresh_s: float = 180) -> tuple[bool, int | None]:
-    """Whether this host conducts, and the fencing number that it may claim: only what
+def believed(state: State, boot: str | None, now: float, fresh_s: float = 180) -> tuple[bool, list[int] | None]:
+    """Whether this host conducts, and the place of the lease that it may claim: only what
     this boot's supervisor said a moment ago."""
     obj = state.read(LEASE) or {}
     if obj.get("schema") != 1 or obj.get("boot") != boot or type(obj.get("mono")) not in (int, float):
         return False, None
     if not 0 <= now - obj["mono"] <= fresh_s:
         return False, None
-    claimable = obj.get("claimable")
-    return obj.get("holds") is True, claimable if type(claimable) is int else None
+    place = obj.get("claimable")
+    return obj.get("holds") is True, place if isinstance(place, list) and [type(n) for n in place] == [int, int] else None

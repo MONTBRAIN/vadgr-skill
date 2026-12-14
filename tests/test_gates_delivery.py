@@ -323,6 +323,12 @@ class OwnerCase(DeliveryCase):
                        "head": {"sha": self.head, "ref": "vadgr/1.14/design"},
                        "base": {"ref": "master", "repo": {"full_name": DOCS_REPO, "default_branch": "master"}}}
         self.api.answers[f"repos/{DOCS_REPO}/pulls/3"] = self.design
+        self.evidence()
+
+    def evidence(self, *rows):
+        """The open pull requests of the documents."""
+        self.api.answers[f"repos/{DOCS_REPO}/pulls?state=open&per_page=100&page=1"] = [
+            {"number": number, "head": {"sha": sha, "ref": ref}} for number, sha, ref in rows]
 
     def reviews(self, repo, number, *rows):
         self.api.answers[f"repos/{repo}/pulls/{number}/reviews?per_page=100&page=1"] = [
@@ -343,6 +349,7 @@ class OwnerDesignTests(OwnerCase):
     def test_no_approval_or_another_ones_is_refused(self):
         self.reviews(DOCS_REPO, 3)
         self.assertEqual(self.gate("owner-design", pr="3")[1]["result"], "refused")
+        self.assertEqual(self.recorded()[-1]["waits"], [f"{DOCS_REPO}#3"])
         self.reviews(DOCS_REPO, 3, ("vadgr-bot", "APPROVED", self.head, "2027-01-01T00:00:00Z"))
         self.assertEqual(self.gate("owner-design", pr="3")[1]["result"], "refused")
 
@@ -358,6 +365,7 @@ class OwnerDesignTests(OwnerCase):
                        {"base": {"ref": "master", "repo": {"full_name": "ORG/else", "default_branch": "master"}}}):
             self.api.answers[f"repos/{DOCS_REPO}/pulls/3"] = {**self.design, **change}
             self.assertEqual(self.gate("owner-design", pr="3")[1]["result"], "refused", change)
+            self.assertNotIn("waits", self.recorded()[-1])          # no approval of it would help
 
     def test_a_merged_design_needs_his_approval_before_the_merge(self):
         merged = {**self.design, "state": "closed", "merged": True, "merged_at": "2027-01-02T00:00:00Z"}
@@ -413,6 +421,61 @@ class OwnerMergeTests(OwnerCase):
         self.reviews(REPO, 7, ("TheOwner", "APPROVED", self.head, "2027-01-01T00:00:00Z"),
                      ("TheOwner", "CHANGES_REQUESTED", self.head, "2027-01-02T00:00:00Z"))
         self.assertEqual(self.gate("owner-merge")[1]["result"], "refused")
+
+    def test_its_open_evidence_needs_his_approval_too(self):
+        self.approve(REPO, 7)
+        mine = (9, OTHER, "vadgr/1.14/item-1")
+        self.evidence((3, self.head, "vadgr/1.14/design"), (4, OTHER, "vadgr/1.14/item-2"), mine)
+        self.reviews(DOCS_REPO, 9)
+        got = self.gate("owner-merge")[1]
+        self.assertEqual((got["result"], f"{OTHER[:12]} of #9" in got["why"]), ("refused", True), got)
+        self.assertEqual(self.recorded()[-1]["waits"], [f"{DOCS_REPO}#9"])
+        self.approve(DOCS_REPO, 9)                                  # of another commit
+        self.assertEqual(self.gate("owner-merge")[1]["result"], "refused")
+        self.approve(DOCS_REPO, 9, commit=OTHER)
+        self.assertEqual(self.gate("owner-merge")[1]["result"], "pass")
+        self.assertNotIn("waits", self.recorded()[-1])
+
+    def test_it_names_every_pull_request_that_waits_for_him_at_once(self):
+        self.reviews(REPO, 7)
+        self.evidence((9, OTHER, "vadgr/1.14/item-1"))
+        self.reviews(DOCS_REPO, 9)
+        got = self.gate("owner-merge")[1]
+        self.assertTrue("of #7" in got["why"] and "of #9" in got["why"], got)
+        self.assertEqual(self.recorded()[-1]["waits"], [f"{REPO}#7", f"{DOCS_REPO}#9"])
+
+    def test_a_request_that_no_approval_would_help_names_none_that_waits(self):
+        self.pull["head"] = {"sha": self.head, "ref": "vadgr/1.13/item-1"}
+        self.evidence((9, OTHER, "vadgr/1.14/item-1"))
+        self.reviews(DOCS_REPO, 9)
+        got = self.gate("owner-merge")[1]
+        self.assertEqual((got["result"], "#7 is not on vadgr/1.14/item-1" in got["why"]), ("refused", True), got)
+        self.assertNotIn("waits", self.recorded()[-1])
+
+    def test_the_same_answer_is_recorded_once_a_day(self):
+        self.reviews(REPO, 7)
+        for _ in range(2):
+            self.assertEqual(self.gate("owner-merge")[1]["result"], "refused")
+        self.assertEqual(len(self.recorded()), 1)
+        self.approve(REPO, 7)
+        self.assertEqual(self.gate("owner-merge")[1]["result"], "pass")
+        self.assertEqual([r["result"] for r in self.recorded()], ["refused", "pass"])
+        self.reviews(DOCS_REPO, 3)
+        for _ in range(2):
+            self.assertEqual(self.gate("owner-design", pr="3")[1]["result"], "refused")
+        self.assertEqual(len(self.recorded()), 3)
+
+    def test_documents_that_cannot_be_read_decide_nothing(self):
+        self.approve(REPO, 7)
+        for row in ({"number": 9}, {"number": 9, "head": None}, {"head": {"sha": OTHER, "ref": "vadgr/1.14/item-1"}}):
+            self.api.answers[f"repos/{DOCS_REPO}/pulls?state=open&per_page=100&page=1"] = [row]
+            self.assertEqual(self.gate("owner-merge")[1]["result"], "error", row)
+        self.assertEqual(self.recorded(), [])
+
+    def test_documents_that_cannot_be_listed_decide_nothing(self):
+        self.approve(REPO, 7)
+        del self.api.answers[f"repos/{DOCS_REPO}/pulls?state=open&per_page=100&page=1"]
+        self.assertEqual(self.gate("owner-merge")[1]["result"], "error")
 
     def test_another_iterations_branch_is_refused(self):
         self.approve(REPO, 7)

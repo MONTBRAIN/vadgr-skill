@@ -17,9 +17,11 @@ from urllib.parse import quote
 from commands import expiry, probes
 from ledger.control import CEILING, ceiling_of
 from verify.control import RECORDED, settings  # noqa: F401  RECORDED is read by callers
+from verify.owners import Owners
 
 _API_TIMEOUT_S = 60
 _PAGE = 100
+_CODE_OWNERS = ".github/CODEOWNERS"
 _SCOPES = {"repo", "workflow"}
 _LOCK = ("creation", "update", "deletion")
 _PR_FLAGS = ("require_code_owner_review", "dismiss_stale_reviews_on_push", "require_last_push_approval")
@@ -179,16 +181,21 @@ def _tags(api: Api, repo: str, every: bool) -> list[str]:
     found, why = _rulesets(api, repo, "tag")
     if found is None:
         return [why]
-    wanted = {"~ALL"} if every else {"~ALL", "refs/tags/v*"}
-    types: set[str] = set()
+    whole, partly = [], []              # the patterns and the rule types, and the patterns that it leaves out
     for ruleset in found:
         conditions = ruleset.get("conditions")
         names = conditions.get("ref_name") if isinstance(conditions, dict) else None
-        if not isinstance(names, dict) or names.get("exclude") != [] or not isinstance(names.get("include"), list):
+        if not isinstance(names, dict) or not all(isinstance(names.get(k), list) for k in ("include", "exclude")):
             continue
-        if any(i in wanted for i in names["include"] if isinstance(i, str)):
-            types |= {r.get("type") for r in ruleset["rules"] if isinstance(r, dict)}
-    if set(_LOCK) <= types:
+        one = {i for i in names["include"] if isinstance(i, str)}, {r.get("type") for r in ruleset["rules"] if isinstance(r, dict)}
+        partly.append((*one, names["exclude"])) if names["exclude"] else whole.append(one)
+
+    def locked(pattern: str, more: list[tuple[set, set]]) -> bool:
+        return set(_LOCK) <= set().union(*(types for patterns, types in more if patterns & {"~ALL", pattern}))
+
+    # A ruleset that leaves a pattern out counts when that pattern has rules of its own, as the version tags have.
+    whole += [(patterns, types) for patterns, types, out in partly if all(isinstance(o, str) and locked(o, whole) for o in out)]
+    if locked("~ALL" if every else "refs/tags/v*", whole):
         return []
     return [f"{repo}: {'every tag' if every else 'a v* tag'} can be created, updated or deleted by a host"]
 
@@ -235,35 +242,36 @@ def _environments(api: Api, repo: str, branch: str) -> list[str]:
 
 # -- code owners and workflows -----------------------------------------------
 
-def _code_owners(api: Api, repo: str, owner: str, prefixes: tuple[str, ...]) -> list[str]:
+def _code_owners(api: Api, repo: str, owner: str, constants: dict) -> list[str]:
+    """The owner alone for each file that only the owner may change: the file itself, the workflows and the
+    code that the constants list. The verifying job reads the rest of what those run at each merge."""
     errors = api.get(f"repos/{repo}/codeowners/errors")
     if not errors.ok or not isinstance(errors.body, dict) or not isinstance(errors.body.get("errors"), list):
         return [f"{repo}: the code owners file cannot be checked ({errors.said})"]
     if errors.body["errors"]:
         return [f"{repo}: the code owners file has errors"]
-    answer = api.get(f"repos/{repo}/contents/.github/CODEOWNERS")
+    answer = api.get(f"repos/{repo}/contents/{_CODE_OWNERS}")
     text = _file_text(answer)
     if text is None:
-        return [f"{repo}: .github/CODEOWNERS cannot be read ({answer.said})"]
-    reasons, covered = [], set()
-    for line in text.splitlines():
-        parts = line.partition("#")[0].split()
-        if not parts:
-            continue
-        pattern, owners = parts[0], {o.lower() for o in parts[1:]}
-        # A later line wins over an earlier one, so every line must name the
-        # owner and nobody else.
-        if owners != {"@" + owner.lower()}:
-            reasons.append(f"{repo}: the code owners line for {pattern} does not name the owner alone")
-        elif pattern in ("*", "**", "/**"):
-            covered |= set(prefixes)
-        else:
-            covered.add(pattern.removesuffix("**").strip("/"))
-    reasons += [f"{repo}: code owners do not cover {p}/" for p in prefixes if p not in covered]
+        return [f"{repo}: {_CODE_OWNERS} cannot be read ({answer.said})"]
+    # As the verifying job finds the lists: by the name that the constants give the repository.
+    name = next((short for short, full in constants["repositories"].items() if full == repo), None)
+    if name is None:
+        return [f"{repo}: the constants on the control branch do not name it"]
+    found, alone = Owners.read({_CODE_OWNERS: text.encode()}), {"@" + owner.lower()}
+    reasons = [f"{repo}: the code owners line {why}" for _, why in found.refused]
+    reasons += [f"{repo}: the code owners line for {line.pattern} does not name the owner alone" for line in found.lines if line.owners != alone]
+    if not reasons:
+        paths = [_CODE_OWNERS, *constants["set_one_workflows"].get(name, []), *constants["set_one_code"].get(name, [])]
+        # A folder is covered when any file in it is, and any in a folder of it.
+        reasons += [f"{repo}: code owners do not cover {p}" for p in paths
+                    if any(found.of(p + x) != alone for x in (("any", "any/any") if p.endswith("/") else ("",)))]
     return reasons
 
 
 _BASE_CONTEXT = re.compile(r"\b(pull_request_target|workflow_run)\b")
+# With these the token of one workflow starts another one.
+_STARTS_ANOTHER = re.compile(r"\brepository_dispatch\b|(?<![\w-])actions['\"]?\s*:\s*['\"]?write\b|\bwrite-all\b")
 _HOST_EVENT = re.compile(r"\b(issue_comment|issues|discussion|discussion_comment|commit_comment|"
                          r"pull_request_review|pull_request_review_comment)\b")
 _NAMES_A_HEAD = re.compile(r"refs/pull|\bpull/|head\.(sha|ref)\b|\bhead_ref\b|\bpr checkout\b")
@@ -272,8 +280,9 @@ _MORE_THAN_READ = re.compile(r"\bwrite(-all)?\b|\bsecrets\b|\benvironment:")
 
 
 def _workflow_risk(text: str) -> bool:
-    text = "\n".join(re.sub(r"(^|\s)#.*$", "", line) for line in text.splitlines())
-    if _BASE_CONTEXT.search(text):
+    # A `#` after a quote can be part of a text, so that line is read whole.
+    text = "\n".join(re.sub(r"^([^'\"]*?)(?:^|\s)#.*$", r"\1", line) for line in text.splitlines())
+    if _BASE_CONTEXT.search(text) or _STARTS_ANOTHER.search(text):
         return True
     if not _HOST_EVENT.search(text) or not _NAMES_A_HEAD.search(text):
         return False
@@ -363,7 +372,9 @@ def _own_role(info: dict, repo: str, may_write: bool) -> list[str]:
     return reasons
 
 
-def check_repositories(api: Api, settings: dict, machine_account: str) -> list[str]:
+def check_repositories(api: Api, settings: dict, machine_account: str, constants: dict) -> list[str]:
+    if not {"repositories", "set_one_workflows", "set_one_code"} <= set(constants):
+        return ["the constants on the control branch cannot be read, so nobody knows what only the owner may change"]
     reasons = []
     docs, store, skill, owner = settings["docs"], settings["store"], settings["skill"], settings["owner"]
     for repo in [*settings["products"], skill, docs, store]:
@@ -380,11 +391,11 @@ def check_repositories(api: Api, settings: dict, machine_account: str) -> list[s
         reasons += _default_branch(api, repo, info["default_branch"])
         if repo == skill:
             # Held like a product, which the account reads and forks; it has no releases.
-            reasons += _code_owners(api, repo, owner, ("verify", "oracle", ".github"))
+            reasons += _code_owners(api, repo, owner, constants)
             reasons += _workflows(api, repo)
             continue
         reasons += _tags(api, repo, every=not product or repo.rpartition("/")[2].lower() == "vadgr-mobile")
-        reasons += _code_owners(api, repo, owner, (".github",) if product else ("scripts", ".github"))
+        reasons += _code_owners(api, repo, owner, constants)
         reasons += _workflows(api, repo)
         if product:
             continue

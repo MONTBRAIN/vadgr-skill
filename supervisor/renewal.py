@@ -73,12 +73,12 @@ class Renewal:
         """The whole windows for which the lease did not change, as this host saw without a gap."""
         return 0 if self._looked is None or self._monotonic() - self._looked > 2 * self.interval_s else self._observer.silent()
 
-    def may_claim(self) -> int | None:
-        """The fencing number of a lease that was silent for a full window. Never
-        this host's own lease: a claim compares only the fencing number, so a host
-        that was itself away must look again before it may say that another one is
-        silent. A canary waits for a second window, in which no proven host came,
-        and then it may claim the lease that it let go, too."""
+    def may_claim(self) -> tuple[int, int] | None:
+        """The place of a lease that was silent for a full window, as this host saw
+        it. Never this host's own lease: a host that was itself away must look again
+        before it may say that another one is silent. A canary waits for a second
+        window, in which no proven host came, and then it may claim the lease that
+        it let go, too."""
         if self._holds or self.silent() < (1 if self._canary() is None else 2):
             return None
-        return self.ledger.remote_lease().fencing_number
+        return self._observer.place()

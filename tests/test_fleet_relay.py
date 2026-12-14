@@ -8,6 +8,7 @@ import unittest
 from datetime import datetime, timezone
 from unittest import mock
 
+from tests.fake_github import RECORDED
 from tests.test_effects_kinds import FakeApi
 from tests.test_effects_run import DOCS, HOST, REPO, TokenCase
 
@@ -20,9 +21,7 @@ from supervisor.cycle import SAME
 
 OWNER = "TheOwner"
 SETTINGS = {"schema": 1, "owner": OWNER, "docs": DOCS, "store": "ORG/store", "skill": "ORG/skill", "products": [REPO],
-            "recorded": {k: "2026-12-01" for k in ("bypass_actors", "collaborators", "members_cannot_create",
-                                                    "fork_workflows_read_only", "store_actions_off", "secretless_trusts",
-                                                    "tailnet_copy_rule", "tailnet_host_policy", "agent_login_connectors_off")}}
+            "recorded": {k: "2026-12-01" for k in RECORDED}}
 OPEN = "pulls?state=open&sort=created&direction=desc&per_page=100&page=1"
 CLOSED = "pulls?state=closed&sort=updated&direction=desc&per_page=100&page=1"
 NOW = datetime(2027, 2, 1, tzinfo=timezone.utc)

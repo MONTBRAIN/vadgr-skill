@@ -89,6 +89,17 @@ class ClaimTests(RemoteCase):
             self.assertIs(c.push(), PushOutcome.LEASE_LOST)
         self.assertEqual(self.joined("probe").lease().holder, "vadgr-macos-01")
 
+    def test_a_holder_that_came_back_after_the_look_keeps_its_lease(self):
+        a, b = self.joined("vadgr-win-01"), self.joined("vadgr-macos-01")
+        seen = b.remote_lease()
+        self.assertTrue(L.write_renewal(a))
+        self.assertIs(a.push(), PushOutcome.PUSHED)
+        self.assertIs(L.claim(b, seen.fencing_number, seen.sequence), L.ClaimOutcome.LOST)
+        self.assertEqual(self.joined("probe").lease().holder, "vadgr-win-01")
+        now = b.remote_lease()
+        self.assertIs(L.claim(b, now.fencing_number, now.sequence), L.ClaimOutcome.CLAIMED)
+        self.assertIs(L.claim(b, now.fencing_number, now.sequence), L.ClaimOutcome.CLAIMED)        # its own, again
+
     def _merge_options_lose(self, options: str) -> None:
         self.joined("vadgr-win-01")
         b = self.joined("vadgr-macos-01")
@@ -500,6 +511,12 @@ class RenewAndConductorRecordTests(RemoteCase):
 
 
 class ClockTests(unittest.TestCase):
+    def test_an_observer_has_no_place_before_it_saw_a_lease(self):
+        obs = L.LeaseObserver(900, FakeClock().monotonic)
+        self.assertIsNone(obs.place())
+        obs.observe(Lease("vadgr-win-01", 1, 0, 900))
+        self.assertEqual(obs.place(), (1, 0))
+
     def test_observer_needs_a_full_window_of_silence(self):
         clock = FakeClock()
         obs = L.LeaseObserver(900, clock.monotonic)

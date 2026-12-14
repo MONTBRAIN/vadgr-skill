@@ -165,7 +165,7 @@ def gather(view) -> Status:
     # The soonest first, and what nobody could read last.
     ends.sort(key=lambda e: (e[0] is None, e[0] or 0))
     needs, phone = _phone_says(view, host_map, now)
-    needs += _waits(everything, works)
+    needs += _waits(everything, works) + _approvals(everything, works)
     # The brake of the newest record; "-" says the oracle has never computed one.
     ceiling, today = f"{ceiling_words(ceiling_of(view.control_text(CEILING)))}, {shown(newest(everything))}", now.strftime("%Y-%m-%d")
     return Status(view.halted(), hosts, view.control_problems() + needs + told.for_owner(everything, [h["host_id"] for h in host_map["hosts"]]) + [line for _, line in ends],
@@ -207,6 +207,24 @@ def _waits(records: list[Record], works: list[work.Work]) -> list[str]:
     name_of, gone = {w.item: item_words(w)[0] for w in works}, retired(records)
     return [f"{name_of.get(row.item, row.item)}{f' {row.cell}' if row.cell else ''}: {row.why}"
             for row in waiting.blocked(records) if row.owner and row.host not in gone]
+
+
+_APPROVALS = {"owner-design": "designed", "owner-merge": "ready"}        # each gate of the owner's approval, and its state
+
+
+def _approvals(records: list[Record], works: list[work.Work]) -> list[str]:
+    """The pull requests that the newest look of an item's holder found with no approval of the owner."""
+    looks = [r for r in records if r.kind == "gate" and not r.opaque and r.body.get("gate") in (*_APPROVALS,)]
+    found = []
+    for w in works:
+        said = next((r.body for r in reversed(looks) if (r.host, r.body.get("item")) == (w.host, w.item)), {})
+        waits = said.get("waits")
+        # The item keeps the head that its design had first, and the design gets new ones until it is approved.
+        head = w.head if w.state == "designed" else said.get("head")
+        if (said.get("epoch"), head, _APPROVALS.get(said.get("gate"))) == (w.epoch, w.head, w.state) \
+                and isinstance(waits, list) and waits and all(isinstance(one, str) for one in waits):
+            found.append(f"{item_words(w)[0]}: approve {', '.join(one.rpartition('/')[2] for one in waits)}")
+    return found
 
 
 def _machine_lines(hosts: list[HostStatus]) -> list[str]:

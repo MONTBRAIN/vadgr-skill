@@ -221,19 +221,26 @@ def design_held(it: Iteration, facts: Facts, record: Mode, schedule: dict[str, s
 
 # -- the item -------------------------------------------------------------------------------
 
+def _text(said: object) -> str | None:
+    return said if type(said) is str else None
+
+
 def _evidence_qualified(records: list, name: str, head: str) -> str | Finding:
-    """The qualified hash the item's cell records name on the item record's head: an evidence pull
-    request's own head is a documents commit, so no tree of it gives the hash. None or two is a guess."""
+    """The qualified hash the item's cell and gate records name on the item record's head: an evidence
+    pull request's own head is a documents commit, so no tree of it gives the hash. A commit that leaves
+    the hash as it was has no cell of its own, and its evidence gate names it. None or two is a guess."""
     named = set()
     for r in records:
+        if r.kind == "gate" and not r.opaque and r.body.get("item") == name and r.body.get("head") == head and "qualified" in r.body:
+            named.add(_text(r.body["qualified"]))
         if r.kind != "cell":
             continue
         if r.opaque or type(r.body.get("item")) is not str:
             return Finding("evidence", "unread", "a cell record cannot be read")
         if r.body["item"] == name and r.body.get("head") == head:
-            named.add(r.body.get("qualified"))
-    if len(named) != 1 or type(next(iter(named))) is not str:
-        return Finding("evidence", "unread", f"the cell records name {len(named)} qualified hashes on the item's head, not one")
+            named.add(_text(r.body.get("qualified")))
+    if len(named) != 1 or None in named:
+        return Finding("evidence", "unread", f"the records name {len(named)} qualified hashes on the item's head, not one")
     return named.pop()
 
 
@@ -248,7 +255,7 @@ def item_gates(pull: Pull, kind: tuple, records: list, files: dict[str, File], r
     """The gates of the item an item, patch or evidence pull request names. files is the head's
     manifest and committed the manifest of the evidence commit. For an item or a patch, rows are the
     head's `git ls-tree -r -z` rows and give the qualified hash. For an evidence pull request rows are
-    not read: its head is a documents commit, and the hash is the one the item's cell records name on
+    not read: its head is a documents commit, and the hash is the one the item's records name on
     the item record's head. products are the product repositories, one of which an evidence pull
     request's item must be of."""
     what, phase, number, name, _ = kind

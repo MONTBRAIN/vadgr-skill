@@ -8,6 +8,7 @@ from pathlib import Path
 
 from tests.support import RemoteCase, git
 
+from ledger import gitcmd
 from ledger.records import Record
 from ledger.store import PushOutcome
 from supervisor import snapshot as SN
@@ -296,6 +297,79 @@ class RunTests(RunCase):
     def test_nothing_stores_nothing(self):
         self.assertEqual(self.snapshots().run(self.wt).kind, "nothing")
         self.assertEqual((self.refs(), self.records(), self.scanned), ({}, [], []))
+
+    def test_work_that_did_not_change_is_stored_once(self):
+        """An item can wait for days with its commit pushed and its worktree still."""
+        self.write("changed.txt", "v1")
+        self.assertEqual(self.snapshots().run(self.wt).kind, "stored")
+        there = self.refs(), self.records()
+        self.now += timedelta(hours=1)
+        s = self.snapshots()
+        self.assertEqual((s.due([self.wt]), s.run(self.wt).kind), ([self.wt], "nothing"))
+        self.assertEqual((self.refs(), self.records()), there)
+        self.assertEqual(s.due([self.wt]), [])                  # the next look is after the interval
+        git(self.path, "commit", "-q", "--allow-empty", "-m", "the same files on another commit")
+        self.assertEqual(s.run(self.wt).kind, "stored")
+        self.write("changed.txt", "v2")
+        self.assertEqual(s.run(self.wt).kind, "stored")
+
+    def test_work_that_did_not_change_is_stored_after_a_store_that_refused_it(self):
+        self.write("changed.txt", "v1")
+        s = self.snapshots()
+        s.run(self.wt)
+        self.write("changed.txt", "v2")
+        self.refuse(True)
+        self.assertEqual([s.run(self.wt).kind for _ in range(2)], ["store", "store"])
+        self.refuse(False)
+        self.assertEqual(s.run(self.wt).kind, "stored")
+
+    def test_the_same_work_is_stored_again_when_a_resume_would_not_find_it(self):
+        self.write("changed.txt", "v1")
+        s = self.snapshots()
+        s.run(self.wt)
+        head = git(self.path, "rev-parse", "HEAD").stdout.strip()
+
+        def lost():
+            for name in self.refs():
+                git(self.store, "update-ref", "-d", name)
+
+        def replaced():                                         # any host can write a ref
+            for name in self.refs():
+                git(self.path, "push", "-q", self.store.as_uri(), f"+{head}:{name}")
+
+        def a_newer_one_is_there():                             # its push landed, and the answer was lost
+            real = gitcmd.run
+
+            def run(cwd, *args, **kw):
+                got = real(cwd, *args, **kw)
+                if args[0] == "push" and args[-1].startswith("+") and "/wip/" in args[-1]:
+                    raise gitcmd.GitError(args, None, "timed out")
+                return got
+            self.write("changed.txt", "v2")
+            with mock.patch("supervisor.snapshot.gitcmd.run", run):
+                self.assertEqual(s.run(self.wt).kind, "error")
+            self.write("changed.txt", "v1")
+
+        for spoil in (lost, replaced, a_newer_one_is_there):
+            spoil()
+            self.now += timedelta(hours=1)
+            got = s.run(self.wt)
+            found = newest(self.ledger.records(HOST), self.refs(), self.wt, HOST)
+            self.assertEqual((got.kind, found and found[0]), ("stored", got.commit), spoil.__name__)
+            self.assertEqual(git(self.path, "show", f"{got.commit}:changed.txt").stdout, "v1")
+            self.assertEqual(s.run(self.wt).kind, "nothing")
+
+    def test_a_store_that_cannot_be_asked_is_told_and_waits(self):
+        self.write("changed.txt", "v1")
+        s = self.snapshots()
+        s.run(self.wt)
+        self.now += timedelta(hours=1)
+        self.store.rename(self.tmp / "away.git")
+        self.assertEqual((s.run(self.wt).kind, s.due([self.wt])), ("store", []))
+        self.now += timedelta(hours=1)
+        self.assertEqual([key for key, _ in s.failing([self.wt])], [self.wt.key])
+        (self.tmp / "away.git").rename(self.store)
+        self.assertEqual((s.run(self.wt).kind, s.failing([self.wt])), ("nothing", []))
 
     def test_the_order_of_run(self):
         self.write("changed.txt", "new")

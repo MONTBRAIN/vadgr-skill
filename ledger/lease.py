@@ -29,10 +29,11 @@ class RenewOutcome(enum.Enum):
     UNEXPECTED_CONFLICT = "unexpected-conflict"
 
 
-def prepare_claim(ledger: Ledger, expected_fencing: int) -> bool:
+def prepare_claim(ledger: Ledger, expected_fencing: int, sequence: int | None = None) -> bool:
     """Fetch, bring the local branch to the remote, and commit a claim on
     the fencing number the caller judged expired. False when the lease has
-    moved since, which is a lost claim."""
+    moved since, which is a lost claim: with a sequence, also by a renewal
+    of a holder that came back."""
     with ledger.lock:
         ledger.fetch()
         decided = ledger.merge_remote()
@@ -43,17 +44,17 @@ def prepare_claim(ledger: Ledger, expected_fencing: int) -> bool:
         current = ledger.lease()
         if (current.holder, current.fencing_number) == (ledger.host_id, expected_fencing + 1):
             return True                     # its own claim, local or landed: the push answers
-        if current.fencing_number != expected_fencing:
+        if current.fencing_number != expected_fencing or sequence not in (None, current.sequence):
             return False
         ledger.write_lease(current.next_claim(ledger.host_id))
         ledger.commit([LEASE_FILE], f"lease: claim {expected_fencing + 1} by {ledger.host_id}")
         return True
 
 
-def claim(ledger: Ledger, expected_fencing: int) -> ClaimOutcome:
+def claim(ledger: Ledger, expected_fencing: int, sequence: int | None = None) -> ClaimOutcome:
     with ledger.lock:
         try:
-            if not prepare_claim(ledger, expected_fencing):
+            if not prepare_claim(ledger, expected_fencing, sequence):
                 return ClaimOutcome.LOST
         except LedgerConflict:
             return ClaimOutcome.UNEXPECTED_CONFLICT
@@ -140,6 +141,10 @@ class LeaseObserver:
     def silent(self) -> int:
         """How many whole windows passed with no change."""
         return 0 if self._seen is None else int((self._monotonic() - self._since) / self.window)
+
+    def place(self) -> tuple[int, int] | None:
+        """The fencing number and the sequence that the silence is of."""
+        return None if self._seen is None else self._seen[1:3]
 
     def expired(self) -> bool:
         return self.silent() >= 1
