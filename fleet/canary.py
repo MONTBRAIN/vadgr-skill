@@ -76,7 +76,7 @@ class Binder:
         rows = [h["host_id"] for h in (self._view.host_map() or {"hosts": []})["hosts"]]
         me = self._ledger.host_id
         if any(h != me and (h not in verdicts or verdicts[h].name == "unknown") for h in rows if h not in retired(records)):
-            return None                  # who is well is not known yet
+            return SAME                  # who is well is not known yet
         now = self._date()
         if now is None:
             return "no host is bound to the newest skill commit: GitHub gives no time"

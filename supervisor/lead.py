@@ -7,6 +7,7 @@ from typing import Callable
 
 from ledger.store import Ledger
 from supervisor import ticks
+from supervisor.cycle import SAME
 from supervisor.progress import Facts
 from supervisor.renewal import Renewal
 from supervisor.state import State
@@ -54,6 +55,8 @@ class Lead:
         got = self._renewal.step(self.facts())
         self._state.write(LEASE, {"schema": 1, "boot": self._boot(), "mono": self._monotonic(),
                                   "holds": self.holds(), "claimable": self._renewal.may_claim()})
+        if got.kind == "waiting":
+            return SAME
         return f"the lease: {got.kind} {got.why}".strip() if got.kind in ("unreachable", "conflict", "pending") else None
 
 

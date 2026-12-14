@@ -104,9 +104,10 @@ def main(evidence: Path) -> int:
         three = w.until(lambda: all(told(n) == ["set"] for n in ("control", "snapshots", "expiry-agent-login")), 240)
         short, whole = screen(), screen(HOST)
         cell("E2E-TD2 three things are wrong", "the screen names the control file at once, and after the stale limit the ledger has one "
-             "`set` for each of the three; the screen counts them in one line and the host's own shows each with its reason",
+             "`set` for each of the three; the screen counts them in one line, with `hosted`, as this world has no settings, "
+             "and the host's own shows each with its reason",
              {"at_once": now, "screen": short, "host": heads(whole)}, three and has(now, "NEEDS YOU: 1", "constants.json: stale_limits is")
-             and count(short) >= 3 and has(whole, "control ", "snapshots ", "expiry-agent-login "))
+             and count(short) == 4 and has(whole, "control ", "snapshots ", "expiry-agent-login "))
 
         book = w.bin / "sessions.json"
         rows = w.sessions()
@@ -121,7 +122,7 @@ def main(evidence: Path) -> int:
         dead = w.until(lambda: bool(ends()), 120)
         whole = screen(HOST)
         cell("E2E-TD3 a session dies before its first tick", "the ledger has its end, and the host's own screen shows it",
-             {"ends": ends(), "host": heads(whole)}, dead and ends()[0]["kind"] != "planned" and has(whole, "last end "))
+             {"ends": ends(), "host": heads(whole)}, dead and ends()[0]["kind"] != "planned" and ends()[0]["ticks"] == 0 and has(whole, "last end "))
 
         one = w.holder()
         killed = machine.end(one, w.platform)
@@ -133,7 +134,7 @@ def main(evidence: Path) -> int:
         cell("E2E-TD4 a restart", "another supervisor clears what ended meanwhile, and says nothing a second time",
              {"killed": killed, "resume": again, "control": told("control"), "snapshots": told("snapshots"),
               "login": told("expiry-agent-login"), "screen": screen()},
-             killed and w.holder() != one and cleared and not second and count(screen()) >= 2)
+             killed and w.holder() != one and cleared and not second and count(screen()) == 3)
 
         compared(State(w.home), "docs/item-1/feat/item-1/1", [])       # as the resume of that worktree does
         refuses.unlink()

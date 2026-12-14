@@ -263,10 +263,8 @@ class BinderTests(SkillCase):
         self.assertEqual([h for _, h in self.bound()], [LINUX, MAC])
 
     def test_when_it_does_nothing(self):
-        self.verdicts = of(wsl="unknown")
-        self.assertIsNone(self.bind())
-        self.verdicts = {k: v for k, v in of().items() if k != MAC}
-        self.assertIsNone(self.bind())
+        for self.verdicts in (of(wsl="unknown"), {k: v for k, v in of().items() if k != MAC}):
+            self.assertIs(self.bind(), SAME)         # it could not judge, so what was wrong still is
         self.verdicts, self.holds = of(), False
         self.assertIsNone(self.bind())
         self.holds = True

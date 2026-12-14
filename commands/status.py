@@ -150,8 +150,9 @@ def gather(view) -> Status:
         records = view.records(h["host_id"])
         state, reason = _setup(records)
         stops_of[h["host_id"]], spent_of[h["host_id"]] = _stops(h["host_id"], records, now), _spent(records)
-        told_of[h["host_id"]] = [] if h["host_id"] in gone else [_told(r, now) for r in told.shown(records, now)]
-        end_of.update({h["host_id"]: _told(r, now) for r in records if r.kind == "session-end" and not r.opaque})
+        if h["host_id"] not in gone:
+            told_of[h["host_id"]] = [_told(r, now) for r in told.shown(records, now)]
+            end_of.update({h["host_id"]: _told(r, now) for r in records if r.kind == "session-end" and not r.opaque})
         ends += [(days, f"{screen.short(h['host_id'])} {name} {_end_text(days)}")
                  for name, days in _ends(records, view.expiry_lead_s(), now)]
         how = (work.word(everything, h["host_id"], holder, now, constants), _does(h["host_id"], works, owed)) \
@@ -180,7 +181,7 @@ def _told_line(told_of: dict[str, list[dict]]) -> list[str]:
     rows = [(t, host) for host, rows in told_of.items() for t in rows]
     if not rows:
         return []
-    t, host = min(rows, key=lambda row: (not row[0]["lasts"], (row[0]["age_s"] or 0) * (-1 if row[0]["lasts"] else 1)))
+    t, host = min(rows, key=lambda row: (row[0]["age_s"] or 0) * (-1 if row[0]["lasts"] else 1))
     return [f"reports: {len(rows)}, {screen.short(host)} {told_head(t)}"]
 
 

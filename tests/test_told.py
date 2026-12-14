@@ -27,7 +27,7 @@ class ToldTests(unittest.TestCase):
         self.assertEqual(shown(old, ended, row("snapshots", 5, state="set")), ["snapshots"])
 
     def test_a_report_of_one_time_is_shown_for_a_day_and_lasts_never(self):
-        self.assertEqual(shown(row("canary-bad", 86399)), ["canary-bad"])
+        self.assertEqual(shown(row("canary-bad", 86400)), ["canary-bad"])
         self.assertEqual(shown(row("canary-bad", 86401)), [])
         self.assertEqual(T.lasting([row("canary-bad")]), {})
 
@@ -45,7 +45,7 @@ class ToldTests(unittest.TestCase):
 
     def test_the_line_for_the_owner_is_the_newest_of_a_conductor_that_the_map_names(self):
         def said(host, lines, lease):
-            return Record(id=f"{host}{lease}", host=host, kind="judgement", at="", body={"what": "needs-you", "lines": lines, "lease": lease})
+            return Record(id=f"{9 - lease[0]}", host=host, kind="judgement", at="", body={"what": "needs-you", "lines": lines, "lease": lease})
         rows = [said("host-a", ["old"], [1, 1]), said("host-b", ["new", 5], [2, 1]), said("stranger", ["bad"], [3, 1])]
         self.assertEqual(T.for_owner(rows, ["host-a", "host-b"]), ["new"])
         self.assertEqual(T.for_owner([said("host-a", "text", [1, 1])], ["host-a"]), [])

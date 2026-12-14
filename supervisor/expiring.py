@@ -33,8 +33,8 @@ class Expiring:
         at = self._monotonic()
         if self._last is not None and at - self._last < self.interval_s:
             return
-        self._last, before = at, expiry.newest(self._ledger)
-        expiry.record(self._ledger, [self._kept(e, expiry.date_of(before.get(e.name))) for e in self._read()])
+        self._last, self._dates = at, expiry.newest(self._ledger)
+        expiry.record(self._ledger, [self._kept(e, expiry.date_of(self._dates.get(e.name))) for e in self._read()])
         self._dates = expiry.newest(self._ledger)
 
     @staticmethod

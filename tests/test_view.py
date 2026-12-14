@@ -168,6 +168,7 @@ class ControlProblemTests(ViewCase):
         bad = full_constants(surprise=1)
         bad.pop("daily_spend_usd_per_host")
         (line,) = self.problems({"constants.json": json.dumps(bad)})
+        self.assertEqual(line.count("constants.json"), 1, line)
         self.assertTrue(line.startswith("constants.json: "), line)
         self.assertIn("surprise", line)
         self.assertIn("daily_spend_usd_per_host", line)

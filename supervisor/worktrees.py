@@ -77,10 +77,10 @@ def snapshot_chore(home: Path, snapshots: Snapshots, listed: Callable[[str], boo
                 got = snapshots.run(w)
                 if got.kind not in ("stored", "nothing"):
                     said[w.key] = f"{got.kind} {got.why}".strip()
-        for key, why in snapshots.failing(mine):      # between two attempts too
-            said.setdefault(key, why)
+        failing = dict(snapshots.failing(every))      # between two attempts too
+        said = {**{w.key: failing[w.key] for w in mine if w.key in failing}, **said}
         # Nobody looks at one that waits: what was wrong with it still is.
-        return "; ".join(f"{key}: {why}" for key, why in said.items()) or (SAME if snapshots.failing(every) else None)
+        return "; ".join(f"{key}: {why}" for key, why in said.items()) or (SAME if failing else None)
     return chore
 
 

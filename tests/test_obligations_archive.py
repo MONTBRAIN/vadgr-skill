@@ -173,21 +173,21 @@ class FetchTests(ArchiveCase):
         self.assertEqual(self.fetch()[1]["result"], "error")
         self.assertEqual([r for r in self.linux.open() if r["what"] == "wsl-archive"], [])
 
-    def test_a_builder_that_is_dead_or_gone_owes_it_to_the_next_one(self):
-        def dead():
-            L.conductor_record(self.mine, "first-dead", {"host": LINUX, "state": "open", "date": "2026-12-13T00:00:00Z", "why": "", "ticks": 0, "by": HOST})
+    def lost(self, how, record):
+        self.build()
+        self.answer, self.there = "connection timed out", None
+        self.fetch()
+        self.assertEqual(self.rebuilds(), [])
+        record()
+        got = self.fetch()[1]
+        self.assertEqual((got["result"], how in got["why"], len(self.rebuilds())), ("error", True, 1), got)
 
-        for name, lost in (("dead", dead), ("retired", lambda: (support.retirement(self.mine, LINUX), self.mine.push()))):
-            with self.subTest(name):
-                self.build()
-                self.answer, self.there = "connection timed out", None
-                self.fetch()
-                self.assertEqual(self.rebuilds(), [])
-                lost()
-                got = self.fetch()[1]
-                self.assertEqual((got["result"], name in got["why"]), ("error", True), got)
-                self.assertEqual(len(self.rebuilds()), 1)
-                self.answer, self.there = None, True
+    def test_a_dead_builder_owes_it_to_the_next_one(self):
+        self.lost("dead", lambda: L.conductor_record(self.mine, "first-dead", {
+            "host": LINUX, "state": "open", "date": "2026-12-13T00:00:00Z", "why": "", "ticks": 0, "by": HOST}))
+
+    def test_a_retired_builder_owes_it_to_the_next_one(self):
+        self.lost("retired", lambda: (support.retirement(self.mine, LINUX), self.mine.push()))
 
     def test_a_builder_off_the_host_map_owes_it_to_the_next_one(self):
         self.build()

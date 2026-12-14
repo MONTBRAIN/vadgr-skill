@@ -102,6 +102,7 @@ class Pin:
         self._records, self._fencing, self._date = records, fencing, date
         self.interval_s, self._monotonic = interval_s, monotonic
         self._fetched: float | None = None
+        self._unread: str | None = None                  # why the newest fetch failed
         self._failed: tuple[str, str] | None = None      # a copy that could not be built or started, until the next fetch
 
     def step(self) -> str | None:
@@ -115,8 +116,8 @@ class Pin:
         now = self._monotonic()
         if self._fetched is None or now - self._fetched >= self.interval_s or pin not in (None, pairs.installed, pairs.refused):
             self._fetched, self._failed = now, None
-            why = self._clone.fetch()
-            said += [why] if why else []
+            self._unread = self._clone.fetch()
+        said += [self._unread] if self._unread else []
         if pin is not None and pin == pairs.refused:
             said.append(f"the pin {pin[:12]} is refused: this host came back from it")
         records = self._records()

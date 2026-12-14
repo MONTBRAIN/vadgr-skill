@@ -81,7 +81,7 @@ from supervisor.scan import Scanner  # noqa: E402
 from supervisor.lead import Lead  # noqa: E402
 from supervisor.renewal import Renewal  # noqa: E402
 from supervisor.sessions import MAIN_TOKEN, Sessions  # noqa: E402
-from supervisor.snapshot import Snapshots  # noqa: E402
+from supervisor.snapshot import Snapshots, SnapshotError  # noqa: E402
 from supervisor.spend import Spend, github_day, github_time  # noqa: E402
 from supervisor.starts import Backoff, Ending, Starts  # noqa: E402
 from supervisor.state import State  # noqa: E402
@@ -163,6 +163,7 @@ class Teller:
         self._ledger, self._runner, self._home_repo, self._now, self._owner = ledger, runner, home_repo, now, owner
         self._lasting: dict[str, str] | None = None     # each condition with no end yet, and the day of its record
         self._untold: dict[str, str] = {}        # of those of one time: recorded, and no issue yet. A caller tries again
+        self._first: dict[str, str] = {}         # the day of the first try of each that is not told in full yet
 
     def _days(self) -> dict[str, str]:
         if self._lasting is None:
@@ -174,18 +175,21 @@ class Teller:
 
     def __call__(self, condition: str, why: str, lasts: bool = False) -> None:
         days = self._days() if lasts else self._untold
-        day = days.get(condition) or f"{self._now():%Y-%m-%d}"
+        day = days.get(condition) or self._first.setdefault(condition, f"{self._now():%Y-%m-%d}")
+        failed = None
         try:
             if condition not in days:
                 self._ledger.append(told.KIND, {"condition": condition, "why": why, **({"state": told.SET} if lasts else {})})
                 days[condition] = day
                 self._ledger.push()
-        except (gitcmd.GitError, OSError):
-            if self._runner is None:
-                raise
+        except (gitcmd.GitError, OSError) as exc:
+            failed = exc
         if self._runner is not None:
             issue(self._runner, self._ledger.host_id, self._home_repo, self._owner(), condition, why, day)
+        if failed is not None and (self._runner is None or (lasts and condition not in days)):
+            raise failed                     # with no record there is nothing that could end
         self._untold.pop(condition, None)
+        self._first.pop(condition, None)
 
     def over(self, condition: str) -> None:
         self._ledger.append(told.KIND, {"condition": condition, "why": "", "state": told.CLEARED})
@@ -211,7 +215,10 @@ def _recorder(ledger: Ledger) -> Callable[[str, dict], None]:
 
 def _snapshots(home: Path, host_id: str, config: Config, ledger: Ledger, view: LedgerView, values: dict) -> Snapshots:
     def holds(worktree) -> bool:
-        return refreshed(view) is None and worktrees.holds(view, host_id, worktree.item, worktree.epoch)
+        why = refreshed(view)
+        if why is not None:              # which says nothing about the epoch
+            raise SnapshotError(f"the ledger cannot be reached: {why}")
+        return worktrees.holds(view, host_id, worktree.item, worktree.epoch)
 
     return Snapshots(home, ledger, config.store_url, host_id, scan=Scanner(home), holds=holds,
                      interval_s=values["wip_snapshot_interval_s"])

@@ -11,7 +11,7 @@ from tests.support import RemoteCase, git
 from ledger.records import Record
 from ledger.store import PushOutcome
 from supervisor import snapshot as SN
-from supervisor.snapshot import Snapshots, Worktree, newest, ref, take
+from supervisor.snapshot import Outcome, SnapshotError, Snapshots, Worktree, newest, ref, take
 
 HOST = "vadgr-win-01"
 
@@ -475,6 +475,20 @@ class DueTests(RunCase):
         self.refuse(False)
         self.assertEqual(s.run(self.wt).kind, "stored")
         self.assertEqual(s.failing([self.wt]), [])
+
+    def test_a_ledger_that_cannot_be_reached_is_no_lost_epoch(self):
+        def away(worktree):
+            raise SnapshotError("the ledger cannot be reached")
+        s = self.snapshots()
+        self.write("changed.txt", "v1")
+        self.refuse(True)
+        s.run(self.wt)
+        for later in (1800, 3600):
+            self.now = self.NOW + timedelta(seconds=later)
+            with mock.patch.object(s, "_holds", away):
+                self.assertEqual(s.run(self.wt), Outcome("error", "the ledger cannot be reached"))
+            ((_, why),) = s.failing([self.wt])
+            self.assertIn("store", why)
 
     def test_the_newest_reason_counts_and_the_first_time(self):
         s = self.snapshots()

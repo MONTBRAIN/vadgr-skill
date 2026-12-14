@@ -38,6 +38,8 @@ from supervisor.loop import Supervisor, holder_alive
 from supervisor.preflight import Inputs
 from supervisor.exits import ExitRecord
 from supervisor.starts import Ending, Starts
+from supervisor.config import read_config
+from supervisor.snapshot import Worktree
 from supervisor.state import State
 
 HOST = "vadgr-win-01"
@@ -337,6 +339,33 @@ class RunTests(HostCase):
         with mock.patch.object(P, "Cycle", cycle):
             self.run_it(seen)
         self.assertEqual(len(self.fake.sessions), 1)      # with the same session all the time
+
+    def test_what_goes_wrong_is_told_and_ends_and_an_end_of_a_session_is_a_record(self):
+        constants = {**full_constants(), "supervisor_cycle_s": 1, "heartbeat_period_s": 1, "stale_limit_s": 2}
+        self.owner_writes("constants.json", json.dumps(constants), "one second")
+        self.owner_writes("authority/ceiling.json", "{", "torn")
+        self.mine.append("escalation", {"condition": "of-another-skill", "why": "w", "state": "set"})
+        self.mine.push()
+        done = []
+
+        def rows(kind):
+            return [r.body for r in self.remote_kinds() if r.kind == kind]
+
+        def states(condition):
+            return [b["state"] for b in rows("escalation") if b["condition"] == condition]
+
+        def seen():
+            if self.fake.sessions and not done:
+                self.fake.sessions[0].running, self.fake.sessions[0].state = False, "failed"
+                done.append(1)
+            if states("control") == ["set"] and len(done) == 1:
+                self.owner_writes("authority/ceiling.json", None, "gone")
+                done.append(2)
+            return bool(rows("session-end")) and states("control") == states("of-another-skill") == ["set", "cleared"]
+
+        self.run_it(seen, lambda: f"{rows('escalation')} {rows('session-end')}")
+        self.assertIn("authority/ceiling.json", rows("escalation")[1]["why"] + rows("escalation")[2]["why"])
+        self.assertNotEqual(rows("session-end")[0]["kind"], "planned")
 
     def test_new_constants_reach_everything_that_was_built_with_the_old_ones(self):
         made, views, names = {}, [], ("Snapshots", "Renewal", "HolderClock", "LeaseObserver", "Children", "Stuck", "Handover", "Heartbeat", "Watch", "Fleet", "Wake", "Relay", "Expiring", "ledger_of", "LedgerView")
@@ -641,6 +670,14 @@ class RunTests(HostCase):
         write("c", "it came back")
         self.assertEqual(whys(), ["61 s", "it came back"])
 
+    def test_a_snapshot_tells_a_ledger_that_is_away_from_an_epoch_that_is_lost(self):
+        view = LedgerView(self.home / "ledger")
+        snaps = P._snapshots(self.home, HOST, read_config(self.home), self.mine, view, full_constants())
+        tree = Worktree(self.tmp, "docs", "item-1", "b", 1)
+        self.assertEqual(snaps.run(tree).kind, "epoch")
+        self.remote.rename(self.tmp / "away.git")
+        self.assertEqual(snaps.run(tree).kind, "error")
+
     def test_one_that_lasts_is_one_record_and_one_issue_until_its_end(self):
         states, keys = ["refused", "done", "done", "done", "done"], []
 
@@ -672,6 +709,29 @@ class RunTests(HostCase):
         self.assertEqual((rows()[-1], len(set(keys))), (("snapshots", "set"), 2))
         write("canary-bad", "once")
         self.assertEqual((rows()[-1], write.lasting()), (("canary-bad", None), {"snapshots"}))
+
+    def test_one_that_lasts_is_tried_again_until_it_is_recorded(self):
+        keys = []
+
+        class Runner:
+            def perform(self, kind, fields, *a):
+                keys.append(key(kind, fields))
+                return Result("done", "", "k")
+        day = [datetime.now(timezone.utc)]
+        write = P.Teller(self.mine, Runner(), "ORG/docs", lambda: day[0])
+        with mock.patch.object(self.mine, "append", side_effect=OSError("disk")), self.assertRaises(OSError):
+            write("snapshots", "w", True)
+        self.assertEqual((len(keys), write.lasting()), (1, set()))          # the owner knows, and status does not
+        day[0] += timedelta(days=1)
+        write("snapshots", "w", True)
+        self.assertEqual((len(set(keys)), write.lasting()), (1, {"snapshots"}))
+        with mock.patch.object(self.mine, "push", side_effect=OSError("offline")):
+            write("pin", "w", True)                                        # a chore pushes what is pending
+        self.assertEqual(write.lasting(), {"snapshots", "pin"})
+        day[0] += timedelta(days=1)
+        write.over("snapshots")
+        write("snapshots", "again", True)
+        self.assertNotEqual(keys[-1], keys[0])
 
     def test_an_end_is_kept_when_it_cannot_be_pushed_and_tried_again_when_it_cannot_be_written(self):
         write = P.Teller(self.mine, None, "", lambda: datetime.now(timezone.utc))

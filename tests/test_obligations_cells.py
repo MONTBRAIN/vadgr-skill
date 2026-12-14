@@ -236,7 +236,7 @@ class EveryTests(GateCase):
     def test_a_platform_that_no_host_has_any_more_is_named(self):
         self.all(skip={("macos", "CU")})
         self.assertNotIn("no host", self.gate("every-platform")["why"])
-        for lines, want in ((["no host for macos: item-1", "no host for linux: item-2", "no host for wsl: item-1"], "; no host for wsl, macos"),
+        for lines, want in ((["no host for macos: item-1", "no host for linux: item-2", "no host for wsl: item-1"], "; no host for macos, wsl"),
                             (["machine m2 is gone"], "CU")):
             L.conductor_record(self.mine, "judgement", {"what": "needs-you", "lines": lines})
             self.assertTrue(self.gate("every-platform")["why"].endswith(want), self.gate("every-platform")["why"])

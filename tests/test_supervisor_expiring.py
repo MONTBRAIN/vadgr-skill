@@ -1,5 +1,6 @@
 import unittest
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 
 from tests.support import RemoteCase
 
@@ -71,6 +72,18 @@ class ExpiringTests(RemoteCase):
         self.assertEqual((self.step(), len(self.dates())), (told, 1))
         self.watch = self.new()                              # nor over a restart
         self.assertEqual((self.step(), len(self.dates())), (told, 1))
+
+    def test_a_look_that_fails_ends_no_condition(self):
+        self.found["GitHub token"] = 10
+        told = self.step()
+        for what in ("read", "append"):
+            watch = self.watch = self.new()                  # it knows no date yet
+            broken = mock.patch.object(watch, "_read", side_effect=OSError("x")) if what == "read" else \
+                mock.patch.object(self.mine, "append", side_effect=OSError("disk"))
+            self.found["agent login"] += 5                   # so there is something to record
+            with broken, self.assertRaises(OSError):
+                watch.of("GitHub token")()
+            self.assertEqual(self.step(60), told, what)
 
     def test_one_that_nobody_ever_read_is_unknown_and_no_condition(self):
         self.found["tailnet key"] = "?"

@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 from tests.control_support import VERSION_ONE, ControlCase, host, host_map
@@ -112,8 +113,11 @@ class ToldTests(unittest.TestCase):
 
     def test_a_retired_host_shows_none(self):
         gone = record("vadgr-win-01", "retirement", 5, {"host": "vadgr-macos-01", "reason": "x", "by": "owner"})
-        view = FakeView(records={"vadgr-win-01": [gone], "vadgr-macos-01": [self.told("vadgr-macos-01", "snapshots", 60, state="set")]})
+        view = FakeView(records={"vadgr-win-01": [gone], "vadgr-macos-01": [
+            self.told("vadgr-macos-01", "snapshots", 60, state="set"),
+            record("vadgr-macos-01", "session-end", 60, {"kind": "failed", "why": "w", "code": 7, "reason": "", "ticks": 0})]})
         self.assertFalse([line for line in lines(view) if line.startswith("reports")])
+        self.assertNotIn("last end", " ".join(named_thing(view, S.gather(view), "macos-01").lines))
 
     def test_a_long_reason_is_cut_on_the_screen_and_whole_in_the_facts(self):
         rows = [self.told("vadgr-win-01", f"c{n}", 60, "y" * n, state="set") for n in (100, 101)]
@@ -127,6 +131,7 @@ class ToldTests(unittest.TestCase):
         rows = [self.told("vadgr-win-01", f"c{n}", 600 - n, "y" * 50, state="set") for n in range(5)]
         rows += [record("vadgr-win-01", "session-end", age, {"kind": "failed", "why": why, "code": 7, "reason": "no login", "ticks": 0})
                  for age, why in ((9000, "another"), (7200, "no first tick"))]
+        rows.append(replace(rows[-1], body={"line": "torn"}, opaque=True))
         view = FakeView(records={"vadgr-win-01": rows, "vadgr-macos-01": [self.told("vadgr-macos-01", "other", 60, state="set")]})
         got = named_thing(view, S.gather(view), "win-01")
         said = "".join(got.lines)
@@ -141,6 +146,11 @@ class ControlShownTests(unittest.TestCase):
         view = FakeView(problems=["constants.json: canary_ticks is missing"])
         out = lines(view)
         self.assertEqual(out[:2], ["NEEDS YOU: 1", "constants.json: canary_ticks is missing"])
+
+    def test_it_comes_before_what_a_host_needs(self):
+        rows = [record("vadgr-macos-01", "phone", 60, {"reachable": False, "why": "no cable"})]
+        out = lines(FakeView(records={"vadgr-macos-01": rows}, problems=["constants.json: x"]))
+        self.assertEqual(out[:3], ["NEEDS YOU: 2", "constants.json: x", "phone: no cable 1m"])
 
     def test_also_with_no_valid_host_map(self):
         out = lines(FakeView(hosts=None, problems=["hosts.json: it is gone"]))
