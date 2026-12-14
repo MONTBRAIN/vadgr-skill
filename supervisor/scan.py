@@ -63,6 +63,11 @@ def read_blobs(path: Path, blobs: list[str]) -> list[bytes]:
     return out
 
 
+# For `git rev-list`. Under `refs/vadgr-work` is only what was fetched from a remote: the upstream has commits that a
+# fork may not have yet. What comes back from a damaged clone or from the store is elsewhere, so it is scanned again.
+NOT_ON_A_REMOTE = ("--not", "--remotes", "--glob=refs/vadgr-work/*")
+
+
 class Scanner:
     def __init__(self, home: Path):
         self._home = Path(home)
@@ -88,9 +93,7 @@ class Scanner:
     def __call__(self, path: Path, parent: str, commit: str) -> str | None:
         """What the commit adds to its parent, and what each commit before it adds that no
         remote has: those travel with it."""
-        before = gitcmd.run(Path(path), "rev-list", "--parents", parent, "--not", "--remotes",
-                            # What was fetched from the upstream, which a fork may not have yet.
-                            "--glob=refs/vadgr-work/*", timeout=_TIMEOUT_S).stdout.splitlines()
+        before = gitcmd.run(Path(path), "rev-list", "--parents", parent, *NOT_ON_A_REMOTE, timeout=_TIMEOUT_S).stdout.splitlines()
         pairs = [(parent, commit)] if parent != commit else []
         for line in before:
             one, *parents = line.split()

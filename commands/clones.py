@@ -89,7 +89,7 @@ def ensure_fork(work: Work, repo: str) -> str | None:
     there, why = _fork(work, repo)
     if there or why:
         return why
-    made = work.run(["gh", "repo", "fork", repo, "--clone=false"], _FORK_TIMEOUT_S)
+    made = work.run(["gh", "repo", "fork", repo, "--clone=false", "--default-branch-only"], _FORK_TIMEOUT_S)
     if made.code != 0:
         return f"{repo} cannot be forked: {made.why}"
     waited, pause = 0.0, 2.0
@@ -146,7 +146,9 @@ def ensure_clone(path: Path, origin: str, upstream: str | None) -> str | None:
         if partial.exists():
             remove_tree(partial)
         settings = [part for key, value in SETTINGS.items() for part in ("-c", f"{key}={value}")]
-        gitcmd.run(path.parent, "clone", "-q", *settings, origin, str(partial), timeout=_CLONE_TIMEOUT_S)
+        # The default branch alone: an unmerged one can hold a hundred times as much, and a cut starts again from
+        # nothing. Whoever needs another branch fetches it by its name.
+        gitcmd.run(path.parent, "clone", "-q", "--single-branch", *settings, origin, str(partial), timeout=_CLONE_TIMEOUT_S)
         if upstream is not None:
             gitcmd.run(partial, "remote", "add", "upstream", upstream, timeout=_GIT_TIMEOUT_S)
         _force_to_disk(partial)

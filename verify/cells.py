@@ -76,10 +76,13 @@ def archive(records: list[Record], item: str, qualified: str) -> Record | None:
 
 
 def newest_results(records: list[Record], item: str, platform: str, qualified: str) -> dict[str, dict]:
-    """The newest result of each part on that head. One of WSL is of the newest archive."""
+    """The newest result of each part on that head. One of WSL is of the newest archive, and with no
+    archive it can only be blocked."""
     built = archive(records, item, qualified) if platform == "wsl" else None
-    return {body["part"]: body for body in _rows(records, item, platform) if body["qualified"] == qualified
-            and (platform != "wsl" or (built is not None and body.get("artifact") == built.body["sha256"]))}
+
+    def counts(body: dict) -> bool:
+        return platform != "wsl" or (body["result"] == "blocked" if built is None else body.get("artifact") == built.body["sha256"])
+    return {body["part"]: body for body in _rows(records, item, platform) if body["qualified"] == qualified and counts(body)}
 
 
 def _passed(body: dict) -> dict[str, str]:

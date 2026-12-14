@@ -37,6 +37,7 @@ from obligations import heads  # noqa: E402
 from obligations.handoff import context, find  # noqa: E402
 from obligations.named import Asked  # noqa: E402
 from verify import cells  # noqa: E402
+from verify.records import Record, in_order  # noqa: E402
 
 NONE = "no producer for the WSL archive"
 _COPY_S, _BUILD_S = 1800, 14400
@@ -109,6 +110,11 @@ def build(desk: Desk, one: Asked) -> dict:
     if why is None and len(made) != 1:
         why = f"it made {len(made)} archives and not one"
     if why is not None:
+        for path in (source, temp):
+            discard(path)
+        # Its own ledger, which has also what no push has brought out yet.
+        if why not in [r.body.get("why") for r in desk.host.ledger.records(desk.host.host_id) if _is_failure(r, item.item, qualified)]:
+            desk.append(("archive-failed", {"item": item.item, "epoch": one.body["epoch"], "qualified": qualified, "why": why}))
         raise Unjudged(f"{why}; {work / 'build.log'}")
     data = made[0].read_bytes()
     sha, place = hashlib.sha256(data).hexdigest(), f"artifacts/{qualified[:16]}/{made[0].name}"
@@ -118,6 +124,15 @@ def build(desk: Desk, one: Asked) -> dict:
                              "name": made[0].name, "place": place, "sha256": sha, "size": len(data)}))
     discard(work)
     return {"result": "built", "sha256": sha}
+
+
+def _failed(records: list[Record], item: str, qualified: str) -> Record | None:
+    """The newest word of a builder that could not."""
+    return next((r for r in reversed(in_order(records)) if _is_failure(r, item, qualified)), None)
+
+
+def _is_failure(r: Record, item: str, qualified: str) -> bool:
+    return r.kind == "archive-failed" and not r.opaque and (r.body.get("item"), r.body.get("qualified")) == (item, qualified)
 
 
 # -- on the WSL host ----------------------------------------------------------------------
@@ -137,7 +152,8 @@ def present(peer: str, place: str) -> bool | None:
 def fetch(desk: Desk, one: Asked) -> dict:
     found = cells.archive(desk.view.all_records(), one.body["item"], one.body["qualified"])
     if found is None:
-        raise Unjudged(NONE)
+        last = _failed(desk.view.all_records(), one.body["item"], one.body["qualified"])
+        raise Unjudged(NONE if last is None else f"{NONE}: {last.host} says {last.body.get('why')}")
     body, builder = found.body, found.host
     dest = local(desk.home, body)
     if not dest.exists():

@@ -128,8 +128,6 @@ class Cells:
     def record(self, part: str, results: Path, artifact: str) -> dict:
         platform = host_platform()
         found = rules.archive(self.records, self.item.item, self.qualified) if platform == "wsl" else None
-        if platform == "wsl" and found is None:
-            raise Unjudged("no producer for the WSL archive")
         if found is not None and artifact != found.body["sha256"]:
             raise Unjudged("the result is not of the newest archive of this head")
         if found is not None:
@@ -143,6 +141,8 @@ class Cells:
         folder = self.desk.home / "evidence" / self.item.item
         each, result = read_results(folder, Scanner(self.desk.home), [c.id for c in mine], results.read_text(encoding="utf-8"),
                                     repo.held((self.c.tree, self.c.head)))
+        if platform == "wsl" and found is None and {row["result"] for row in each.values()} != {"blocked"}:
+            raise Unjudged("no producer for the WSL archive")
         names = [one["name"] for row in each.values() for one in row["evidence"]]
         if self.asked is not None and names:
             self.desk.halted()

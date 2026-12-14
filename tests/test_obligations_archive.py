@@ -4,6 +4,7 @@ import os
 import shutil
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -16,7 +17,9 @@ from commands import shelf
 from commands.probes import Call
 from commands.view import LedgerView
 from ledger import lease as L
+from ledger.records import Record
 from obligations import archive, cells, heads
+from supervisor import blocked
 from verify import cells as rules
 
 LINUX = "vadgr-linux-01"
@@ -115,6 +118,21 @@ class BuildTests(ArchiveCase):
         code, got = self.build()
         self.assertEqual((code, got["result"], "exit 5" in got["why"]), (1, "error", True))
         self.assertEqual(self.archives(), [])
+        # Its reason is there for the host that waits, once.
+        self.build()
+        (failed,) = [r.body for r in self.linux.ledger.records(LINUX) if r.kind == "archive-failed"]
+        self.assertEqual((failed["item"], failed["qualified"], failed["why"]),
+                         ("item-1", heads.qualified(self.path, self.head), "exit 5"))
+        # Another reason is new, and the first one that comes back is not.
+        def reasons():
+            return [r.body["why"] for r in self.linux.ledger.records(LINUX) if r.kind == "archive-failed"]
+        with mock.patch.object(archive.Producer, "run", return_value="past its time limit"):
+            self.build()
+        self.build()
+        self.assertEqual(reasons(), ["exit 5", "past its time limit"])
+        # The log of each attempt stays, and the tree that it names no more does not.
+        left = [path.name for work in (self.linux.home / "builds").iterdir() for path in work.iterdir()]
+        self.assertEqual(set(left), {"build.log"})
         self.head = self.write({"broken": "x", "build.py": BUILD.replace("'broken'", "'other'")})
         self.publish()
         self.owes()
@@ -188,6 +206,21 @@ class FetchTests(ArchiveCase):
 
     def test_none_is_built_yet(self):
         self.assertEqual(self.fetch()[1]["why"], "no producer for the WSL archive")
+
+    def test_the_word_of_a_newer_builder_is_not_read(self):
+        row = {"item": "item-1", "qualified": "q", "why": "exit 2"}
+        read = Record(id="1", host=LINUX, kind="archive-failed", at="2026-12-14T00:00:00Z", body=row)
+        self.assertEqual(archive._failed([read, replace(read, id="2", body={**row, "why": "exit 3"}, opaque=True)], "item-1", "q"), read)
+
+    def test_one_that_cannot_be_built_says_why_until_it_is(self):
+        with mock.patch.object(archive.Producer, "run", return_value="exit 2"):
+            self.build()
+        self.assertEqual(self.fetch()[1]["why"], f"no producer for the WSL archive: {LINUX} says exit 2")
+        with mock.patch.object(archive.Producer, "run", return_value="exit 3"):
+            self.build()
+        self.assertEqual(self.fetch()[1]["why"], f"no producer for the WSL archive: {LINUX} says exit 3")
+        self.build()
+        self.assertEqual(self.fetch()[1]["result"], "fetched")
 
     def rebuilds(self):
         return [r for r in self.linux.open() if r["what"] == "wsl-archive"]
@@ -303,15 +336,15 @@ class BindTests(ArchiveCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def run_wsl(self, artifact=None):
+    def run_wsl(self, artifact=None, results=("pass", "pass")):
         (row,) = [r for r in self.wsl.open() if r["what"] == "cells"]
         folder = self.wsl.home / "evidence" / "item-1"
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "a.txt").write_text("ran")
-        results = self.tmp / "wsl.json"
-        results.write_text(json.dumps({i: {"result": "pass", "observed": "x", "evidence": ["a.txt"]} for i in ("A1", "AW2")}))
+        path = self.tmp / "wsl.json"
+        path.write_text(json.dumps({i: {"result": one, "observed": "x", "evidence": ["a.txt"]} for i, one in zip(("A1", "AW2"), results)}))
         more = ("--artifact", artifact) if artifact else ()
-        return self.wsl.call(cells, "record", "--id", row["id"], "--part", "A", "--results", str(results), *more)[1]
+        return self.wsl.call(cells, "record", "--id", row["id"], "--part", "A", "--results", str(path), *more)[1]
 
     def unproved(self):
         from verify.parts import parse
@@ -329,6 +362,18 @@ class BindTests(ArchiveCase):
 
     def test_with_no_archive_there_is_no_result(self):
         self.assertEqual(self.run_wsl("f" * 64)["why"], "no producer for the WSL archive")
+        for ends in (("pass", "pass"), ("pass", "blocked"), ("fail", "blocked")):
+            self.assertEqual(self.run_wsl(results=ends)["why"], "no producer for the WSL archive", ends)
+
+    def test_with_no_archive_the_part_is_blocked_work(self):
+        self.assertEqual(self.run_wsl(results=("blocked", "blocked"))["result"], "blocked")
+        records = self.mine.records(HOST) + self.linux.ledger.records(LINUX) + self.wsl.ledger.records(WSL)
+        self.assertEqual([(key, r.host) for key, r in blocked.parts(records).items()], [(("item-1", "wsl", "A"), WSL)])
+        self.assertEqual(self.unproved(), ["A"])
+        self.build()
+        self.fetch()
+        self.assertEqual(self.run_wsl(self.archives()[0]["sha256"])["result"], "pass")
+        self.assertEqual(self.unproved(), [])
 
     def test_a_rebuild_voids_what_the_old_one_proved(self):
         self.build()

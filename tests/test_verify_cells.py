@@ -55,6 +55,12 @@ class StateTests(unittest.TestCase):
                   replace(good, id="b5", host="vadgr-linux-02", at="2026-11-30T00:00:00Z", body={**good.body, "sha256": "e" * 64})]
         self.assertEqual(C.archive([*built(), *second], "item-1", Q).id, "b3")
 
+    def test_with_no_archive_a_result_of_wsl_can_only_be_blocked(self):
+        def of(result, rows=()):
+            return C.newest_results([*rows, rec(platform="wsl", result=result, q=Q)], "item-1", "wsl", Q)
+        self.assertEqual([set(of(r)) for r in ("pass", "fail", "blocked")], [set(), set(), {"A"}])
+        self.assertEqual(of("blocked", built()), {})                  # there is one to test now
+
     def test_another_head_platform_or_item_proves_nothing(self):
         for kw in ({"q": "q2"}, {"platform": "linux"}, {"item": "item-2"}, {"result": "blocked"}):
             self.assertEqual(C.unproved(parse(BOOK), [rec(**kw)], "item-1", "windows", "q1", ["A"]), ["A"], kw)

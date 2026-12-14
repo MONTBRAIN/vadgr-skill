@@ -34,14 +34,14 @@ from supervisor.resume import newest_of, reapply  # noqa: E402
 from supervisor.snapshot import Worktree  # noqa: E402
 from supervisor.state import State  # noqa: E402
 from supervisor.tokens import main_problem  # noqa: E402
-from supervisor.scan import Scanner  # noqa: E402
+from supervisor.scan import NOT_ON_A_REMOTE, Scanner  # noqa: E402
 from supervisor.worktrees import Registry, holds, refreshed  # noqa: E402
 from verify.control import settings  # noqa: E402
 from verify.records import current  # noqa: E402
 
 _TIMEOUT_S = 600
 _PART = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]*\Z")
-_BASE, _SNAP, _SALVAGED = "refs/vadgr-work/base", "refs/vadgr-work/snapshot", "refs/vadgr-work/salvaged"
+_BASE, _SNAP, _SALVAGED = "refs/vadgr-work/base", "refs/vadgr-back/snapshot", "refs/vadgr-back/salvaged"
 
 
 class Refused(Exception):
@@ -74,9 +74,14 @@ class Work:
             raise Refused(f"{key} is not a worktree of this host")
         return found[0]
 
+    def _fetch(self, clone: Path) -> None:
+        """The branches that hosts push, and no other: one other can hold a hundred times what they do."""
+        _git(clone, "fetch", "-q", "--no-tags", "--refmap=", "origin",
+             *(f"+refs/heads/{of}/*:refs/remotes/origin/{of}/*" for of in ("vadgr", self.host.host_id)))
+
     def _pushed(self, clone: Path, branch: str) -> str | None:
         """What the fork holds: absent is an answer, and no answer is an error."""
-        _git(clone, "fetch", "-q", "--no-tags", "origin", "+refs/heads/*:refs/remotes/origin/*")
+        self._fetch(clone)
         there = _git(clone, "ls-remote", "--heads", "origin", f"refs/heads/{branch}").stdout.strip()
         return there.split("\t")[0] or None
 
@@ -148,14 +153,21 @@ class Work:
         self.registry.add(worktree)
         return {"state": "open", "path": str(path), "key": worktree.key, "branch": branch, "pull_branch": pull_branch}
 
+    @staticmethod
+    def _alone(path: Path | str) -> bool:
+        return bool(_git(path, "rev-list", "--max-count=1", "HEAD", *NOT_ON_A_REMOTE).stdout.strip())
+
     def close(self, key: str) -> dict:
         w = self._of(key)
         if Path(w.path).exists():
             if _git(w.path, "status", "--porcelain").stdout.strip():
                 raise Refused("it has uncommitted work")
-            if _git(w.path, "rev-list", "--max-count=1", "HEAD", "--not", "--remotes").stdout.strip():
-                raise Refused("it has commits that are not pushed")
-            _git(self._clone(w.repo), "worktree", "remove", str(w.path))
+            clone = self._clone(w.repo)
+            if self._alone(w.path):
+                self._fetch(clone)          # the runner pushes to an address, and git notes nothing of that in the clone
+                if self._alone(w.path):
+                    raise Refused("it has commits that are not pushed")
+            _git(clone, "worktree", "remove", str(w.path))
         self.registry.remove(key)
         return {"state": "closed"}
 

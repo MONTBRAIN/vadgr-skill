@@ -3,7 +3,7 @@ import unittest
 from dataclasses import replace
 from datetime import timedelta
 
-from tests.test_work import LINUX, MAC, NOW, Q, WIN, WSL, ask, assigned, at, cell, item, rec
+from tests.test_work import HEAD, LINUX, MAC, NOW, Q, WIN, WSL, ask, assigned, at, cell, item, rec
 
 from supervisor import blocked as B
 
@@ -91,8 +91,12 @@ class BlockedTests(unittest.TestCase):
         self.assertEqual(self.rows(assigned(), item(), asked, moved, cell("A", "blocked")), [])
         self.assertEqual(self.rows(assigned(), item(), ask(definitions={"A": {"A1": "new"}}), cell("A", "blocked")), [])
 
-    def test_a_wsl_cell_of_an_older_archive(self):
-        self.assertEqual(self.rows(assigned(), item(), ask(WSL, platform="wsl"), cell("A", "blocked", WSL, "wsl")), [])
+    def test_a_wsl_cell_waits_for_an_archive_and_not_after_a_newer_one(self):
+        rows = assigned(), item(), ask(WSL, platform="wsl"), ask(LINUX, (), "wsl-archive", "linux"), cell("A", "blocked", WSL, "wsl")
+        self.assertEqual({(b, h) for _, b, h, *_ in self.rows(*rows)}, {("A1", WSL), ("A2", WSL), ("A3", WSL)})
+        built = rec("archive", {"item": "i1", "epoch": 1, "head": HEAD, "qualified": Q, "name": "a.tar.gz", "place": f"artifacts/{Q[:16]}/a.tar.gz",
+                                "sha256": "e" * 64}, LINUX)
+        self.assertEqual(self.rows(*rows, built), [])
 
     def test_a_closed_item_has_none(self):
         self.assertEqual(self.rows(assigned(), item("i1", "closed"), ask(), cell("A", "blocked")), [])

@@ -15,6 +15,7 @@ from typing import Callable
 from ledger import gitcmd
 from ledger.records import Record
 from ledger.store import Ledger, PushOutcome
+from supervisor.scan import NOT_ON_A_REMOTE
 from supervisor.state import State
 
 STATE_FILE = "snapshots"
@@ -96,7 +97,7 @@ def take(worktree: Worktree, host_id: str) -> Taken | None:
         committed = {line.partition("\t")[2] for line in git("ls-tree", "-r", head).splitlines()
                      if line.startswith("160000 ")}
         if tree == git("rev-parse", f"{head}^{{tree}}") and not git(
-                "rev-list", "--max-count=1", head, "--not", "--remotes"):
+                "rev-list", "--max-count=1", head, *NOT_ON_A_REMOTE):
             return None
         commit = git("commit-tree", tree, "-p", head, "-m", f"snapshot of {worktree.key}")
         return Taken(commit, head, tree, sorted(set(links) - committed))
