@@ -36,9 +36,11 @@ def unfit(records: list[Record], host: str, now: datetime) -> str | None:
 
 class Hand:
     def __init__(self, ledger: Ledger, view: LedgerView, *, constants: Callable[[], dict], holds: Callable[[], bool],
-                 date: Callable[[], datetime | None], keep: Callable[[list[Record], set[str]], list[dict]] = lambda records, retired: []):
+                 date: Callable[[], datetime | None], keep: Callable[[list[Record], set[str]], list[dict]] = lambda records, retired: [],
+                 raise_it: Callable[[str, str], None] = lambda condition, why: None):
         self._ledger, self._view, self._keep = ledger, view, keep
-        self._constants, self._holds, self._date = constants, holds, date
+        self._constants, self._holds, self._date, self.raise_it = constants, holds, date, raise_it
+        self._untold: list[str] = []        # the lines that are new, and that nobody was told of yet
         self.without: list[str] = []         # what waits for a platform that no host has, as of the last step
 
     def step(self, verdicts: dict[str, Verdict]) -> str | None:
@@ -61,7 +63,8 @@ class Hand:
             return None                  # the role is gone, and so is the right to say it
 
     def tell(self, lines: list[str]) -> None:
-        """What the owner needs from the fleet, as one record while it does not change."""
+        """What the owner needs from the fleet, as one record while it does not change. Each new line is raised once,
+        by the conductor that wrote it."""
         if not self._holds():
             return
         try:
@@ -72,12 +75,21 @@ class Hand:
         told = [r for r in self._records() if r.host in rows and r.kind == "judgement" and not r.opaque
                 and r.body.get("what") == "needs-you"]
         newest = max(told, key=L.place, default=None)
-        if (newest.body.get("lines") if newest is not None else []) == lines:
-            return
+        before = newest.body.get("lines") if newest is not None else []
+        if before != lines:
+            try:
+                L.conductor_record(self._ledger, "judgement", {"what": "needs-you", "lines": list(lines)})
+            except (L.NotHolder, LedgerUnreachable, gitcmd.GitError, OSError):
+                return               # the next pass says it again
+            self._untold += [line for line in lines if not isinstance(before, list) or line not in before]
+        self._untold = [line for line in dict.fromkeys(self._untold) if line in lines and not self._raised(line)]
+
+    def _raised(self, line: str) -> bool:
         try:
-            L.conductor_record(self._ledger, "judgement", {"what": "needs-you", "lines": list(lines)})
-        except (L.NotHolder, LedgerUnreachable, gitcmd.GitError, OSError):
-            pass                     # the next pass says it again
+            self.raise_it(line, line)
+            return True
+        except Exception:
+            return False             # the next pass tries again
 
     # -- reading -----------------------------------------------------------------------
 
@@ -118,7 +130,8 @@ class Hand:
         gone = retired(records)
         for r in records:
             host = r.body.get("host") if r.kind == "retire-request" and not r.opaque else None
-            if isinstance(host, str) and host in rows and host != self._ledger.host_id and host not in gone \
+            # The conductor retires itself too: then it lets the role go, and the next one hands on what it owed.
+            if isinstance(host, str) and host in rows and host not in gone \
                     and r.id not in answered(records, host):
                 L.conductor_record(self._ledger, "retirement", {"host": host, "reason": str(r.body.get("reason")), "by": "owner", "request": r.id})
                 gone.add(host)
@@ -145,11 +158,14 @@ class Hand:
         records = [r for r in self._records() if not (r.opaque and r.kind in ("obligation", "request"))]
         rows = self._rows()
         able, held, without = self._able(verdicts, records), self._held(records), set()
+        approvals = any(r.kind == "request" and not r.opaque and r.body.get("what") == "approval" for r in records)
         for host in sorted({r.body.get("host") for r in records if r.kind in ("obligation", "request", "judgement") and not r.opaque} - {None}):
-            if not self._gone(host, verdicts, records):
+            gone = self._gone(host, verdicts, records)
+            if not gone and (host == self._ledger.host_id or not approvals):
                 continue
             try:
-                asked = [a for a in named(records, host) if a.left]
+                # What the conductor must approve goes with the role, also from a host that is alive.
+                asked = [a for a in named(records, host) if a.left and (gone or a.body["what"] == "approval")]
             except ValueError:
                 continue             # one host's record that cannot be read stops no other
             for one in asked:
@@ -161,6 +177,8 @@ class Hand:
         self.without = sorted(without)
 
     def _other(self, one: Asked, host: str, able: list[str], held: dict[str, dict], rows: dict[str, dict]) -> str | None:
+        if one.body["what"] == "approval":
+            return self._ledger.host_id                  # only the conductor may, and it is this host
         assignee = held.get(one.body["item"], {}).get("host")
         if one.body.get("platform"):
             fit = [h for h in able if h != host and rows[h]["platform"] == one.body["platform"]]

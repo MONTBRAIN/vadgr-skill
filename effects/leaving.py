@@ -20,6 +20,7 @@ from verify.records import current
 _TIMEOUT_S = 60
 GATES = ("secrets", "attribution", "style", "public-text")
 TEXTS = ("title", "body", "branch")
+ONES = ("edit-pull-request", "close-pull-request", "comment", "close-issue")       # each on one number that is there already
 
 
 class Leaving:
@@ -31,14 +32,14 @@ class Leaving:
             why = self._text(name, fields[name], fields["repo"]) if name in fields else None
             if why is not None:
                 return why
-        ask = {"push-branch": self._push, "delete-branch": self._deletion}.get(kind)
+        ask = {"push-branch": self._push, "delete-branch": self._deletion, **{name: self._whose for name in ONES}}.get(kind)
         if ask is None:
             return None
         try:
             checked(fields)
         except ValueError as exc:
             return str(exc)
-        return ask(fields, claim.get("item"))
+        return ask(fields, claim.get("item"), kind) if kind in ONES else ask(fields, claim.get("item"))
 
     def _text(self, name: str, text: str, repo: str) -> str | None:
         """The reason never holds what was found, since it can reach the ledger."""
@@ -64,6 +65,19 @@ class Leaving:
             return f"not passed on {commit[:12]}: {', '.join(missing)}"
         # The gates know the shape of a credential, and only this scan the values of this host.
         return self._scanner(path, commit, commit)
+
+    def _whose(self, fields: dict, item: str | None, kind: str) -> str | None:
+        """The number is a pull request of the item, or a place where somebody asked for an answer."""
+        where, records = f"{fields['repo']}#{fields['number']}", self._view.all_records()
+        if kind == "comment" and any(r.body.get("where") == where and (r.kind == "owner-request" or r.body.get("item") == item)
+                                     for r in records if r.kind in ("owner-request", "owner-finding", "finding") and not r.opaque):
+            return None
+        record = current(records, item) if item else None
+        if record is None:
+            return f"{item} has no record, so no pull request of it is known"
+        pull = object_at(self._tools, f"repos/{fields['repo']}/pulls/{fields['number']}", missing=True)
+        ours = (item_branch(record.phase, record.iteration, item), design_branch(record.phase, record.iteration))
+        return None if pull is not None and text_of(pull, "head", "ref") in ours else f"{where} is no pull request of {item}"
 
     def _deletion(self, fields: dict, item: str | None) -> str | None:
         fork, repo, branch = branch_repo(self._tools, fields["repo"]), fields["repo"], fields["branch"]

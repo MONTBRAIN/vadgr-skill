@@ -6,6 +6,7 @@ from bisect import bisect_right
 from dataclasses import dataclass, field
 
 from verify.documents import Table, fenced, kept, lines, tables
+from verify import parts
 
 PATH = re.compile(r"E2E/\d+\.\d+\.\d+/e2e\.md")
 PLATFORMS = frozenset({"wsl", "linux", "windows", "macos", "android", "ios", "windows native", "native windows",
@@ -59,15 +60,16 @@ def adds_to(base: str, head: str) -> bool:
 
 def compare(path: str, base: str | None, head: str | None) -> list[list]:
     """What the head loses of the base's runbook; a new runbook loses nothing. A base with no cell
-    with expected text, a new runbook's empty one among them, is compared by its lines instead."""
+    with expected text, a new runbook's empty one among them, is compared by its lines instead. What
+    a platform owed and owes no more is lost too, as the gates of an item read both."""
     base = base or ""
-    old = read(base)
+    old, gone = read(base), [["owed", path, cell, platform] for cell, platform in sorted(_owed(base) - _owed(head or ""))]
     if not any(texts.get("expected") for texts in old.cells.values()):
         before = lines(base)
         at = (0 if before else None) if head is None else kept(before, lines(head))
-        return [] if at is None else [["line", path, at + 1, before[at]]]
+        return gone + ([] if at is None else [["line", path, at + 1, before[at]]])
     new = read(head) if head is not None else Runbook()
-    lost = []
+    lost = gone
     for key, texts in old.cells.items():
         if key not in new.cells:
             lost.append(["cell", path, *key])
@@ -78,6 +80,15 @@ def compare(path: str, base: str | None, head: str | None) -> list[list]:
         if _required(value) and not (key in new.matrix and _required(new.matrix[key])):
             lost.append(["matrix", path, *key])
     return sorted(lost, key=lambda i: [str(p) for p in i])
+
+
+def _owed(text: str) -> set[tuple[str, str]]:
+    """Each cell and platform that has it, by the parser of the gates. One that they cannot read owes nothing."""
+    try:
+        book = parts.parse(text)
+    except parts.Unreadable:
+        return set()
+    return {(cell.id, platform) for platform in parts.PLATFORMS for cell in book.cells_of(platform)}
 
 
 def _cells_table(t: Table) -> bool:

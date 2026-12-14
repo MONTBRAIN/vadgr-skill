@@ -7,7 +7,7 @@ from pathlib import Path
 from tests.support import discard, git
 from tests.test_effects_run import HOST
 from tests.test_verify_control import host_map
-from tests.test_verify_parts import BOOK
+from tests.test_verify_parts import BOOK, NAMED
 
 from tests.github_from_git import GitHubFromGit
 
@@ -63,6 +63,12 @@ class StateTests(unittest.TestCase):
         for definitions in ({**DEFS, "A1": "x"}, {"A1": DEFS["A1"]}):
             self.assertEqual(C.unproved(parse(BOOK), [rec(definitions=definitions)], "item-1", "windows", "q1", ["A"]), ["A"])
 
+    def test_a_part_that_passed_proves_only_the_cells_that_passed(self):
+        for row in ({"result": "elsewhere", "observed": "x", "evidence": []}, {"result": "blocked"}, {}, "pass", None):
+            each = {"A1": {"result": "pass", "observed": "", "evidence": []}, **({} if row is None else {"AW2": row})}
+            self.assertEqual(C.unproved(parse(BOOK), [rec(each=each)], "item-1", "windows", "q1", ["A"]), ["A"], row)
+            self.assertEqual(C.last_proved([rec(each=each)], "item-1", "windows"), ("h1", {"A1": DEFS["A1"]}), row)
+
     def test_a_record_that_cannot_be_read_is_an_error(self):
         for one in (rec(opaque=True), replace(rec(), body={"item": "item-1", "platform": "windows", "qualified": "q1"})):
             with self.assertRaises(ValueError):
@@ -97,9 +103,9 @@ class StateTests(unittest.TestCase):
         self.assertEqual(C.last_proved(rows, "item-1", "windows")[0], "h1")
 
 
-def proved(platform, part, q=Q, ids=None, result="pass", at="2026-12-01T00:00:01Z"):
+def proved(platform, part, q=Q, result="pass", at="2026-12-01T00:00:01Z"):
     """A result of every cell of a part, each naming one file of evidence."""
-    each = {i: {"result": "pass" if ids is None or i in ids else "elsewhere", "observed": "x",
+    each = {i: {"result": "pass", "observed": "x",
                 "evidence": [{"name": f"{i}.txt", "sha256": evidence(platform, i), "blob": blob(platform, i)}]} for i in parse(BOOK).parts()[part]}
     one = rec(part=part, platform=platform, result=result, q=q, at=at, each=each)
     return replace(one, body={**one.body, "artifact": "a" * 64}) if platform == "wsl" else one
@@ -156,10 +162,15 @@ class EveryTests(unittest.TestCase):
     def test_another_head_proves_nothing(self):
         self.assertTrue(self.every(everything(), q="e" * 64).startswith("not passed on this head: "))
 
-    def test_a_cell_that_everybody_calls_elsewhere_was_run_by_nobody(self):
+    def test_a_platform_proves_the_cells_that_it_has_and_no_other(self):
         rows = [r for r in everything() if not (r.kind == "cell" and r.body["part"] == "A")]
-        rows += [proved(p, "A", ids=["A1"], at="2026-12-01T00:00:02Z") for p in PLATFORMS]
-        self.assertEqual(self.every(rows), "run by nobody: AW2")
+        book, now = parse(NAMED), {c.id: c.definition for c in parse(NAMED).cells}
+        def passed(platform, *ids):
+            one = proved(platform, "A", at="2026-12-01T00:00:02Z")
+            return replace(one, body={**one.body, "definitions": {i: now[i] for i in ids}})
+        rows += [passed("windows", "A1"), passed("linux", "A1"), passed("wsl", "A1", "AW2")]
+        self.assertEqual(C.every(book, [*rows, passed("macos", "A1")], "item-1", Q), "not passed on this head: macos A")
+        self.assertEqual(C.every(book, [*rows, passed("macos", "A1", "AW2")], "item-1", Q), "")
 
     def test_an_exclusion_is_approved_for_its_reason(self):
         rows = [r for r in everything() if r.kind != "judgement" or r.body["platform"] != "wsl"]
@@ -168,9 +179,9 @@ class EveryTests(unittest.TestCase):
         self.assertEqual(self.every(rows + [approved("CU", "wsl")]), "")
 
 
-def closing(host, run, result="pass", q=Q, n=0):
+def closing(host, run, result="pass", q=Q, n=0, ran=("A1", "AW2", "CU-L1", "CU-L2a")):
     return Record(id=f"c{n}", host=host, kind="closing", at="2026-12-01T00:00:00Z",
-                  body={"item": "item-1", "qualified": q, "result": result, "run": run})
+                  body={"item": "item-1", "qualified": q, "result": result, "run": run, "ran": {i: "pass" for i in ran}})
 
 
 class ClosingTests(unittest.TestCase):
@@ -189,6 +200,24 @@ class ClosingTests(unittest.TestCase):
         rows = [closing("vadgr-win-01", "1"), closing("vadgr-win-01", "2"), closing("vadgr-macos-01", "1"),
                 closing("vadgr-linux-01", "1", result="fail")]
         self.assertEqual(self.closing(rows), "a closing pass failed on this head: vadgr-linux-01")
+
+    def test_the_three_together_ran_every_cell_that_their_platforms_owe(self):
+        def rows(*ran):
+            return [closing("vadgr-win-01", "1", ran=ran[0]), closing("vadgr-win-01", "2", ran=ran[1]), closing("vadgr-macos-01", "1", ran=ran[2])]
+        self.assertEqual(self.closing(rows(["A1"], ["A1"], ["A1"])), "no closing pass ran: AW2, CU-L1, CU-L2a")
+        self.assertEqual(self.closing(rows(["A1"], ["AW2"], ["CU-L1", "CU-L2a"])), "")
+        # With no pass of macOS nobody owes its part, nor a cell that only WSL and macOS have.
+        hosts = host_map()
+        hosts["hosts"] = [h for h in hosts["hosts"] if h["platform"] != "macos"]
+        three = [closing("vadgr-win-01", str(n), ran=["A1"]) for n in (1, 2, 3)]
+        self.assertEqual(self.closing(three, hosts=hosts), "no closing pass ran: AW2")
+        self.assertEqual(C.closing(parse(NAMED), three, "item-1", Q, hosts), "")
+
+    def test_a_pass_that_does_not_say_what_it_ran_ran_nothing(self):
+        rows = [closing("vadgr-win-01", "1"), closing("vadgr-win-01", "2"), closing("vadgr-macos-01", "1")]
+        for r in rows:
+            r.body["ran"] = "all"
+        self.assertTrue(self.closing(rows).startswith("no closing pass ran: A1"))
 
     def test_one_machine_is_not_enough_when_another_can_run_it(self):
         rows = [closing("vadgr-win-01", "1"), closing("vadgr-wsl-01", "1"), closing("vadgr-linux-01", "1")]
@@ -216,7 +245,7 @@ CONVERTED = "the evidence folder stores its files with line conversion: it needs
 
 class EvidenceRuleTests(unittest.TestCase):
     def setUp(self):
-        self.rows = [proved("windows", "A", ids=["A1"]), proved("linux", "A", ids=["A1"])]
+        self.rows = [proved("windows", "A"), proved("linux", "A")]
         self.files = {blob(p, c) for p in ("windows", "linux") for c in ("A1", "AW2")} | {git_blob(ATTRIBUTES)}
 
     def evidence(self, records, committed, q=Q):
@@ -290,7 +319,7 @@ class EvidenceTreeTests(unittest.TestCase):
         self.addCleanup(discard, self.tree)
         git(self.tree, "init", "-q")
         git(self.tree, "config", "core.autocrlf", "false")
-        self.rows = [proved("windows", "A", ids=["A1"]), proved("linux", "A", ids=["A1"])]
+        self.rows = [proved("windows", "A"), proved("linux", "A")]
 
     def evidence(self, attributes=True):
         """The evidence files of every cell, with CRLF line ends, and the folder's attribute file."""

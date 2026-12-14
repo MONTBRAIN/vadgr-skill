@@ -27,6 +27,15 @@ def closures(records: list[Record], item: str) -> dict[str, dict]:
             and r.host in hosts and isinstance(r.body.get("finding"), str)}
 
 
-def still_open(records: list[Record], item: str) -> list[str]:
+def open_ones(records: list[Record], item: str) -> list[dict]:
     closed = closures(records, item)
-    return [r.body["finding"] for r in findings(records, item) if r.body["finding"] not in closed]
+    return [r.body for r in findings(records, item) if r.body["finding"] not in closed]
+
+
+def still_open(records: list[Record], item: str) -> list[str]:
+    return [b["finding"] for b in open_ones(records, item)]
+
+
+def shown(body: dict, *names: str) -> dict:
+    """What a session reads of one."""
+    return {name: body.get(name, "") for name in ("finding", "gate", "title", "where", *names)}

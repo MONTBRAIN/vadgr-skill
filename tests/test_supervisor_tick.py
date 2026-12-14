@@ -175,6 +175,28 @@ class BeginTests(TickCase):
         self.assign(item="item-3", host=OTHER, epoch=1)
         self.assertEqual([a["item"] for a in self.call("begin")[1]["assignments"]], ["item-1"])
 
+    def test_what_is_still_to_fix_in_its_items_is_listed(self):
+        self.assertEqual(self.call("begin")[1]["findings"], [])
+        self.assign(item="item-2", host=OTHER, epoch=1)
+        for item, name in (("item-1", "f1"), ("item-1", "f2"), ("item-2", "f3")):
+            L.conductor_record(self.mine, "owner-finding", {"item": item, "finding": name, "gate": "owner-request", "title": f"fix {name}",
+                                                            "where": "ORG/docs#5", "detail": "a long text"})
+        self.mine.append("closure", {"item": "item-1", "epoch": 3, "finding": "f1", "fix": "a" * 40, "reply": ""})
+        self.assertEqual(self.call("begin")[1]["findings"],
+                         [{"item": "item-1", "finding": "f2", "gate": "owner-request", "title": "fix f2", "where": "ORG/docs#5"}])
+
+    def test_a_finding_that_cannot_be_read_ends_no_tick_and_is_named(self):
+        self.mine.append("finding", {"item": "item-1", "finding": "f1"})
+        code, got = self.call("begin")
+        self.assertEqual((code, got["state"], got["findings"]), (0, "go", [{"item": "item-1", "why": "a finding cannot be read"}]))
+
+    def test_what_the_conductor_must_approve_is_listed_with_its_reasons(self):
+        why = [["CU", "wsl", "it has no window"]]
+        self.mine.append("request", {"item": "item-1", "epoch": 3, "head": "a" * 40, "qualified": "q", "what": "approval", "host": HOST, "repo": REPO,
+                                     "branch": "b", "exclusions": why})
+        (row,) = self.call("begin")[1]["asked"]
+        self.assertEqual((row["what"], row["item"], row["left"], row["exclusions"], len(row["id"])), ("approval", "item-1", ["wsl CU"], why, 12))
+
     def blocked_since(self, age_s):
         """The item of this host is blocked for that long."""
         then = datetime.now(timezone.utc) - timedelta(seconds=age_s)

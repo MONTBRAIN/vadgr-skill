@@ -30,6 +30,7 @@ from ledger.gitcmd import GitError  # noqa: E402
 from ledger.records import Record  # noqa: E402
 from ledger.store import LedgerUnreachable  # noqa: E402
 from fleet.verdicts import ARTIFACTS  # noqa: E402
+from gates.findings import open_ones, shown  # noqa: E402
 from gates.items import Items, Refused  # noqa: E402
 from obligations.named import named  # noqa: E402
 from supervisor import children, exits, facts, lead, selftest, ticks  # noqa: E402
@@ -105,10 +106,9 @@ def asked(records: list[Record], host_id: str) -> list[dict]:
     neither is one of an item that is blocked itself."""
     stuck, still = {part for part, result in parts(records).items() if result.host == host_id}, stopped(records)
     try:
-        rows = [{"id": a.id, "left": [one for one in a.left if a.body["item"] not in still
+        rows = [{**a.shown(), "left": [one for one in a.left if a.body["item"] not in still
                                       and (a.body["item"], a.body.get("platform"), one) not in stuck],
-                 "blocked": [one for one in a.left if (a.body["item"], a.body.get("platform"), one) in stuck],
-                 **{k: a.body[k] for k in ("what", "item", "head", "repo")}} for a in named(records, host_id)]
+                 "blocked": [one for one in a.left if (a.body["item"], a.body.get("platform"), one) in stuck]} for a in named(records, host_id)]
     except ValueError as exc:
         return [{"what": "unreadable", "why": str(exc)}]
     return [row for row in rows if row["left"] or row["blocked"]]
@@ -119,6 +119,17 @@ def _blocked(s: Session, records: list[Record], now: datetime) -> list[dict]:
     rows = blocked(records, s.host.host_id)
     late = due(rows, now, s.constants["reprobe_interval_s"])
     return [{**asdict(row), "due": row in late} for row in rows]
+
+
+def _to_fix(records: list[Record], items: list[str]) -> list[dict]:
+    """What reviews and the owner found in the items of this host, and is open. `items.py show` has the whole text."""
+    rows: list[dict] = []
+    for item in items:
+        try:
+            rows += [{"item": item, **shown(body)} for body in open_ones(records, item)]
+        except ValueError as exc:
+            rows.append({"item": item, "why": str(exc)})
+    return rows
 
 
 def _children(s: Session) -> list[dict]:
@@ -237,6 +248,7 @@ def begin(s: Session) -> dict:
     records = view.with_own(s.host.ledger)          # with one of its own whose push failed
     got["asked"] = asked(records, s.host.host_id)
     got["blocked"] = _blocked(s, records, view.now())
+    got["findings"] = _to_fix(records, list(_held(got["assignments"])))
     got["children"] = _children(s)
     return got
 

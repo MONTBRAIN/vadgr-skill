@@ -40,10 +40,10 @@ BOOK = """# 0.9.9 - a probe: e2e runbook
 
 ## Part A: the probe runs
 
-| # | Precondition | Goal | Expected | Status |
+| # | Platform | Goal | Expected | Status |
 |---|---|---|---|---|
-| AW1 | none | run probe.py on Windows | the word and Windows | not run |
-| AQ1 | none | run probe.py in WSL | the word and Linux | not run |
+| AW1 | Windows | run probe.py on Windows | the word and Windows | not run |
+| AQ1 | WSL | run probe.py in WSL | the word and Linux | not run |
 
 ## Per-OS results
 
@@ -98,7 +98,7 @@ class Host:
         except ValueError:
             return {"exit": r.returncode, "result": "none", "why": (r.stdout + r.stderr)[-800:]}
 
-    def probe(self, tree: Path, cell: str, other: str) -> tuple[str, str]:
+    def probe(self, tree: Path, cell: str) -> tuple[str, str]:
         """Runs the cell in that tree and captures it. The results file, and what it printed."""
         r = subprocess.run([sys.executable, "-B", "probe.py"], cwd=tree, capture_output=True, timeout=60)
         folder = self.home / "evidence" / "item-1"
@@ -106,8 +106,7 @@ class Host:
         (folder / f"{cell}.txt").write_bytes(r.stdout + r.stderr + f"exit {r.returncode}".encode())
         results = self.work / "results.json"
         results.write_text(json.dumps({
-            cell: {"result": "pass" if r.returncode == 0 else "fail", "observed": r.stdout.decode().strip() or "nothing", "evidence": [f"{cell}.txt"]},
-            other: {"result": "elsewhere", "observed": "the cell of the other platform", "evidence": []}}))
+            cell: {"result": "pass" if r.returncode == 0 else "fail", "observed": r.stdout.decode().strip() or "nothing", "evidence": [f"{cell}.txt"]}}))
         return str(results), r.stdout.decode().strip()
 
 
@@ -126,18 +125,31 @@ def qualified_of(tree: Path) -> str:
 
 # -- inside WSL ------------------------------------------------------------------------
 
-def other(shared: str) -> int:
+def conduct(host: Host, do: str) -> dict:
+    """This host takes the role of conductor, or answers what the assignee asked of it then."""
+    if do == "claim":
+        return {"claim": L.claim(host.ledger, host.ledger.remote_lease().fencing_number).value}
+    row = next(r for r in host.call("obligations/handoff.py", "list")["open"] if r["what"] == "approval")
+    answers = [host.call("obligations/cells.py", "approve", "--id", row["id"], "--part", part, "--platform", platform)["result"]
+               for part, platform, _ in row["exclusions"]]
+    return {"asked": row["exclusions"], "answers": answers, "after": host.call("obligations/handoff.py", "list")["open"]}
+
+
+def other(shared: str, do: str) -> int:
     work = Path(tempfile.mkdtemp(prefix="vadgr-handoff-"))
     host, said = None, {}
     try:
         host = Host(work, shared, WSL)
+        if do:
+            print("ANSWER " + json.dumps(conduct(host, do)))
+            return 0
         listed = host.call("obligations/handoff.py", "list")
         said = {"platform": host.platform, "list": listed}
         row = next(r for r in listed["open"] if r["what"] == "cells")
         opened = host.call("obligations/handoff.py", "open", "--id", row["id"])
         tree = Path(opened["path"])
         said["head"] = git(tree, "rev-parse", "HEAD")
-        results, printed = host.probe(tree, "AQ1", "AW1")
+        results, printed = host.probe(tree, "AQ1")
         said["printed"] = printed
         # No Linux host is here and the tailnet copy needs the owner's setup, so a second ledger
         # identity plays the Linux host that the assignee asked to build, and the bytes are put
@@ -186,8 +198,8 @@ def main(evidence: Path) -> int:
     def linux(path: Path) -> str:
         return "/mnt/" + path.drive[0].lower() + path.as_posix()[2:]
 
-    def in_wsl() -> dict:
-        r = subprocess.run(["wsl.exe", "-d", "Ubuntu-24.04", "-e", "python3", "-B", linux(HERE), "--other", f"file://{linux(work)}"],
+    def in_wsl(do: str = "") -> dict:
+        r = subprocess.run(["wsl.exe", "-d", "Ubuntu-24.04", "-e", "python3", "-B", linux(HERE), "--other", f"file://{linux(work)}", "--do", do],
                            capture_output=True, timeout=900, stdin=subprocess.DEVNULL)
         text = r.stdout.decode("utf-8", "replace")
         found = [line for line in text.splitlines() if line.startswith("ANSWER ")]
@@ -260,11 +272,14 @@ def main(evidence: Path) -> int:
         collected = host.call("obligations/handoff.py", "collect", "--key", key)
         files = [Path(f).read_text() for f in collected.get("files", [])]
         own = gate("own-cells")
-        results, printed = host.probe(tree, "AW1", "AQ1")
+        results, printed = host.probe(tree, "AW1")
         recorded = host.call("obligations/cells.py", "record", "--key", key, "--part", "A", "--results", results)
         own_after, unapproved = gate("own-cells"), gate("every-platform")
-        for platform in ("linux", "macos"):
-            host.call("obligations/cells.py", "approve", "--key", key, "--part", "A", "--platform", platform)
+        role = in_wsl("claim")
+        asked = host.call("obligations/handoff.py", "request", "--key", key, "--what", "approval")["result"]
+        not_mine = host.call("obligations/handoff.py", "list")["open"]
+        approved = in_wsl("approve")
+        back = L.claim(host.ledger, host.ledger.remote_lease().fencing_number).value
         every = gate("every-platform")
         cell("E2E-HO2 the assignee", "its own cells are owed until they pass; the evidence of WSL arrives with its hash; every platform "
              "passes only when both ran and the conductor approved what the matrix excludes",
@@ -273,6 +288,13 @@ def main(evidence: Path) -> int:
              early["result"] == "refused" and len(files) == 1 and "one Linux" in files[0] and own["result"] == "refused"
              and "one Windows" in printed and recorded["result"] == "pass" and own_after["result"] == "pass"
              and "not approved" in unapproved["why"] and every["result"] == "pass")
+
+        wanted = sorted([p, "this probe has no " + n + " cell"] for p, n in (("linux", "Linux"), ("macos", "macOS")))
+        cell("E2E-HO6 the conductor is another host", "WSL takes the role; the request of the assignee goes to WSL and not to the assignee; WSL reads "
+             "each reason, approves both, and nothing is left; the role goes back",
+             {"role": role, "asked": asked, "open_at_the_assignee": not_mine, "wsl": approved, "back": back},
+             role.get("claim") == back and asked == "done" and not_mine == [] and sorted([p, why] for _, p, why in approved.get("asked", [])) == wanted
+             and approved["answers"] == ["done", "done"] and approved["after"] == [] and host.ledger.remote_lease().holder == WIN)
 
         change("docs: a result in the runbook", {f"E2E/{MINOR}/e2e.md": BOOK.replace("| the word and Linux | not run |", "| the word and Linux | pass |")})
         kept = gate("every-platform")
@@ -284,7 +306,7 @@ def main(evidence: Path) -> int:
         cell("E2E-HO3 a new head", "a result written into the runbook keeps what is proved; a change of the code voids it, and WSL is asked "
              "for the new head, idle on the screen until its archive is built, and runs that", {"kept": kept, "voided": voided, "screen": asked_again, "wsl_head": again.get("head") == second, "printed": again.get("printed")},
              kept["result"] == "pass" and voided["result"] == "refused"
-             and any(l.startswith("wsl-01   idle") and "cells 0/2" in l for l in asked_again) and again.get("head") == second and "two Linux" in again.get("printed", ""))
+             and any(l.startswith("wsl-01   idle") and "cells 0/1" in l for l in asked_again) and again.get("head") == second and "two Linux" in again.get("printed", ""))
 
         (work / "store.git" / "refs" / "vadgr").rename(work / "store.git" / "refs" / "gone")
         lost = host.call("obligations/handoff.py", "collect", "--key", key)
@@ -307,17 +329,18 @@ def main(evidence: Path) -> int:
         text = text.replace(json.dumps(os.path.expanduser("~"))[1:-1], "<user>")
         (out / "results.json").write_text(text + "\n", encoding="utf-8", newline=chr(10))
         print(run_id, "removed" if removed else "FOLDER LEFT", flush=True)
-    return 0 if len(cells) == 5 and all(c["result"] == "pass" for c in cells) and removed else 1
+    return 0 if len(cells) == 6 and all(c["result"] == "pass" for c in cells) and removed else 1
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--evidence", type=Path)
     parser.add_argument("--other")
+    parser.add_argument("--do", default="", choices=("", "claim", "approve"), help="what it does there besides taking a cell")
     parser.add_argument("--phase", help="the phase of the iteration the item belongs to, in the real plan")
     parser.add_argument("--iteration", help="that iteration's number in the real plan")
     args = parser.parse_args()
     if not args.other and not (args.phase and args.iteration):
         parser.error("--phase and --iteration are needed with --evidence")
     PHASE, ITERATION = args.phase or "", args.iteration or ""
-    sys.exit(other(args.other) if args.other else main(args.evidence))
+    sys.exit(other(args.other, args.do) if args.other else main(args.evidence))

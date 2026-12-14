@@ -82,10 +82,16 @@ def newest_results(records: list[Record], item: str, platform: str, qualified: s
             and (platform != "wsl" or (built is not None and body.get("artifact") == built.body["sha256"]))}
 
 
+def _passed(body: dict) -> dict[str, str]:
+    """Each cell that passed there, and its definition."""
+    rows = body["cells"]
+    return {name: d for name, d in body["definitions"].items() if isinstance(rows.get(name), dict) and rows[name].get("result") == "pass"}
+
+
 def unproved(book: Runbook, records: list[Record], item: str, platform: str, qualified: str, parts: list[str]) -> list[str]:
     now = newest_results(records, item, platform, qualified)
     return [part for part in parts if part not in now or now[part]["result"] != "pass"
-            or any(now[part]["definitions"].get(c.id) != c.definition for c in book.cells if c.part == part)]
+            or any(_passed(now[part]).get(c.id) != c.definition for c in book.cells_of(platform, part))]
 
 
 def last_proved(records: list[Record], item: str, platform: str) -> tuple[str, dict[str, str]] | None:
@@ -97,7 +103,7 @@ def last_proved(records: list[Record], item: str, platform: str) -> tuple[str, d
             if body["qualified"] != at:
                 at, proved = body["qualified"], {}
             head = body["head"]
-            proved = {**proved, **body["definitions"]}
+            proved = {**proved, **_passed(body)}
         elif body["qualified"] == at:
             proved = {name: d for name, d in proved.items() if name not in body["definitions"]}
     return None if at is None else (head, proved)
@@ -105,24 +111,21 @@ def last_proved(records: list[Record], item: str, platform: str) -> tuple[str, d
 
 # -- the rules of the gates ---------------------------------------------------------------
 
+def approved(records: list[Record], item: str) -> set[tuple]:
+    """The part, the platform and the reason of each exclusion that the conductor approved."""
+    return {(b.get("part"), b.get("platform"), b.get("why")) for b in (r.body for r in records if r.kind == "judgement" and not r.opaque)
+            if b.get("what") == "not-needed" and b.get("item") == item}
+
+
 def every(book: Runbook, records: list[Record], item: str, qualified: str) -> str:
-    """Every platform passed every part its matrix owes on that head, every cell ran somewhere, and
-    the conductor approved each exclusion for its reason."""
-    left, ran = [], set()
-    for platform in PLATFORMS:
-        parts = book.owed(platform)
-        left += [f"{platform} {part}" for part in unproved(book, records, item, platform, qualified, parts)]
-        for body in newest_results(records, item, platform, qualified).values():
-            ran |= {name for name, row in body["cells"].items() if row.get("result") == "pass"}
+    """Every platform passed every part that it owes on that head, and the conductor approved each
+    exclusion of the matrix for its reason."""
+    left = [f"{platform} {part}" for platform in PLATFORMS
+            for part in unproved(book, records, item, platform, qualified, book.owed(platform))]
     if left:
         return "not passed on this head: " + ", ".join(left)
-    parts = {part for platform in PLATFORMS for part in book.owed(platform)}
-    nobody = [cell.id for cell in book.cells if cell.part in parts and cell.id not in ran]
-    if nobody:
-        return "run by nobody: " + ", ".join(nobody)
-    approved = {(b.get("part"), b.get("platform"), b.get("why")) for b in (r.body for r in records if r.kind == "judgement" and not r.opaque)
-                if b.get("what") == "not-needed" and b.get("item") == item}
-    alone = [f"{platform} {part}" for (part, platform), why in book.excluded.items() if (part, platform, why) not in approved]
+    done = approved(records, item)
+    alone = [f"{platform} {part}" for (part, platform), why in book.excluded.items() if (part, platform, why) not in done]
     if alone:
         return "excluded and not approved: " + ", ".join(alone)
     return ""
@@ -130,7 +133,7 @@ def every(book: Runbook, records: list[Record], item: str, qualified: str) -> st
 
 def closing(book: Runbook, records: list[Record], item: str, qualified: str, hosts: dict) -> str:
     """Three closing passes on that head, none failed, over as many machines of the host map as can
-    run a part, up to three."""
+    run a part, up to three, that together ran every cell that their platforms owe."""
     machines = {h["host_id"]: h["machine_id"] for h in hosts["hosts"]}
     able = {h["machine_id"] for h in hosts["hosts"] if book.owed(h["platform"])}
     rows = [r for r in records if r.kind == "closing" and not r.opaque and r.body.get("item") == item
@@ -144,6 +147,11 @@ def closing(book: Runbook, records: list[Record], item: str, qualified: str, hos
     over = {machines.get(r.host) for r in rows} - {None}
     if len(over) < min(CLOSINGS, len(able)):
         return f"the passes are of {len(over)} machines, and {len(able)} can run it"
+    ran = {name for r in rows if isinstance(r.body.get("ran"), dict) for name in r.body["ran"]}
+    owed = {cell.id for h in hosts["hosts"] if h["host_id"] in {r.host for r in rows} for cell in book.cells_of(h["platform"])}
+    nobody = [cell.id for cell in book.cells if cell.id in owed - ran]
+    if nobody:
+        return "no closing pass ran: " + ", ".join(nobody)
     return ""
 
 

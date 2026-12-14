@@ -259,6 +259,13 @@ class TakeTests(ReviewCase):
             self.assertEqual(self.take(rid)[1]["result"], "pass")
             self.assertEqual(self.asked_again()[1]["result"], "asked")
 
+    def test_one_that_a_stop_ended_costs_no_try(self):
+        for n in range(4):
+            rid = self.ask()
+            self.said(rid, state="stopped")
+            self.assertEqual(self.take(rid)[1]["result"], "again", n)
+        self.assertEqual(self.asked_again()[1]["result"], "asked")
+
     def test_a_count_that_cannot_be_read_is_none(self):
         for odd in ({"count": "x", "at": 0}, {"count": None}, {}, {"count": 5, "at": "x"}):
             self.state.write(f"reviews-again/design-review-{self.head}-0", {"schema": 1, **odd})

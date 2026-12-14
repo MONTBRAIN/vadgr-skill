@@ -29,6 +29,7 @@ from effects.authority import Authority  # noqa: E402
 from effects.run import runner_of  # noqa: E402
 from fleet import relay  # noqa: E402
 from fleet.hand import unfit  # noqa: E402
+from fleet.judge import newest  # noqa: E402
 from gates.desk import Unjudged  # noqa: E402
 from gates.mode import current, digest, settings_of  # noqa: E402
 from ledger import gitcmd, lease as L  # noqa: E402
@@ -112,7 +113,8 @@ def assign(args, host: H.Host, config) -> dict:
         return _refused("GitHub gives no time")
     row = next((h for h in (view.host_map() or {"hosts": []})["hosts"] if h["host_id"] == to), None)
     why = None if args.check else "it is not in the host map" if row is None \
-        else "it builds no package of a minor" if row["profile"] == "cli" else unfit(records, to, now)
+        else "it builds no package of a minor" if row["profile"] == "cli" \
+        else "it is dead" if to != host.host_id and newest(records, "first-dead", to) is not None else unfit(records, to, now)
     if why is not None:
         return _refused(f"{to} takes no minor: {why}")
     settings, found = settings_of(view), current(args.home, view, api, now.strftime("%Y-%m-%dT%H:%M:%SZ"))

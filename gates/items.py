@@ -24,7 +24,7 @@ from commands.machine_lock import host_platform  # noqa: E402
 from commands.screen import ascii_only  # noqa: E402
 from commands.view import LedgerView  # noqa: E402
 from effects.branches import item_id_problem  # noqa: E402
-from gates.findings import still_open  # noqa: E402
+from gates.findings import open_ones, shown, still_open  # noqa: E402
 from gates.mode import digest  # noqa: E402
 from ledger.control import CEILING, LEVELS, MODE, ceiling_of  # noqa: E402
 from ledger import gitcmd  # noqa: E402
@@ -222,8 +222,10 @@ class Items:
         if to in _WORK and (ceiling := ceiling_of(self.view.control_text(CEILING))).level == LEVELS[0]:
             raise Refused(f"the ceiling is {ceiling.level}{f', since {ceiling.why}' if ceiling.why else ''}: {name} stays {item.state}")
         if item.state == "blocked":
-            if to != item.from_ and not (to == "implementing" and to in TRANSITIONS.get(item.from_, ()) and why):
-                raise Refused(f"a blocked item returns to {item.from_}, or to implementing for a finding")
+            # The way back for a finding, and not the way forward of a state whose gates are still owed.
+            back = to == "implementing" and to in TRANSITIONS.get(item.from_, ()) and not REQUIRED.get((item.from_, to))
+            if to != item.from_ and not (back and why):
+                raise Refused(f"a blocked item returns to {item.from_}, or to implementing for a finding of what was implemented")
             return self._enter(item, replace(item, state=to, from_="", why=why))
         if to not in TRANSITIONS.get(item.state, ()):
             raise Refused(f"{name} does not move from {item.state} to {to}")
@@ -247,7 +249,8 @@ class Items:
 
     def show(self, name: str) -> dict:
         item = current(self.records, name)
-        return {"result": "done", "item": None if item is None else item.body()}
+        return {"result": "done", "item": None if item is None else item.body(),
+                "findings": [shown(b, "detail") for b in open_ones(self.records, name)]}
 
 
 def main(argv: list[str]) -> int:

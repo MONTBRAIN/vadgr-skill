@@ -9,11 +9,11 @@ from tests.support import git
 from tests.test_effects_run import HOST
 from tests.test_gates_plan import TOKEN
 from tests.test_obligations_owed import RaiseCase
-from tests.test_verify_parts import BOOK
+from tests.test_verify_parts import BOOK, NAMED
 
 from gates.items import REQUIRED
 from ledger import lease as L
-from obligations import cells, heads, owed
+from obligations import cells, handoff, heads, owed
 from verify.parts import PLATFORMS, parse
 
 DEFS = {c.id: c.definition for c in parse(BOOK).cells}
@@ -40,7 +40,7 @@ class CellCase(RaiseCase):
 
     def results(self, **each):
         body = {"A1": {"result": "pass", "observed": "it is there", "evidence": [self.file()]},
-                "AW2": {"result": "elsewhere", "observed": "a WSL cell", "evidence": []}}
+                "AW2": {"result": "pass", "observed": "it runs", "evidence": [self.file()]}}
         body.update(each)
         path = self.tmp / "results.json"
         path.write_text(json.dumps({k: v for k, v in body.items() if v is not None}))
@@ -79,13 +79,16 @@ class RecordTests(CellCase):
         self.assertEqual(self.record(both)[1]["result"], "fail")
 
     def test_every_cell_of_the_part_has_a_result_and_no_other_has(self):
-        for each in ({"AW2": None}, {"CU-L1": {"result": "elsewhere", "observed": "x", "evidence": []}}):
+        for each in ({"AW2": None}, {"CU-L1": {"result": "blocked", "observed": "x", "evidence": []}}):
             self.assertEqual(self.record(self.results(**each))[1]["result"], "error", each)
         self.assertEqual(self.kept(), [])
 
-    def test_a_part_that_is_all_elsewhere_is_no_pass(self):
-        got = self.record(self.results(A1={"result": "elsewhere", "observed": "x", "evidence": []}))[1]
-        self.assertEqual(got["result"], "error")
+    def test_this_platform_answers_for_the_cells_that_it_has(self):
+        self.head = self.write({f"E2E/{self.minor}/e2e.md": NAMED})
+        self.assertEqual(self.record()[1]["why"], "give one result for each of A1, and no other")
+        self.assertEqual(self.record(self.results(AW2=None))[1]["result"], "pass")
+        (one,) = self.kept()
+        self.assertEqual((set(one["cells"]), set(one["definitions"])), ({"A1"}, {"A1"}))
 
     def test_a_pass_has_captured_output_that_is_there(self):
         empty = self.file("empty.txt", "")
@@ -124,7 +127,7 @@ class RecordTests(CellCase):
 
     def test_every_result_says_what_was_observed(self):
         for bad in ({"result": "pass", "observed": " ", "evidence": [self.file()]}, {"result": "ok", "observed": "x", "evidence": []},
-                    {"result": "fail", "observed": "x" * 3000, "evidence": []}, "pass", {"result": "elsewhere", "observed": "", "evidence": []}):
+                    {"result": "fail", "observed": "x" * 3000, "evidence": []}, "pass", {"result": "elsewhere", "observed": "x", "evidence": []}):
             self.assertEqual(self.record(self.results(A1=bad))[1]["result"], "error", bad)
 
     def test_a_part_that_the_matrix_excludes_or_that_is_not_there(self):
@@ -151,12 +154,12 @@ class GateCase(CellCase):
     def gate(self, name, *argv):
         return self.ask_cells(name, "--key", self.key, *argv)[1]
 
-    def prove(self, platform, part, q=None, ids=None, result="pass", definitions=None, named=True):
+    def prove(self, platform, part, q=None, result="pass", definitions=None, named=True):
         """Each cell names one file whose bytes are the platform and the cell; with named
         False, as a host recorded it before a row named its blob id."""
         book = parse((self.path / f"E2E/{self.minor}/e2e.md").read_text(encoding="utf-8"))
         data = {i: f"{platform}{i}".encode() for i in book.parts()[part]}
-        each = {i: {"result": "pass" if ids is None or i in ids else "elsewhere", "observed": "x",
+        each = {i: {"result": "pass", "observed": "x",
                     "evidence": [{"name": f"{i}.txt", "sha256": hashlib.sha256(d).hexdigest(), **({"blob": blob(d)} if named else {})}]}
                 for i, d in data.items()}
         now = {c.id: c.definition for c in book.cells if c.part == part}
@@ -175,7 +178,13 @@ class GateCase(CellCase):
         self.mine.push()
 
     def approve(self, part="CU", platform="wsl", why=None):
-        return self.ask_cells("approve", "--key", self.key, "--part", part, "--platform", platform)[1]
+        git(self.path, "push", "-q", "origin", f"HEAD:refs/heads/{HOST}/p")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            handoff.main(["request", "--key", self.key, "--what", "approval", "--nonce", self.nonce, "--token", TOKEN, "--home", str(self.home)])
+            handoff.main(["list", "--nonce", self.nonce, "--token", TOKEN, "--home", str(self.home)])
+        rows = [r for r in json.loads(out.getvalue().splitlines()[-1])["open"] if r["what"] == "approval"]
+        return self.ask_cells("approve", "--id", rows[0]["id"] if rows else "none", "--part", part, "--platform", platform)[1]
 
 
 class OwnTests(GateCase):
@@ -276,13 +285,6 @@ class EveryTests(GateCase):
         got = self.gate("every-platform")
         self.assertEqual((got["result"], "macos CU" in got["why"], "windows A" in got["why"]), ("refused", True, False))
 
-    def test_a_cell_that_everybody_calls_elsewhere_was_run_by_nobody(self):
-        self.all(skip={(p, "A") for p in PLATFORMS})
-        for platform in PLATFORMS:
-            self.prove(platform, "A", ids=["A1"])
-        got = self.gate("every-platform")
-        self.assertEqual((got["result"], "AW2" in got["why"]), ("refused", True))
-
     def test_an_exclusion_is_approved_by_the_conductor_for_its_reason(self):
         self.all()
         self.head = self.write({f"E2E/{self.minor}/e2e.md": BOOK.replace("Not-Needed: it has no window", "Not-Needed: another reason")})
@@ -302,8 +304,8 @@ class EvidenceTests(GateCase):
         super().setUp()
         self.docs_key = self.open(repo="vadgr-docs", branch="ev", epoch="4")[1]["key"]
         self.docs_path = next(w.path for w in self.registered() if w.key == self.docs_key)
-        self.prove("windows", "A", ids=["A1"])
-        self.prove("linux", "A", ids=["A1"])
+        self.prove("windows", "A")
+        self.prove("linux", "A")
 
     def file_it(self, files, attributes=".gitattributes"):
         """Commits those files in the evidence folder of the minor, with its attribute file at that
@@ -372,10 +374,10 @@ class EvidenceTests(GateCase):
 
     def test_a_row_with_no_blob_id_is_refused_until_its_host_records_again(self):
         self.file_it({"w/a.txt": "windowsA1", "l/a.txt": "linuxA1", "w/b.txt": "windowsAW2", "l/b.txt": "linuxAW2"})
-        self.prove("linux", "A", ids=["A1"], named=False)
+        self.prove("linux", "A", named=False)
         got = self.evidence()
         self.assertEqual((got["result"], "records it again: linux A1, linux AW2" in got["why"]), ("refused", True), got)
-        self.prove("linux", "A", ids=["A1"])
+        self.prove("linux", "A")
         self.assertEqual(self.evidence()["result"], "pass", self.evidence())
 
     def test_the_tree_at_the_head_of_the_documents_counts(self):

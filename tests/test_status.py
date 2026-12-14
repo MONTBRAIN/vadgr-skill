@@ -4,6 +4,7 @@ import json
 import unittest
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 
 from tests.control_support import VERSION_ONE, ControlCase, host, host_map
 
@@ -243,6 +244,24 @@ class HostLineTests(unittest.TestCase):
             out = lines(FakeView(records={"vadgr-win-01": [record("vadgr-win-01", "setup", 10, body)]}))
             self.assertEqual(out[0], "win-01   [C] unknown 10s m1", body)
 
+    def test_every_kind_of_stop_is_shown(self):
+        def stopped(kind, reason="", host="vadgr-win-01", setup="admitted", *more):
+            rows = [record(host, "setup", 20, {"state": setup, "reason": ""}), record(host, "stop", 5, {"stop": kind, "state": "set", "reason": reason})]
+            return [line for line in lines(FakeView(records={host: [*rows, *more]})) if line.split()[0].isupper()]
+        for kind, word in (("owner", "STOPPED"), ("budget", "BUDGET"), ("usage-limit", "LIMIT"), ("cannot-start", "NO START"),
+                           ("not-enabled", "NOT ENABLED")):
+            self.assertEqual(stopped(kind, "why"), [f"{word} win-01 why"])
+        self.assertEqual(stopped("not-enabled", "why", setup="waiting"), [])      # its setup is not over, and its line says so
+        gone = record("vadgr-macos-01", "retirement", 2, {"host": "vadgr-macos-01", "reason": "x", "by": "owner"})
+        self.assertEqual(stopped("not-enabled", "why", "vadgr-macos-01", "admitted", gone), [])
+
+    def test_what_the_conductor_says_comes_before_the_dates(self):
+        ends = record("vadgr-win-01", "expiry", 5, {"dates": {"agent-login": "2026-12-01T00:00:00Z"}})
+        told = Record(id="t", host="vadgr-win-01", kind="judgement", at="2026-11-30T11:00:00Z",
+                      body={"what": "needs-you", "lines": ["machine m2 is gone"], "lease": [2, 1]})
+        out = lines(FakeView(records={"vadgr-win-01": [ends, told]}))
+        self.assertEqual(out[:2], ["NEEDS YOU: 2", "machine m2 is gone"])
+
     def test_the_newest_lines_of_the_fleet_for_the_owner_are_shown(self):
         def told(lines, lease, host="vadgr-win-01"):
             return Record(id=f"{host}-{lease[1]}", host=host, kind="judgement", at="2026-11-30T11:00:00Z",
@@ -368,6 +387,20 @@ class CommandTests(ControlCase):
         self.assertEqual(code, 0)
         self.assertRegex(out[0], r"^win-01   \[C\] idle \d+s m1$")
         self.assertEqual(out[4:], ["ceiling L4, brake -", "lessons open: 0"])
+
+    def test_on_a_host_it_reads_the_clone_of_the_host(self):
+        self.joined("vadgr-win-01")
+        home = self.tmp / "a-home"
+        home.mkdir()
+        with mock.patch.dict("os.environ", {"VADGR_HOME": str(home)}):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as said:
+                S.main([])
+            self.assertIn("--clone", said.getvalue())
+            self.any_clone().rename(home / "ledger")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(S.main([]), 0)
+        self.assertIn("ceiling L4, brake -", out.getvalue())
 
     def test_running_it_twice_is_identical_in_effect(self):
         self.joined("vadgr-win-01")

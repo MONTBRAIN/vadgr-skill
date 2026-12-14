@@ -12,6 +12,11 @@ PLATFORMS = ("windows", "linux", "macos", "wsl")
 _PART = re.compile(r"^## Part ([A-Z][A-Z0-9]*)\b.*$", re.MULTILINE)
 _ID = re.compile(r"\A[A-Z][A-Z0-9]*(-[A-Z0-9]+)*[a-z]?\Z")
 _MATRIX = re.compile(r"^## Per-OS results\b.*$", re.MULTILINE)
+_PLACE = re.compile(r"\A(?:platforms?|os|operating system.*)\Z", re.IGNORECASE)     # the column that says where a cell runs
+# What a cell may say there beside its platforms. With any other word, such as `except`, nobody can say
+# which platforms it names, and it is a cell of every one.
+_KNOWN = frozenset({*PLATFORMS, "native", "both", "and", "or", "then", "where", "supported", "architecture", "architectures", "session", "sessions",
+                    "x64", "arm64", "x86_64", "aarch64", "intel", "apple", "silicon", "x11", "wayland"})
 _NOT_NEEDED = re.compile(r"\Anot-needed\b[:.,\s]*", re.IGNORECASE)
 
 
@@ -24,6 +29,7 @@ class Cell:
     id: str
     part: str
     definition: str
+    platforms: tuple[str, ...] = PLATFORMS
 
 
 @dataclass(frozen=True)
@@ -37,15 +43,19 @@ class Runbook:
             found.setdefault(cell.part, []).append(cell.id)
         return found
 
-    def owed(self, platform: str) -> list[str]:
+    def cells_of(self, platform: str, part: str | None = None) -> list[Cell]:
+        """The cells that this platform has, of every part or of one."""
         if platform not in PLATFORMS:
             raise KeyError(platform)
-        return [part for part in self.parts() if (part, platform) not in self.excluded]
+        return [c for c in self.cells if platform in c.platforms and (c.part, platform) not in self.excluded and part in (None, c.part)]
+
+    def owed(self, platform: str) -> list[str]:
+        return list(dict.fromkeys(cell.part for cell in self.cells_of(platform)))
 
 
 def _row(line: str) -> list[str]:
     parts = re.split(r"(?<!\\)\|", line.strip().removeprefix("|"))
-    if parts and not parts[-1].strip():
+    if len(parts) > 1 and not parts[-1].strip():
         parts.pop()
     return [" ".join(part.replace("**", "").split()) for part in parts]
 
@@ -61,6 +71,14 @@ def _tables(text: str) -> list[tuple[list[str], list[list[str]]]]:
             found.append((_row(block[0]), [_row(row) for row in block[2:]]))
         block = []
     return found
+
+
+def _placed(header: list[str], row: list[str]) -> tuple[str, ...]:
+    """The platforms that a row of a table of cells names. One that names none, as each row of a table
+    with no such column, is of all."""
+    said = " ".join(value for name, value in zip(header, row) if _PLACE.match(name.replace("*", "").strip()))
+    words = {word for word in re.findall(r"\w+", said.lower()) if not word.isdigit()}
+    return tuple(p for p in PLATFORMS if p in words) if words <= _KNOWN and words & set(PLATFORMS) else PLATFORMS
 
 
 def _section(text: str, start: int) -> str:
@@ -80,7 +98,7 @@ def _cells(part: str, text: str) -> list[Cell]:
             if not _ID.match(row[0]):
                 raise Unreadable(f"Part {part}: {row[0]!r} is not the id of a cell")
             kept = [[header[n], value] for n, value in enumerate(row) if n not in status]
-            found.append(Cell(row[0], part, hashlib.sha256(json.dumps(kept).encode()).hexdigest()))
+            found.append(Cell(row[0], part, hashlib.sha256(json.dumps(kept).encode()).hexdigest(), _placed(header, row)))
     if not found:
         raise Unreadable(f"Part {part} has no cell")
     return found
@@ -135,4 +153,10 @@ def parse(text: str) -> Runbook:
     twice = sorted({i for i in ids if ids.count(i) > 1})
     if twice:
         raise Unreadable(f"{', '.join(twice)} is there twice")
-    return Runbook(cells, _excluded(text, set(parts)))
+    book = Runbook(cells, _excluded(text, set(parts)))
+    held = {c.id for p in PLATFORMS for c in book.cells_of(p)}
+    owed = {part for p in PLATFORMS for part in parts if (part, p) not in book.excluded}
+    nobody = [c.id for c in cells if c.part in owed and c.id not in held]
+    if nobody:
+        raise Unreadable(f"the matrix excludes every platform that has {', '.join(nobody)}")
+    return book

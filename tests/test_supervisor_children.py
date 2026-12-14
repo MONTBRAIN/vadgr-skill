@@ -23,12 +23,12 @@ class ChildrenCase(SessionsCase):
     def setUp(self):
         super().setUp()
         self.state = State(self.home)
-        self.mono, self.verdict = 0.0, GO
+        self.mono, self.verdict, self.stop = 0.0, GO, None
         self.s, self.main = self.started_main()
         self.children = self.make(self.s)
 
-    def make(self, sessions) -> Children:
-        return Children(self.home, sessions, preflight=lambda: self.verdict, grace_s=GRACE, longest_s=LONGEST,
+    def make(self, sessions, stopped=None) -> Children:
+        return Children(self.home, sessions, preflight=lambda: self.verdict, grace_s=GRACE, longest_s=LONGEST, stopped=stopped or (lambda: self.stop),
                         monotonic=lambda: self.mono)
 
     def ask(self, kind="review", item="item-1", duration_s=600, brief="look at #5", nonce=NONCE, token=None) -> str:
@@ -48,6 +48,38 @@ class ChildrenCase(SessionsCase):
 
     def live(self) -> list[Session]:
         return [s for s in self.fake.sessions if s.running and "--child" in s.prompt]
+
+
+class StopTests(ChildrenCase):
+    def test_a_stop_ends_every_child_and_says_so(self):
+        tokens = [self.started(), self.started(kind="closing")]
+        self.stop = "50 USD"
+        self.assertIsNone(self.children.step())
+        self.assertEqual((self.live(), self.s.children()), ([], []))
+        self.assertEqual([C.outcome(self.home, t) for t in tokens], ["stopped", "stopped"])
+
+    def test_a_stop_that_cannot_be_read_ends_none_and_hides_no_other_end(self):
+        over, late = self.started(), self.started(kind="closing")
+        self.fake.sessions[-2].running = False
+        def unread():
+            raise OSError("the control branch cannot be read")
+        self.children = self.make(self.s, unread)
+        self.assertIsNone(self.children.step())
+        self.assertEqual((C.outcome(self.home, over), C.outcome(self.home, late), len(self.live())), ("ended", None, 1))
+
+    def test_one_that_had_ended_keeps_how_it_ended(self):
+        token = self.started(kind="closing")
+        self.fake.sessions[-1].running = False
+        self.stop = "50 USD"
+        self.children.step()
+        self.assertEqual(C.outcome(self.home, token), "ended")
+
+    def test_one_that_will_not_end_is_named_and_kept(self):
+        token = self.started()
+        self.stop = "50 USD"
+        with mock.patch.object(type(self.s), "end", lambda sessions, entry: False):
+            self.assertIn(token[:8], self.children.step())
+        self.assertIsNone(C.outcome(self.home, token))
 
 
 class ModelTests(ChildrenCase):

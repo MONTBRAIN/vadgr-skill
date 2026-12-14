@@ -63,6 +63,8 @@ elif ref:
     answer(204 if git("update-ref", "-d", "refs/heads/" + ref.group(1)).returncode == 0 else 422, {})
 elif two:
     answer(200, {"status": "ahead" if git("merge-base", "--is-ancestor", two.group(1), two.group(2)).returncode == 0 else "diverged"})
+elif path == "repos/ORG/vadgr/pulls/5":
+    answer(200, {"number": 5, "head": {"ref": "vadgr/0.14/item-1"}})
 elif "/pulls?" in path:
     answer(200, [p for p in state["pulls"] if f"head=bot:{p['head']['ref']}&" in path])
 elif path.startswith("repos/ORG/vadgr/issues/5/comments"):
@@ -150,15 +152,16 @@ def main(evidence: Path) -> int:
         sessions._put(replace(sessions.live_main(), process=machine.Process.me(w.platform)))
         planned = call("gates/items.py", "plan", "--item", "item-1", "--epoch", "1")
 
+        strange = do("comment", number="6", body="the tests pass on Windows")
         bad = {name: do("comment", number="5", body=text) for name, text in BAD.items()}
         before, nothing = w.recorded("intent"), github()["calls"]
         good = do("comment", number="5", body="the tests pass on Windows")
         shown = [c["body"].split("\n")[0] for c in github()["comments"]]
         cell("E2E-LV1 a text", "a comment on a public repository that holds a credential, a machine of a tailnet, a credit to a tool, a long dash or a private name "
-             "is refused, with no intent and no call, and no reason holds the credential or the address; the clean one is there once",
+             "is refused, with no intent and no call, and no reason holds the credential or the address; the clean one is there once; a number that is no pull request of the item gets none",
              {"resume": resumed["exit"], "up": up, "planned": planned.get("state"), "refused": {k: said(v) for k, v in bad.items()}, "intents": len(before),
-              "calls": nothing, "clean": said(good), "comments": shown},
-             up and all(v.get("state") == "refused" for v in bad.values()) and before == [] and nothing == [] and good.get("state") == "done"
+              "calls": nothing, "clean": said(good), "comments": shown, "strange": said(strange)},
+             up and strange.get("state") == "refused" and "#6" in strange["why"] and all(v.get("state") == "refused" for v in bad.values()) and before == [] and nothing == [] and good.get("state") == "done"
              and shown == ["the tests pass on Windows"] and not any(x in json.dumps(bad) for x in (SECRET, ADDRESS)))
 
         opened = call("supervisor/work.py", "open", "--repo", "vadgr", "--item", "item-1", "--epoch", "1", "--branch", "fix")
@@ -170,16 +173,20 @@ def main(evidence: Path) -> int:
             return w.git(tree, "rev-parse", "HEAD")
 
         one = commits("two\n")
+        undesigned = do("push-branch", branch=branch, commit=one)
+        w.ledger.append("item", Item("item-1", 1, "implementing", "", one, "", 0, 14, "ORG/vadgr", "0.9.9").body())
+        w.ledger.push()
         early = do("push-branch", branch=branch, commit=one)
         gates = judged(key)
         pushed = do("push-branch", branch=branch, commit=one)
         two = commits(f"two\nfor {ADDRESS}\n")
         later = judged(key)
         second = do("push-branch", branch=branch, commit=two)
-        cell("E2E-LV2 a push", "a commit with no gates is refused and names them, and goes after they pass; the next commit names a machine of a tailnet, its gate refuses, "
+        cell("E2E-LV2 a push", "a commit of an item whose design did not pass is refused; with no gates it is refused and names them, and goes after they pass; the next commit names a machine of a tailnet, its gate refuses, "
              "and the branch stays at the first",
-             {"early": said(early), "gates": gates, "pushed": said(pushed), "then": later, "second": said(second), "at_first": at_fork(branch) == one},
-             early.get("state") == "refused" and all(g in early["why"] for g in GATES) and {g[0] for g in gates.values()} == {"pass"}
+             {"undesigned": said(undesigned), "early": said(early), "gates": gates, "pushed": said(pushed), "then": later, "second": said(second), "at_first": at_fork(branch) == one},
+             undesigned.get("state") == "refused" and "design comes first" in undesigned["why"]
+             and early.get("state") == "refused" and all(g in early["why"] for g in GATES) and {g[0] for g in gates.values()} == {"pass"}
              and pushed.get("state") == "done" and later["public-text"][0] == "refused" and second.get("state") == "refused" and at_fork(branch) == one)
 
         unkept = do("delete-branch", branch=branch)

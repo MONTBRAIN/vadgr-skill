@@ -11,8 +11,10 @@ from tests.test_effects_run import HOST, OTHER, PLATFORM, REPO
 from tests.test_gates_plan import TOKEN
 from tests.test_obligations_owed import RaiseCase
 
+from gates import findings as F
 from gates import items, review
-from ledger.records import Lease
+from ledger import lease as L
+from ledger.records import Lease, Record
 from ledger.store import Ledger
 from obligations import carry, cells, handoff, named, owed
 from supervisor import children
@@ -506,6 +508,77 @@ class RequestTests(HandoffCase):
     def test_closing_passes_may_be_asked_of_any_host_of_the_map(self):
         for host, ok in ((MAC, True), (HOST, True), ("vadgr-none-01", False)):
             self.assertEqual(self.request("closing", host)[1]["result"], "done" if ok else "error", host)
+
+    def approval(self):
+        return self.mine_(handoff, "request", "--key", self.key, "--what", "approval")
+
+    def test_the_conductor_approves_the_exclusions_of_an_item_that_another_host_holds(self):
+        L.claim(self.mac.ledger, 1)                                          # the item stays with the host that asks
+        self.assertEqual(self.approval()[1]["result"], "done")
+        (row,) = self.mac.open()
+        self.assertEqual((row["what"], sorted(row["left"])), ("approval", ["linux CU", "windows CU", "wsl CU"]))
+        self.assertIn(["CU", "wsl", "it has no window"], row["exclusions"])
+        def approve(where, part, platform, call=self.mac.call):
+            return call(cells, "approve", "--id", where, "--part", part, "--platform", platform)[1]
+        self.results = self.mac.home / "results.json"
+        self.results.write_text("{}")
+        got = self.mac.call(cells, "record", "--id", row["id"], "--part", "CU", "--results", str(self.results))[1]
+        self.assertIn("was not asked for that", got["why"])
+        for wrong in (("none", "CU", "wsl"), (row["id"], "A", "wsl"), (row["id"], "CU", "macos")):
+            self.assertEqual(approve(*wrong)["result"], "error", wrong)
+        self.assertEqual(approve(row["id"], "CU", "wsl")["result"], "done")
+        (left,) = self.mac.open()
+        self.assertEqual(sorted(left["left"]), ["linux CU", "windows CU"])
+        for platform in ("linux", "windows"):
+            self.assertEqual(approve(row["id"], "CU", platform)["result"], "done")
+        self.assertEqual(self.mac.open(), [])
+        self.assertIn("has its answer", self.approval()[1]["why"])                 # there is nothing more to ask
+        why = self.mine_(cells, "every-platform", "--key", self.key)[1]["why"]
+        self.assertTrue(why.startswith("not passed on this head"), why)
+
+    def test_an_exclusion_that_is_not_true_is_a_finding_for_the_holder(self):
+        def refuse(*more, call=self.mine_):
+            return call(cells, "refuse", "--id", row["id"], "--part", "CU", "--platform", "wsl", *more)[1]
+        self.approval()
+        (row,) = [r for r in self.mine_(handoff, "list")[1]["open"] if r["what"] == "approval"]
+        self.assertIn("say why", refuse("--why", " ")["why"])
+        with mock.patch.object(cells, "conducts", lambda desk: False):
+            self.assertIn("conductor", refuse("--why", "it has one")["why"])
+        self.assertEqual(refuse("--why", "this WSL has a window")["result"], "done")
+        (found,) = F.open_ones(self.mine.records(HOST), "item-1")
+        self.assertEqual((found["gate"], found["title"], found["detail"]), ("approval", "Part CU is not excluded for wsl", "this WSL has a window"))
+        (row,) = [r for r in self.mine_(handoff, "list")[1]["open"] if r["what"] == "approval"]
+        self.assertEqual(sorted(row["left"]), ["linux CU", "windows CU"])          # it has its answer
+        got = self.mine_(review, "close", "--key", self.key, "--finding", found["finding"], "--reply", "it has none")[1]
+        self.assertEqual((got["result"], "give the fix" in got["why"]), ("error", True), got)
+        for platform in ("linux", "windows"):
+            self.mine_(cells, "approve", "--id", row["id"], "--part", "CU", "--platform", platform)
+        self.assertIn("has its answer", self.approval()[1]["why"])
+        # Another reason in the matrix is another exclusion, so it can be asked for.
+        book = self.path / f"E2E/{self.minor}/e2e.md"
+        self.write({f"E2E/{self.minor}/e2e.md": book.read_text(encoding="utf-8").replace("it has no window", "its window is the one of Windows")})
+        self.publish()
+        self.assertEqual(self.approval()[1]["result"], "done")
+        (row,) = [r for r in self.mine_(handoff, "list")[1]["open"] if r["what"] == "approval"]
+        self.assertEqual(row["exclusions"], [["CU", "wsl", "its window is the one of Windows"]])
+
+    def test_exclusions_that_nobody_can_read_are_an_error(self):
+        body = {"item": "item-1", "epoch": 4, "head": self.head, "qualified": "q", "what": "approval", "host": HOST, "repo": REPO, "branch": "b"}
+        for given in ("all", ["CU"], [["CU", "wsl"]], [["CU", "wsl", 1]], [["CU", "wsl", "it has no window", "x"]]):
+            with self.assertRaisesRegex(ValueError, "to approve", msg=given):
+                named.whole(Record(id="1", host=HOST, kind="request", at="2026-12-04T00:00:00Z", body={**body, "exclusions": given}))
+
+    def test_a_finding_that_names_no_exclusion_answers_none(self):
+        for given in ("all", None, [["CU"], {"wsl": 1}]):
+            got = named.answered([Record(id="1", host=HOST, kind="finding", at="2026-12-04T00:00:00Z", body={"item": "item-1", "exclusion": given})], "item-1")
+            self.assertFalse(("CU", "wsl", "it has no window") in got, given)
+
+    def test_a_host_that_does_not_conduct_any_more_approves_nothing(self):
+        self.approval()
+        (row,) = [r for r in self.mine_(handoff, "list")[1]["open"] if r["what"] == "approval"]
+        L.claim(self.mac.ledger, 1)
+        got = self.mine_(cells, "approve", "--id", row["id"], "--part", "CU", "--platform", "wsl")[1]
+        self.assertEqual((got["result"], "conductor" in got["why"]), ("error", True), got)
 
     def test_a_head_that_is_not_pushed_cannot_be_asked_for(self):
         self.write({"src/a.rs": "b"})

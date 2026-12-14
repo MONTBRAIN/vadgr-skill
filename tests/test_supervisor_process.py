@@ -27,7 +27,8 @@ from effects.runner import Result
 from ledger.clone import SETTINGS
 from ledger.records import Lease
 from ledger.store import Ledger
-from supervisor import children
+from supervisor import children, worktrees
+from supervisor.recovery import FLAG
 from supervisor import facts as F
 from supervisor import machine as M
 from supervisor import pairs
@@ -466,6 +467,74 @@ class RunTests(HostCase):
         with mock.patch("commands.view.LedgerView.constants", constants):
             self.run_it(beats)
         self.assertGreaterEqual(len(seen), 4)
+
+    def test_a_stop_of_this_host_ends_its_session_and_its_role(self):
+        stopped, leads, ends, real, children = [], [], [], P.Lead, P.Children
+
+        def made(*a, **kw):
+            leads.append(kw["out"])
+            return real(*a, **kw)
+
+        def kids(*a, **kw):
+            ends.append(kw["stopped"])
+            return children(*a, **kw)
+
+        def ended():
+            if not stopped:
+                if self.phase() == "running":
+                    stopped.append(leads[0]())
+                    # Not a budget stop: nothing is spent here, so the chore of the spending clears one.
+                    self.mine.append("stop", {"stop": "owner", "state": "set", "until": None, "reason": "by the owner"})
+                return False
+            return self.phase() == "waiting" and not any(s.running for s in self.fake.sessions)
+        with mock.patch("commands.view.LedgerView.constants", lambda view: {**full_constants(), "supervisor_cycle_s": 1}), \
+                mock.patch.object(P, "Lead", made), mock.patch.object(P, "Children", kids):
+            self.run_it(ended)
+        self.assertEqual((stopped, leads[0](), ends[0]()), ([False], True, "by the owner"))
+        self.assertEqual([r for r in self.mine.records(HOST) if r.kind == "session-end"], [])
+
+    def test_halt_ends_the_session_and_keeps_the_role(self):
+        halted, leads, real = [], [], P.Lead
+
+        def made(*a, **kw):
+            leads.append(kw["out"])
+            return real(*a, **kw)
+
+        def ended():
+            if not halted:
+                if self.phase() == "running":
+                    self.owner_writes("HALT", "", "stop all")
+                    halted.append(1)
+                return False
+            return self.phase() == "waiting" and not any(s.running for s in self.fake.sessions)
+        with mock.patch("commands.view.LedgerView.constants", lambda view: {**full_constants(), "supervisor_cycle_s": 1}), \
+                mock.patch.object(P, "Lead", made):
+            self.run_it(ended)
+        self.assertFalse(leads[0]())
+
+    def test_what_it_began_and_cannot_finish_is_told(self):
+        old = {"key": "k", "kind": "push-branch", "fields": {}, "reason": "", "claim": {}}
+        with mock.patch("verify.records._utc_now", lambda: "2026-11-01T00:00:00Z"):
+            self.mine.append("intent", old)
+        self.mine.append("handover-failed", {"from": "a" * 40, "to": "b" * 40, "why": "no acknowledge"})
+        worktrees.Registry(self.home).add(worktrees.Worktree(self.home / "worktrees" / "w", "ORG/x", "item-1", "fix", 1))
+        State(self.home).write(FLAG, {"schema": 1, "worktrees": [w.key for w in worktrees.Registry(self.home).read()]})
+        self.store.rename(self.tmp / "away.git")
+        hands, real = [], P.Hand
+
+        def made(*a, **kw):
+            hands.append(real(*a, **kw))
+            return hands[-1]
+
+        def told():
+            return {r.body.get("condition") for r in self.mine.records(HOST) if r.kind == "escalation"}
+        wanted = {"effects", "handover-failed", "resumes", "heartbeat"}
+        with mock.patch("commands.view.LedgerView.constants", lambda view: {**full_constants(), "supervisor_cycle_s": 1, "stale_limit_s": 1}), \
+                mock.patch.object(P, "Hand", made):
+            self.run_it(lambda: wanted <= told(), lambda: str(told()))
+        self.assertLessEqual(wanted, told())
+        hands[0].raise_it("machine m2 is gone", "machine m2 is gone")
+        self.assertIn("machine m2 is gone", told())
 
     def test_the_beat_says_the_ticks_the_copy_and_what_is_declared(self):
         import json

@@ -1,14 +1,15 @@
 # What moves an item
 
-Every script here takes `--nonce <nonce> --token <token>` and prints one JSON answer. `error`
+Every script here takes `--nonce <nonce> --token <token>` and prints one JSON answer, with its `result`
+from `fleet/relay.py` or a script of `gates/` or `obligations/` and its `state` from any other. `error`
 is no result: ask again later. A gate that refuses is work to do.
 
 **Never record a result by hand, and never change a script, a rule or a runbook cell so that a
 gate passes.**
 
-`PY SKILL/gates/items.py show --item <id>` says where an item is, and `move --item <id> --to <state>
---head <commit>` moves it and answers with what is missing. A move back, and to `blocked`, needs
-`--why`.
+`PY SKILL/gates/items.py show --item <id>` says where an item is, with the whole text of each of its open
+`findings`. `items.py move --item <id> --to <state> --head <commit>` moves it and answers with what is
+missing. A move back, and to `blocked`, needs `--why`. A `blocked` item goes back to where it was.
 
 When an item or a cell that you block waits for a hand that only the owner has, say it at once:
 `items.py look --item <id> --cell <id> --found <text> --owner <word>`, without `--cell` for the item
@@ -34,6 +35,19 @@ constant. When it is due, try the same `move` again. So find the cause before yo
 
 ## What you send
 
+`PY SKILL/effects/run.py do <kind> --item <id> --epoch <n> --reason <text> --field <name>=<value>`, with each
+field of its kind, and `--field-file <name>=<file>` for a long text. The kinds and their fields:
+
+- `push-branch`: `repo`, `branch`, `commit`. `delete-branch`: `repo`, `branch`.
+- `open-pull-request`: `repo`, `owner` (of the head), `branch`, `base`, `title`, `body`.
+- `edit-pull-request`: `repo`, `number`, `title`, `body`. `close-pull-request`: `repo`, `number`. `comment`:
+  `repo`, `number`, `body`. The number is a pull request of your item or of its design, and for a
+  `comment` also a place where somebody asked.
+- `submit-review`: `repo`, `number`, `head`, `host`, `gate`, `findings`, `model`.
+- `install-build`: `device`, `package`, `artifact`. `pairing-code`: `device`, `request`.
+
+No code of a product is pushed while its item is `planned` or `designed`.
+
 No text and no commit that you send may hold a credential, an address or a name of a tailnet, a credit
 to an AI, or a long dash. For an address or a name of a tailnet write the words `<tailnet address>`, also
 in evidence. A long dash that a program printed stays in its evidence. Nothing in a public repository names the documents, a decision or a step of the plan. Before each push of a commit,
@@ -43,12 +57,12 @@ its tip is merged or kept by an archive. On `refused`, change what its `why` nam
 
 ## `planned`
 
-`SKILL/gates/items.py plan --item <id> --epoch <n>` starts it: the assignment names its iteration,
+`PY SKILL/gates/items.py plan --item <id> --epoch <n>` starts it: the assignment names its iteration,
 its repository and its minor. Write every design document of the iteration in a
 worktree of the documents, with research of today. Its branch is `vadgr/<phase>.<iteration>/design`,
 and the branch of an implementation is `vadgr/<phase>.<iteration>/<item>`: in an A iteration a gate
 refuses any other. These are the iteration branches. You never name one: `PY SKILL/supervisor/work.py
-open` answers it as `pull_branch`, from the item's record, and with `--pull design` in a worktree of
+open --repo <name> --item <id> --epoch <n> --branch <a name of yours>` answers it as `pull_branch`, from the item's record, and with `--pull design` in a worktree of
 the documents it answers the design branch. `pull_branch` is null until `plan` wrote the record.
 Then `PY SKILL/gates/plan.py <gate> --key <worktree>`
 for `iteration`, `pairing`, `design-documents` and `research-date`.
@@ -61,9 +75,10 @@ is of the iteration that it patches, so it has the design branch of that one.
 ## `designed`
 
 `PY SKILL/gates/review.py ask --gate design-review --key <worktree> --duration <s>`, and later
-`take --review <id>`. Answer each finding: `close --key <worktree> --finding <id>` with `--fix
+`review.py take --review <id>`. Answer each finding: `review.py close --key <worktree> --finding <id>` with `--fix
 <commit>`, or with `--reply <text>` when nothing needs to change. `design-review` passes for
-one head: a fix is reviewed again. A review runs on Fable. On `again`, ask once more. On
+one head: a fix is reviewed again. A review runs on Fable. A second look that is no gate is a child of
+`PY SKILL/supervisor/ask.py child --kind review --item <id> --duration <s> --brief-file <file>`. On `again`, ask once more. On
 `blocked`, which is also the third that is no review of that head, move the item to `blocked`
 with its `why`. `ask` itself answers `blocked` then, and takes one more a day later.
 
@@ -88,6 +103,13 @@ Push the branch. `PY SKILL/obligations/owed.py --key <worktree>` says who owes w
 parts. Put what each cell printed in a file under `<VADGR_HOME>/evidence/<item>`, and
 `PY SKILL/obligations/cells.py record --key <worktree> --part <X> --results <file>`, then `own-cells`.
 
+The file has one row for each cell of the part that this platform has, and no other: `{"A1": {"result":
+"pass", "observed": <what you saw>, "evidence": [<file>, ...]}, "A2": {"result": "blocked", "observed":
+<what is missing>, "evidence": []}}`. The results are `pass`, `fail` and `blocked`. The `Platform` column
+of a runbook's table says which platforms have the cell: windows, linux, macos, wsl. A row that names
+none is of all four, and so is one with a word beside them that no list knows, such as `except`. Name the
+platforms that have the cell, and no other. A change of the runbook that takes a platform from a cell is a loss.
+
 A result is what you saw and captured. A cell that you did not run has no result. A failure
 goes into a test first, then a fix, and the cell runs again from a clean state.
 
@@ -104,12 +126,14 @@ that starts with a dot, at its path there, and the `.gitattributes` at its top, 
 `e2e_evidence/<repo>-<minor>/` of the documents, and commit them with the `.gitattributes` first
 or in the same commit, so git stores every file as written. For a patch, add its row to
 `general/PATCHES.md` in the same pull request, with the runbook that caught the defect under `Found
-by`: `evidence` wants it. When you conduct,
-`cells.py approve --key <worktree> --part <X> --platform <p>` for each exclusion of the matrix that
-is true. Three closing passes: `review.py ask --gate closing --slot <1 to 3>`.
+by`: `evidence` wants it. When the matrix excludes a part for a platform, `handoff.py request --key
+<worktree> --what approval`: the conductor answers each, also when that is you. Three closing passes:
+`review.py ask --gate closing --key <worktree> --slot <1 to 3> --duration <s>`, which together run every
+cell of their platforms.
 
 Before `every-platform`, raise the final pass on the final head: `owed.py --key <worktree> --final`.
-The gates: `cells.py` for `every-platform`, `closing-passes` and `evidence` (with `--docs-key`), the
+The gates: `cells.py <gate> --key <worktree>` for `own-cells`, `every-platform`, `closing-passes` and, as
+`cells.py evidence --key <worktree> --docs-key <worktree of the documents>`, for `evidence`, the
 `code-review` of another machine, and `ci`: `PY SKILL/gates/delivery.py ci --item <id> --head <commit>
 --pr <n>`.
 
@@ -135,7 +159,8 @@ in an A iteration, as `owner-design` is for the design. The verifying job merges
 until it is built, an item stops at `ready`. `merged-upstream` and `released-upstream` of
 `delivery.py` read the merge and the release. No patch is released before its row is on the default
 branch of the documents, so keep its evidence pull request passing until that one merges too. Then
-write the tracker, and remove every branch and worktree of the item: `tracker` and `clean-trees`.
+write the tracker, and remove every branch and worktree of the item, a worktree with `work.py close --key
+<key>`: `tracker` and `clean-trees`. Then move the item to `closed`.
 A branch with commits that no merged pull request holds may not be deleted. `clean-trees` names it,
 the conductor then keeps it in the store, and a later tick can delete it.
 
@@ -152,9 +177,9 @@ head.
 When the item comes to you from another host, do these steps one after the other:
 
 1. Re-apply each place that `work.py inherit` names.
-2. Close the pull requests of the earlier epoch: the product's and the evidence pull request in the
-   documents.
-3. Delete the iteration branches of the item. Do not delete the design branch: the other items of
+2. Close the pull requests of the earlier epoch, with `close-pull-request`: the product's and the
+   evidence pull request in the documents.
+3. Delete the iteration branches of the item, with `delete-branch`. Do not delete the design branch: the other items of
    the iteration use it too. Fetch it, and push forward from its tip.
 4. Push your work to the iteration branches as new commits.
 5. Open the new pull requests.
@@ -168,10 +193,15 @@ gone when the conductor looked, so do not wait for it to name one.
 `handoff.py open --id <id>` gives a tree at exactly that head. You push nothing to the branch of
 another host.
 
-- `cells`: run the parts in `left` there, and `cells.py record --id <id>` each. On WSL first
+- `cells`: run the parts in `left` there, and `cells.py record --id <id> --part <X> --results <file>` each. On WSL first
   `PY SKILL/obligations/archive.py fetch --id <id>`, and test that archive with `--artifact <sha256>`.
 - `wsl-archive`: `archive.py build --id <id>`.
-- `code-review` and `closing`: `review.py ask --gate <it> --id <id>`, and `take`. Ask as often as for
+- `approval`: for each of the `exclusions`, a part, a platform and a reason, `cells.py approve --id <id> --part <X>
+  --platform <p>` when the reason is true: the platform can not have that part. "There is no machine for it" is no
+  reason. Answer one that is not true with `cells.py refuse --id <id> --part <X> --platform <p> --why <text>`. The
+  holder gets it as a finding, whose fix is a commit that changes the matrix.
+- `code-review` and `closing`: `review.py ask --gate <it> --id <id> --duration <s>`, with `--slot <1 to 3>` for
+  `closing`, and `take`. Ask as often as for
   a `design-review`, and then leave it. After a `code-review` that passed, `submit-review` as for
   the design, with `--request <id>` in place of `--item` and `--epoch`. The number is that of the
   open pull request of that head, which the GitHub tool lists.

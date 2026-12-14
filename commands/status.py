@@ -89,10 +89,14 @@ def _ends(records: list[Record], lead_s: int, now) -> list[tuple[str, int | None
     return []
 
 
-def _stops(host_id: str, records: list[Record], now) -> list[str]:
+_STOP_WORDS = {"owner": "STOPPED", "budget": "BUDGET", "usage-limit": "LIMIT", "cannot-start": "NO START", "not-enabled": "NOT ENABLED"}
+
+
+def _stops(host_id: str, records: list[Record], now, is_in: bool) -> list[str]:
+    """`is_in`: admitted and not retired. Of any other host its own line says why it is not enabled."""
     out = []
-    for kind, word in (("owner", "STOPPED"), ("budget", "BUDGET")):
-        held = held_stop(records, kind, now)
+    for kind, word in _STOP_WORDS.items():
+        held = held_stop(records, kind, now) if is_in or kind != "not-enabled" else None
         if held is not None:
             reason = held.get("reason")
             out.append(f"{word} {screen.short(host_id)} {reason if isinstance(reason, str) else ''}".rstrip())
@@ -149,7 +153,7 @@ def gather(view) -> Status:
     for h in host_map["hosts"]:
         records = view.records(h["host_id"])
         state, reason = _setup(records)
-        stops_of[h["host_id"]], spent_of[h["host_id"]] = _stops(h["host_id"], records, now), _spent(records)
+        stops_of[h["host_id"]], spent_of[h["host_id"]] = _stops(h["host_id"], records, now, state == "admitted" and h["host_id"] not in gone), _spent(records)
         if h["host_id"] not in gone:
             told_of[h["host_id"]] = [_told(r, now) for r in told.shown(records, now)]
             end_of.update({h["host_id"]: _told(r, now) for r in records if r.kind == "session-end" and not r.opaque})
@@ -164,7 +168,7 @@ def gather(view) -> Status:
     needs += _waits(everything, works)
     # The brake of the newest record; "-" says the oracle has never computed one.
     ceiling, today = f"{ceiling_words(ceiling_of(view.control_text(CEILING)))}, {shown(newest(everything))}", now.strftime("%Y-%m-%d")
-    return Status(view.halted(), hosts, view.control_problems() + needs + [line for _, line in ends] + told.for_owner(everything, [h["host_id"] for h in host_map["hosts"]]),
+    return Status(view.halted(), hosts, view.control_problems() + needs + told.for_owner(everything, [h["host_id"] for h in host_map["hosts"]]) + [line for _, line in ends],
                   [line for lines in stops_of.values() for line in lines],
                   _spend_line(list(spent_of.values()), hosted.reviews_usd(everything, today)), phone, ceiling,
                   f"lessons open: {len(still_open(everything))}", hosted.lines(everything) + review_lines(everything, today),
