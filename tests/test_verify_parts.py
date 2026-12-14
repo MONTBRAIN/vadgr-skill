@@ -146,6 +146,15 @@ class CellPlatformTests(unittest.TestCase):
         # Another column may name a platform and says nothing of where the cell runs.
         self.assertEqual(self.ids(BOOK.replace("| start it |", "| start it as on macOS |"), "windows"), ["A1", "AW2"])
 
+    def test_a_word_that_is_not_known_gives_no_platform_away(self):
+        for text in ("every host except WSL", "not Windows", "all but macOS", "Windows Subsystem for Linux", "win, linux", "Linux (not WSL)", "WSL2", ""):
+            for platform in PLATFORMS[:2] + PLATFORMS[3:]:
+                self.assertIn("AW2", self.ids(NAMED.replace("WSL x64, then macOS", text), platform), (text, platform))
+        for text, want in (("native Linux x86_64, then aarch64; X11 and Wayland", {"linux"}), ("Windows 11 x64 and ARM64 where supported", {"windows"}),
+                           ("both macOS architectures", {"macos"}), ("**Windows**, WSL", {"windows", "wsl"})):
+            book = parse(NAMED.replace("WSL x64, then macOS", text))
+            self.assertEqual({p for p in PLATFORMS if "AW2" in [c.id for c in book.cells_of(p)]}, want, text)
+
     def test_each_title_of_that_column(self):
         for title in ("platform", "Platforms", "OS", "operating system"):
             self.assertEqual(self.ids(NAMED.replace("Operating system and architecture", title), "windows"), ["A1"], title)

@@ -12,6 +12,7 @@ from tests.test_gates_plan import TOKEN
 from tests.test_obligations_owed import RaiseCase
 
 from gates import items, review
+from ledger import lease as L
 from ledger.records import Lease
 from ledger.store import Ledger
 from obligations import carry, cells, handoff, named, owed
@@ -506,6 +507,36 @@ class RequestTests(HandoffCase):
     def test_closing_passes_may_be_asked_of_any_host_of_the_map(self):
         for host, ok in ((MAC, True), (HOST, True), ("vadgr-none-01", False)):
             self.assertEqual(self.request("closing", host)[1]["result"], "done" if ok else "error", host)
+
+    def approval(self):
+        return self.mine_(handoff, "request", "--key", self.key, "--what", "approval")
+
+    def test_the_conductor_approves_the_exclusions_of_an_item_that_another_host_holds(self):
+        L.claim(self.mac.ledger, 1)                                          # the item stays with the host that asks
+        self.assertEqual(self.approval()[1]["result"], "done")
+        (row,) = self.mac.open()
+        self.assertEqual((row["what"], sorted(row["left"])), ("approval", ["linux CU", "windows CU", "wsl CU"]))
+        self.assertIn(["CU", "wsl", "it has no window"], row["exclusions"])
+        def approve(where, part, platform, call=self.mac.call):
+            return call(cells, "approve", "--id", where, "--part", part, "--platform", platform)[1]
+        for wrong in (("none", "CU", "wsl"), (row["id"], "A", "wsl"), (row["id"], "CU", "macos")):
+            self.assertEqual(approve(*wrong)["result"], "error", wrong)
+        self.assertEqual(approve(row["id"], "CU", "wsl")["result"], "done")
+        (left,) = self.mac.open()
+        self.assertEqual(sorted(left["left"]), ["linux CU", "windows CU"])
+        for platform in ("linux", "windows"):
+            self.assertEqual(approve(row["id"], "CU", platform)["result"], "done")
+        self.assertEqual(self.mac.open(), [])
+        self.assertIn("approved", self.approval()[1]["why"])                 # there is nothing more to ask
+        why = self.mine_(cells, "every-platform", "--key", self.key)[1]["why"]
+        self.assertTrue(why.startswith("not passed on this head"), why)
+
+    def test_a_host_that_does_not_conduct_any_more_approves_nothing(self):
+        self.approval()
+        (row,) = [r for r in self.mine_(handoff, "list")[1]["open"] if r["what"] == "approval"]
+        L.claim(self.mac.ledger, 1)
+        got = self.mine_(cells, "approve", "--id", row["id"], "--part", "CU", "--platform", "wsl")[1]
+        self.assertEqual((got["result"], "conductor" in got["why"]), ("error", True), got)
 
     def test_a_head_that_is_not_pushed_cannot_be_asked_for(self):
         self.write({"src/a.rs": "b"})

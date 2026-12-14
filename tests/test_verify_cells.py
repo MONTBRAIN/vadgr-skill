@@ -63,6 +63,12 @@ class StateTests(unittest.TestCase):
         for definitions in ({**DEFS, "A1": "x"}, {"A1": DEFS["A1"]}):
             self.assertEqual(C.unproved(parse(BOOK), [rec(definitions=definitions)], "item-1", "windows", "q1", ["A"]), ["A"])
 
+    def test_a_part_that_passed_proves_only_the_cells_that_passed(self):
+        for row in ({"result": "elsewhere", "observed": "x", "evidence": []}, {"result": "blocked"}, {}, "pass", None):
+            each = {"A1": {"result": "pass", "observed": "", "evidence": []}, **({} if row is None else {"AW2": row})}
+            self.assertEqual(C.unproved(parse(BOOK), [rec(each=each)], "item-1", "windows", "q1", ["A"]), ["A"], row)
+            self.assertEqual(C.last_proved([rec(each=each)], "item-1", "windows"), ("h1", {"A1": DEFS["A1"]}), row)
+
     def test_a_record_that_cannot_be_read_is_an_error(self):
         for one in (rec(opaque=True), replace(rec(), body={"item": "item-1", "platform": "windows", "qualified": "q1"})):
             with self.assertRaises(ValueError):

@@ -332,6 +332,14 @@ class MatrixTests(unittest.TestCase):
         self.assertEqual(compare(P, ROWS, head), [["matrix", P, "Part", "cells", 1, "Linux"],
                                                   ["matrix", P, "Part", "cells", 1, "WSL"]])
 
+    def test_a_cell_that_fewer_platforms_have_is_lost(self):
+        def of(title, text):
+            return ROWS.replace("| id | action |", f"| id | {title} |").replace("| run it |", f"| {text} |")
+        two, one = of("Platform", "WSL and macOS"), of("Platform", "WSL")
+        for base, head, lost in ((ROWS, two, True), (two, one, True), (two, of("Platform", "Linux"), True), (one, two, False), (two, ROWS, False),
+                                 (one, of("action", "Linux"), False), (one, of("Platform", "not macOS"), False)):
+            self.assertEqual(compare(P, base, head), [["cell", P, "A1", 1, "platform"]] if lost else [], (base[:60], head[:60]))
+
     def test_an_entry_not_needed_on_the_base_and_removed_is_no_loss(self):
         base = "| id | Expected | WSL | macOS |\n|---|---|---|---|\n| 1 | x | pass | Not-Needed: y |\n"
         self.assertEqual(compare(P, base, "| id | Expected | WSL |\n|---|---|---|\n| 1 | x | pass |\n"), [])

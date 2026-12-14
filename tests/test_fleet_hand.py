@@ -168,8 +168,8 @@ class ItemTests(HandCase):
 
 
 class AskedTests(HandCase):
-    def ask(self, host_id=LINUX, platform="linux", what="cells", kind="obligation", item="item-1"):
-        body = {"item": item, "epoch": 3, "head": "a" * 40, "qualified": "q", "what": what, "host": host_id, "repo": REPO, "branch": "b"}
+    def ask(self, host_id=LINUX, platform="linux", what="cells", kind="obligation", item="item-1", **more):
+        body = {"item": item, "epoch": 3, "head": "a" * 40, "qualified": "q", "what": what, "host": host_id, "repo": REPO, "branch": "b", **more}
         if kind == "obligation":
             body |= {"platform": platform, "parts": ["A"], "why": "w"}
         self.mine.append(kind, body)
@@ -264,6 +264,11 @@ class AskedTests(HandCase):
         ((new,),) = [[h for h in (SPARE, LINUX2, LINUX, WSL) if self.asked(h)]]
         self.assertIn(new, (SPARE, LINUX2))
         self.assertEqual(self.asked(new), [(name, "code-review")])
+
+    def test_what_the_conductor_must_approve_goes_to_the_one_that_conducts_now(self):
+        self.ask(MAC, what="approval", kind="request", exclusions=[["CU", "wsl", "it has no window"]])
+        self.step(MAC)
+        self.assertEqual([h for h in (HOST, SPARE, LINUX2, LINUX, WSL) if self.asked(h)], [HOST])
 
     def test_it_comes_back_to_nobody(self):
         self.ask()

@@ -13,7 +13,7 @@ from tests.test_verify_parts import BOOK, NAMED
 
 from gates.items import REQUIRED
 from ledger import lease as L
-from obligations import cells, heads, owed
+from obligations import cells, handoff, heads, owed
 from verify.parts import PLATFORMS, parse
 
 DEFS = {c.id: c.definition for c in parse(BOOK).cells}
@@ -178,7 +178,12 @@ class GateCase(CellCase):
         self.mine.push()
 
     def approve(self, part="CU", platform="wsl", why=None):
-        return self.ask_cells("approve", "--key", self.key, "--part", part, "--platform", platform)[1]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            handoff.main(["request", "--key", self.key, "--what", "approval", "--nonce", self.nonce, "--token", TOKEN, "--home", str(self.home)])
+            handoff.main(["list", "--nonce", self.nonce, "--token", TOKEN, "--home", str(self.home)])
+        rows = [r for r in json.loads(out.getvalue().splitlines()[-1])["open"] if r["what"] == "approval"]
+        return self.ask_cells("approve", "--id", rows[0]["id"] if rows else "none", "--part", part, "--platform", platform)[1]
 
 
 class OwnTests(GateCase):
