@@ -248,7 +248,7 @@ class Session(Desk):
         me = next(h for h in (self.view.host_map() or {"hosts": []})["hosts"] if h["host_id"] == self.host.host_id)
         folder = c.home / "closing" / f"{c.head[:12]}-{self.args.slot}"
         return {"port": me["port_range"][0] + 10 * self.args.slot, "folder": str(folder), "minor": item.minor,
-                "cells": [cell.id for cell in book.cells if cell.part in book.owed(me["platform"])],
+                "cells": [cell.id for cell in book.cells_of(me["platform"])],
                 "qualified": heads.qualified(c.tree, c.head)}
 
     def take(self) -> dict:

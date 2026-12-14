@@ -40,7 +40,7 @@ from verify import cells as rules  # noqa: E402
 from verify.cells import CLOSINGS  # noqa: E402,F401  read by callers
 from verify.parts import PLATFORMS  # noqa: E402
 
-RESULTS = ("pass", "fail", "blocked", "elsewhere")
+RESULTS = ("pass", "fail", "blocked")
 _OBSERVED = 2000
 
 
@@ -90,8 +90,6 @@ def read_results(folder: Path, scanner: Scanner, ids: list[str], text: str, know
             raise Unjudged(f"{name} has no captured output, so it is not a pass")
         kept[name] = {"result": row["result"], "observed": row["observed"].strip(), "evidence": evidence}
     ends = {row["result"] for row in kept.values()}
-    if ends == {"elsewhere"}:
-        raise Unjudged("no cell of this part ran here")
     return kept, "fail" if "fail" in ends else "blocked" if "blocked" in ends else "pass"
 
 
@@ -116,9 +114,9 @@ class Cells:
         owed = self.book.owed(platform) if self.asked is None else self.asked.body["parts"] if self.asked.body["platform"] == platform else []
         if part not in owed:
             raise Unjudged(f"{platform} owes no Part {part}")
-        ids = self.book.parts()[part]
+        mine = self.book.cells_of(platform, part)
         folder = self.desk.home / "evidence" / self.item.item
-        each, result = read_results(folder, Scanner(self.desk.home), ids, results.read_text(encoding="utf-8"),
+        each, result = read_results(folder, Scanner(self.desk.home), [c.id for c in mine], results.read_text(encoding="utf-8"),
                                     repo.held((self.c.tree, self.c.head)))
         names = [one["name"] for row in each.values() for one in row["evidence"]]
         if self.asked is not None and names:
@@ -126,29 +124,20 @@ class Cells:
             carry.push(self.desk.config.store_url, self.desk.home / "carry.git", self.item.item, self.desk.host.host_id, part, folder, names)
         self.desk.append(("cell", {"item": self.item.item, "epoch": self.item.epoch, "platform": platform, "head": self.c.head,
                                    "qualified": self.qualified, "part": part, "cells": each, "result": result, "artifact": artifact,
-                                   "definitions": {c.id: c.definition for c in self.book.cells if c.part == part}}))
+                                   "definitions": {c.id: c.definition for c in mine}}))
         return {"result": result, "head": self.c.head, "qualified": self.qualified}
 
-    def _lack(self, part: str, platform: str, cell: str) -> dict:
-        """The word of the host that says that its platform does not have that cell."""
-        body = rules.newest_results(self.records, self.item.item, platform, self.qualified).get(part, {})
-        row = body.get("cells", {}).get(cell, {})
-        if row.get("result") != "elsewhere":
-            raise Unjudged(f"no result of this head says that {platform} does not have {cell} of Part {part}")
-        return {"cell": cell, "why": row["observed"], "definition": body["definitions"].get(cell)}
-
-    def approve(self, part: str, platform: str, cell: str = "") -> dict:
+    def approve(self, part: str, platform: str) -> dict:
         why = self.book.excluded.get((part, platform))
-        if why is None and not cell:
+        if why is None:
             raise Unjudged(f"the matrix does not exclude Part {part} for {platform}")
-        more = self._lack(part, platform, cell) if cell else {"why": why}
         if not conducts(self.desk):
             raise Unjudged("only the conductor approves an exclusion")
         outcome = L.conductor_record(self.desk.host.ledger, "judgement", {"what": "not-needed", "item": self.item.item, "part": part,
-                                                                          "platform": platform, **more})
+                                                                          "platform": platform, "why": why})
         if outcome is not PushOutcome.PUSHED:
             raise Unjudged(f"the ledger push is {outcome.value}")
-        return {"result": "done", **({"why": more["why"]} if cell else {})}
+        return {"result": "done"}
 
     # -- the gates -----------------------------------------------------------------------
 
@@ -219,7 +208,6 @@ def main(argv: list[str]) -> int:
     made["record"].add_argument("--results", required=True, type=Path)
     made["record"].add_argument("--artifact", default="")
     made["approve"].add_argument("--platform", required=True, choices=PLATFORMS)
-    made["approve"].add_argument("--cell", default="", help="one that this platform said is elsewhere")
     made["evidence"].add_argument("--docs-key", required=True)
     args = parser.parse_args(argv)
     host, code = H.opened(args.home)
@@ -236,7 +224,7 @@ def main(argv: list[str]) -> int:
         if args.what == "record":
             got = cells.record(args.part, args.results, args.artifact)
         elif args.what == "approve":
-            got = cells.approve(args.part, args.platform, args.cell)
+            got = cells.approve(args.part, args.platform)
         else:
             decide = {"own-cells": cells.own, "every-platform": cells.every, "closing-passes": cells.closing,
                       "evidence": lambda: cells.evidence(args.docs_key)}[args.what]

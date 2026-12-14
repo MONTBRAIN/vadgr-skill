@@ -78,7 +78,7 @@ def parts_of(book: Runbook, rules: dict, name: str, platform: str, changed: list
     owes, why = platforms_of(rules, name, changed)
     if platform in owes:
         return mine, why
-    voided = sorted({c.part for c in book.cells if c.part in mine and proved.get(c.id) != c.definition})
+    voided = sorted({c.part for c in book.cells_of(platform) if proved.get(c.id) != c.definition})
     if voided:
         return [p for p in mine if p in voided], "the definition of a cell changed"
     return [], why if changed else "nothing changed since it passed"
@@ -142,7 +142,7 @@ def raised(desk: Desk, c: Context, final: bool = False) -> list[dict]:
             # A computed exemption never replaces the final pass.
             parts, why = book.owed(platform), "the final pass on the final head"
         # The runbook is outside the qualified head, so the definitions say what is asked.
-        definitions = {p: {c.id: c.definition for c in book.cells if c.part == p} for p in parts}
+        definitions = {p: {c.id: c.definition for c in book.cells_of(platform, p)} for p in parts}
         rows.append({"what": "cells", "host": hosts[platform], "platform": platform, "parts": parts, "why": why,
                      "definitions": definitions})
         if platform == "wsl" and parts:

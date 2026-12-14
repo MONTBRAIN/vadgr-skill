@@ -40,10 +40,10 @@ BOOK = """# 0.9.9 - a probe: e2e runbook
 
 ## Part A: the probe runs
 
-| # | Precondition | Goal | Expected | Status |
+| # | Platform | Goal | Expected | Status |
 |---|---|---|---|---|
-| AW1 | none | run probe.py on Windows | the word and Windows | not run |
-| AQ1 | none | run probe.py in WSL | the word and Linux | not run |
+| AW1 | Windows | run probe.py on Windows | the word and Windows | not run |
+| AQ1 | WSL | run probe.py in WSL | the word and Linux | not run |
 
 ## Per-OS results
 
@@ -98,7 +98,7 @@ class Host:
         except ValueError:
             return {"exit": r.returncode, "result": "none", "why": (r.stdout + r.stderr)[-800:]}
 
-    def probe(self, tree: Path, cell: str, other: str) -> tuple[str, str]:
+    def probe(self, tree: Path, cell: str) -> tuple[str, str]:
         """Runs the cell in that tree and captures it. The results file, and what it printed."""
         r = subprocess.run([sys.executable, "-B", "probe.py"], cwd=tree, capture_output=True, timeout=60)
         folder = self.home / "evidence" / "item-1"
@@ -106,8 +106,7 @@ class Host:
         (folder / f"{cell}.txt").write_bytes(r.stdout + r.stderr + f"exit {r.returncode}".encode())
         results = self.work / "results.json"
         results.write_text(json.dumps({
-            cell: {"result": "pass" if r.returncode == 0 else "fail", "observed": r.stdout.decode().strip() or "nothing", "evidence": [f"{cell}.txt"]},
-            other: {"result": "elsewhere", "observed": "the cell of the other platform", "evidence": []}}))
+            cell: {"result": "pass" if r.returncode == 0 else "fail", "observed": r.stdout.decode().strip() or "nothing", "evidence": [f"{cell}.txt"]}}))
         return str(results), r.stdout.decode().strip()
 
 
@@ -137,7 +136,7 @@ def other(shared: str) -> int:
         opened = host.call("obligations/handoff.py", "open", "--id", row["id"])
         tree = Path(opened["path"])
         said["head"] = git(tree, "rev-parse", "HEAD")
-        results, printed = host.probe(tree, "AQ1", "AW1")
+        results, printed = host.probe(tree, "AQ1")
         said["printed"] = printed
         # No Linux host is here and the tailnet copy needs the owner's setup, so a second ledger
         # identity plays the Linux host that the assignee asked to build, and the bytes are put
@@ -260,7 +259,7 @@ def main(evidence: Path) -> int:
         collected = host.call("obligations/handoff.py", "collect", "--key", key)
         files = [Path(f).read_text() for f in collected.get("files", [])]
         own = gate("own-cells")
-        results, printed = host.probe(tree, "AW1", "AQ1")
+        results, printed = host.probe(tree, "AW1")
         recorded = host.call("obligations/cells.py", "record", "--key", key, "--part", "A", "--results", results)
         own_after, unapproved = gate("own-cells"), gate("every-platform")
         for platform in ("linux", "macos"):
@@ -284,7 +283,7 @@ def main(evidence: Path) -> int:
         cell("E2E-HO3 a new head", "a result written into the runbook keeps what is proved; a change of the code voids it, and WSL is asked "
              "for the new head, idle on the screen until its archive is built, and runs that", {"kept": kept, "voided": voided, "screen": asked_again, "wsl_head": again.get("head") == second, "printed": again.get("printed")},
              kept["result"] == "pass" and voided["result"] == "refused"
-             and any(l.startswith("wsl-01   idle") and "cells 0/2" in l for l in asked_again) and again.get("head") == second and "two Linux" in again.get("printed", ""))
+             and any(l.startswith("wsl-01   idle") and "cells 0/1" in l for l in asked_again) and again.get("head") == second and "two Linux" in again.get("printed", ""))
 
         (work / "store.git" / "refs" / "vadgr").rename(work / "store.git" / "refs" / "gone")
         lost = host.call("obligations/handoff.py", "collect", "--key", key)

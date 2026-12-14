@@ -1,7 +1,7 @@
 # What moves an item
 
-Every script here takes `--nonce <nonce> --token <token>` and prints one JSON answer, with its
-`result` from a script of `gates/` or `obligations/` and its `state` from any other. `error`
+Every script here takes `--nonce <nonce> --token <token>` and prints one JSON answer, with its `result`
+from `fleet/relay.py` or a script of `gates/` or `obligations/` and its `state` from any other. `error`
 is no result: ask again later. A gate that refuses is work to do.
 
 **Never record a result by hand, and never change a script, a rule or a runbook cell so that a
@@ -103,10 +103,11 @@ Push the branch. `PY SKILL/obligations/owed.py --key <worktree>` says who owes w
 parts. Put what each cell printed in a file under `<VADGR_HOME>/evidence/<item>`, and
 `PY SKILL/obligations/cells.py record --key <worktree> --part <X> --results <file>`, then `own-cells`.
 
-The file has one row for each cell of the part, and no other: `{"A1": {"result": "pass", "observed":
-<what you saw>, "evidence": [<file>, ...]}, "A2": {"result": "blocked", "observed": <what is missing>,
-"evidence": []}}`. The results are `pass`, `fail`, `blocked`, and `elsewhere` for a cell that this platform
-does not have, whose `observed` says why: the conductor must approve it.
+The file has one row for each cell of the part that this platform has, and no other: `{"A1": {"result":
+"pass", "observed": <what you saw>, "evidence": [<file>, ...]}, "A2": {"result": "blocked", "observed":
+<what is missing>, "evidence": []}}`. The results are `pass`, `fail` and `blocked`. The `Platform` column
+of a runbook's table says which platforms have the cell: windows, linux, macos, wsl. A row that names
+none is of all four.
 
 A result is what you saw and captured. A cell that you did not run has no result. A failure
 goes into a test first, then a fix, and the cell runs again from a clean state.
@@ -126,8 +127,7 @@ or in the same commit, so git stores every file as written. For a patch, add its
 `general/PATCHES.md` in the same pull request, with the runbook that caught the defect under `Found
 by`: `evidence` wants it. When you conduct,
 `cells.py approve --key <worktree> --part <X> --platform <p>` for each exclusion of the matrix that
-is true, and `cells.py approve --key <worktree> --part <X> --platform <p> --cell <id>` for each cell that
-`every-platform` names as `elsewhere`, when the reason of its host is true. Three closing passes:
+is true. Three closing passes:
 `review.py ask --gate closing --key <worktree> --slot <1 to 3> --duration <s>`, which together run every
 cell of their platforms.
 
@@ -196,7 +196,8 @@ another host.
 - `cells`: run the parts in `left` there, and `cells.py record --id <id> --part <X> --results <file>` each. On WSL first
   `PY SKILL/obligations/archive.py fetch --id <id>`, and test that archive with `--artifact <sha256>`.
 - `wsl-archive`: `archive.py build --id <id>`.
-- `code-review` and `closing`: `review.py ask --gate <it> --id <id> --duration <s>`, and `take`. Ask as often as for
+- `code-review` and `closing`: `review.py ask --gate <it> --id <id> --duration <s>`, with `--slot <1 to 3>` for
+  `closing`, and `take`. Ask as often as for
   a `design-review`, and then leave it. After a `code-review` that passed, `submit-review` as for
   the design, with `--request <id>` in place of `--item` and `--epoch`. The number is that of the
   open pull request of that head, which the GitHub tool lists.

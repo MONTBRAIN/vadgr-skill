@@ -12,6 +12,7 @@ PLATFORMS = ("windows", "linux", "macos", "wsl")
 _PART = re.compile(r"^## Part ([A-Z][A-Z0-9]*)\b.*$", re.MULTILINE)
 _ID = re.compile(r"\A[A-Z][A-Z0-9]*(-[A-Z0-9]+)*[a-z]?\Z")
 _MATRIX = re.compile(r"^## Per-OS results\b.*$", re.MULTILINE)
+_PLACE = re.compile(r"\A(?:platforms?|os|operating system.*)\Z", re.IGNORECASE)     # the column that says where a cell runs
 _NOT_NEEDED = re.compile(r"\Anot-needed\b[:.,\s]*", re.IGNORECASE)
 
 
@@ -24,6 +25,7 @@ class Cell:
     id: str
     part: str
     definition: str
+    platforms: tuple[str, ...] = PLATFORMS
 
 
 @dataclass(frozen=True)
@@ -37,10 +39,14 @@ class Runbook:
             found.setdefault(cell.part, []).append(cell.id)
         return found
 
-    def owed(self, platform: str) -> list[str]:
+    def cells_of(self, platform: str, part: str | None = None) -> list[Cell]:
+        """The cells that this platform has, of every part or of one."""
         if platform not in PLATFORMS:
             raise KeyError(platform)
-        return [part for part in self.parts() if (part, platform) not in self.excluded]
+        return [c for c in self.cells if platform in c.platforms and (c.part, platform) not in self.excluded and part in (None, c.part)]
+
+    def owed(self, platform: str) -> list[str]:
+        return list(dict.fromkeys(cell.part for cell in self.cells_of(platform)))
 
 
 def _row(line: str) -> list[str]:
@@ -80,7 +86,10 @@ def _cells(part: str, text: str) -> list[Cell]:
             if not _ID.match(row[0]):
                 raise Unreadable(f"Part {part}: {row[0]!r} is not the id of a cell")
             kept = [[header[n], value] for n, value in enumerate(row) if n not in status]
-            found.append(Cell(row[0], part, hashlib.sha256(json.dumps(kept).encode()).hexdigest()))
+            # A row that names no platform there is of every one, as is each row of a table with no such column.
+            place = " ".join(row[n] for n, name in enumerate(header) if _PLACE.match(name)).lower()
+            found.append(Cell(row[0], part, hashlib.sha256(json.dumps(kept).encode()).hexdigest(),
+                              tuple(p for p in PLATFORMS if re.search(rf"\b{p}\b", place)) or PLATFORMS))
     if not found:
         raise Unreadable(f"Part {part} has no cell")
     return found
@@ -135,4 +144,10 @@ def parse(text: str) -> Runbook:
     twice = sorted({i for i in ids if ids.count(i) > 1})
     if twice:
         raise Unreadable(f"{', '.join(twice)} is there twice")
-    return Runbook(cells, _excluded(text, set(parts)))
+    book = Runbook(cells, _excluded(text, set(parts)))
+    held = {c.id for p in PLATFORMS for c in book.cells_of(p)}
+    owed = {part for p in PLATFORMS for part in parts if (part, p) not in book.excluded}
+    nobody = [c.id for c in cells if c.part in owed and c.id not in held]
+    if nobody:
+        raise Unreadable(f"the matrix excludes every platform that has {', '.join(nobody)}")
+    return book

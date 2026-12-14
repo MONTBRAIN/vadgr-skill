@@ -11,6 +11,7 @@ from pathlib import Path
 
 from commands.probes import run_tool
 from ledger import gitcmd
+from supervisor.alive import STAMP
 
 _TIMEOUT_S = 120
 _REF = "refs/vadgr-owner/control"
@@ -53,7 +54,8 @@ class Control:
     def open(self) -> int:
         """Fetches. 0, or the exit code of the command."""
         # The owner's PC can carry a host of another account. An agent must not reach these from its own.
-        if any(path.exists() and not of_another(path) for path in (home / "host.json" for home in host_homes())):
+        # Setup can run elevated, so the file that says whose host it is is one that its supervisor writes.
+        if any((home / "host.json").exists() and not of_another(home / "supervisor" / STAMP) for home in host_homes()):
             print("this is the account of a host, and the owner's commands never run in one", file=sys.stderr)
             return REFUSED
         try:

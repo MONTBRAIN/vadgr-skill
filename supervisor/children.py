@@ -3,6 +3,7 @@ the ones that outlive their duration, and says how each ended."""
 
 from __future__ import annotations
 
+import contextlib
 import re
 import secrets
 from pathlib import Path
@@ -51,7 +52,9 @@ class Children:
 
     def step(self) -> str | None:
         every = self._sessions.children()
-        stop = self._stopped() if every else None
+        stop = None
+        with contextlib.suppress(Exception):      # what cannot be read ends no session
+            stop = self._stopped() if every else None
         left = [why for e in every for why in [self._watch(e, stop)] if why is not None]
         folder = self._state.path(REQUESTS)
         names = sorted(p.name for p in folder.iterdir() if NAME.match(p.name)) if folder.is_dir() else []
