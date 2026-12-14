@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import shutil
 import sys
 import unittest
@@ -11,6 +12,8 @@ from tests.control_support import VERSION_ONE
 from tests.test_effects_run import HOST
 from tests.test_obligations_handoff import WSL, HandoffCase, Other
 
+from commands import shelf
+from commands.probes import Call
 from commands.view import LedgerView
 from ledger import lease as L
 from obligations import archive, cells, heads
@@ -32,6 +35,10 @@ class ArchiveCase(HandoffCase):
         patch = mock.patch.dict(archive.PRODUCERS, {"vadgr": archive.Producer([sys.executable, "build.py", "{minor}"], "out/*.tar.gz")})
         patch.start()
         self.addCleanup(patch.stop)
+        self.shelf = self.linux.home / "shelf"
+        patch = mock.patch.object(shelf, "HOME", self.shelf)
+        patch.start()
+        self.addCleanup(patch.stop)
         self.copies, self.answer = [], None
         patch = mock.patch.object(archive, "copy", self.copy)
         patch.start()
@@ -49,7 +56,7 @@ class ArchiveCase(HandoffCase):
         self.copies.append((peer, place))
         if self.answer is not None:
             return self.answer
-        source = self.linux.home / place
+        source = self.shelf / place
         if not source.exists():
             return "no such file"
         shutil.copy(source, dest)
@@ -67,6 +74,17 @@ class ArchiveCase(HandoffCase):
         return [r.body for r in self.linux.ledger.records(LINUX) if r.kind == "archive"]
 
 
+class CopyTests(unittest.TestCase):
+    def test_nobody_has_to_accept_the_key_of_a_host(self):
+        asked = []
+        with mock.patch.object(archive, "run_tool", lambda args, limit: asked.append(args) or Call(0, "", "")):
+            self.assertIsNone(archive.copy("m4", "artifacts/a/b.tar.gz", Path("out")))
+            self.assertTrue(archive.present("m4", "artifacts/a/b.tar.gz"))
+        for args in asked:
+            self.assertEqual({"BatchMode=yes", "StrictHostKeyChecking=no", f"UserKnownHostsFile={os.devnull}"} - set(args), set())
+            self.assertTrue(any(part.startswith("vadgr-artifacts@m4") for part in args), args)
+
+
 class BuildTests(ArchiveCase):
     def test_it_is_built_from_a_sealed_export_and_its_hash_is_recorded(self):
         with mock.patch.dict("os.environ", {"GH_TOKEN": "x", "ANTHROPIC_API_KEY": "x"}):
@@ -76,8 +94,19 @@ class BuildTests(ArchiveCase):
         data = b"archive of a"
         self.assertEqual((one["sha256"], one["size"], one["head"], one["qualified"], one["name"]),
                          (hashlib.sha256(data).hexdigest(), len(data), self.head, heads.qualified(self.path, self.head), "vadgr-0.9.9.tar.gz"))
-        self.assertEqual((self.linux.home / one["place"]).read_bytes(), data)
+        self.assertEqual((self.shelf / one["place"]).read_bytes(), data)
+        self.assertFalse((self.linux.home / "artifacts").exists())
         self.assertEqual([r for r in self.linux.open() if r["what"] == "wsl-archive"], [])
+
+    @unittest.skipIf(os.name == "nt", "Windows has no such modes")
+    def test_the_other_account_can_read_it_whatever_the_umask_is(self):
+        before = os.umask(0o077)
+        try:
+            self.assertEqual(self.build()[1]["result"], "built")
+        finally:
+            os.umask(before)
+        path = self.shelf / self.archives()[0]["place"]
+        self.assertEqual((path.stat().st_mode & 0o777, path.parent.stat().st_mode & 0o777), (0o644, 0o755))
 
     def test_a_build_that_fails_records_none_and_stays_owed(self):
         self.head = self.write({"broken": "x"})
@@ -147,7 +176,7 @@ class FetchTests(ArchiveCase):
         return [r for r in self.linux.open() if r["what"] == "wsl-archive"]
 
     def torn(self):
-        place = self.linux.home / self.archives()[0]["place"]
+        place = self.shelf / self.archives()[0]["place"]
         place.write_bytes(b"torn")
 
     def test_another_hash_is_refused_and_a_rebuild_is_owed(self):
@@ -162,7 +191,7 @@ class FetchTests(ArchiveCase):
 
     def test_a_copy_that_is_gone_owes_a_rebuild_too(self):
         self.build()
-        (self.linux.home / self.archives()[0]["place"]).unlink()
+        (self.shelf / self.archives()[0]["place"]).unlink()
         self.there = False
         self.assertEqual(self.fetch()[1]["result"], "error")
         self.assertEqual(len([r for r in self.linux.open() if r["what"] == "wsl-archive"]), 1)

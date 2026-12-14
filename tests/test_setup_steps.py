@@ -1,4 +1,5 @@
 import contextlib
+import getpass
 import io
 import json
 import os
@@ -7,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.control_support import VERSION_ONE
+from tests.test_awake import GOOD as SET, Machine as Awake, right
 from tests.fake_github import BOT, CEILING, DOCS, PRODUCTS, SETTINGS, SKILL, STORE, FakeGitHub, empty_home
 from tests.support import discard, full_constants, git
 from tests.test_clones import HubCase
@@ -34,6 +36,7 @@ class FullMachine:
         self.node, self.joined, self.key_works = node, True, True
         self.upped: list[list[str]] = []
         self.checks = [c for t in TOOLS for c in t.check.values()]
+        self.is_set, self.repaired = right(getpass.getuser()), []
 
     def __call__(self, args, timeout_s, cwd=None):
         if args[:2] == ["tailscale", "status"]:
@@ -49,6 +52,12 @@ class FullMachine:
             name = args[3].rpartition("/")[2]
             self.github.answers[f"repos/{BOT}/{name}"] = {"fork": True, "parent": {"full_name": args[3]}}
             return answer
+        if args[0] == "powercfg.exe":
+            self.repaired.append(args)
+            self.is_set["powershell"] = json.dumps(SET)
+            return Call(0, "", "")
+        if args[0] in ("powershell.exe", "pmset", "defaults", "fdesetup"):
+            return Awake(**self.is_set)(args, timeout_s)
         if args[0] in ("gh", "claude", "cmdkey"):
             if args in self.checks:
                 return self.machine(args, timeout_s)
@@ -181,6 +190,27 @@ class FullRunTests(StepsCase):
         self.assertTrue((self.home / "agent" / ".claude" / "skills" / "vadgr" / "supervisor" / "process.py").exists())
         self.assertEqual(self.units, [("windows", "vadgr-win-01", "install")])
         self.assertEqual(self.supervised, [])                 # not admitted, so nothing is started
+
+    def test_step_8_puts_the_machine_right(self):
+        self.machine.is_set["powershell"] = json.dumps({**SET, "STANDBYIDLE": 1800})
+        self.run_setup()
+        self.assertEqual((self.states()[8], self.machine.repaired), ("pass", [["powercfg.exe", "/change", "standby-timeout-ac", "0"]]))
+
+    def test_what_only_a_person_can_set_blocks_step_8_and_stops_nothing_else_of_it(self):
+        self.machine.is_set["powershell"] = json.dumps({**SET, "auto": "0"})
+        self.run_setup()
+        self.assertEqual((self.states()[8], len(self.reasons(8))), ("blocked", 1))
+        self.assertIn("log on", self.reasons(8)[0])
+        self.assertNotIn("run:", self.reasons(8)[0])
+        self.assertEqual(self.units, [("windows", "vadgr-win-01", "install")])
+
+    def test_the_owner_accepts_a_login_by_hand(self):
+        self.machine.is_set["powershell"] = json.dumps({**SET, "auto": "0"})
+        for hosts, state in ((["vadgr-win-01"], "pass"), (["vadgr-macos-01"], "blocked"), ("vadgr-win-01", "blocked")):
+            (self.owner / "authority" / "settings.json").write_text(json.dumps({**SETTINGS, "login_by_hand": hosts}), encoding="utf-8")
+            self.publish()
+            self.run_setup()
+            self.assertEqual(self.states()[8], state, hosts)
 
     def test_a_skill_clone_of_another_repository_is_refused_and_left_alone(self):
         git(self.tmp, "clone", "-q", self.url(DOCS), str(self.skill))
@@ -373,7 +403,7 @@ class RefusalTests(StepsCase):
         self.assertEqual(git(self.hub / f"{DOCS}.git", "branch", "--list", "ledger").stdout.strip(), "")
 
     def test_wsl_gets_no_device_tools_and_the_same_registration(self):
-        self.run_setup("--host-id", "vadgr-wsl-01", platform="wsl")
+        self.run_setup(platform="wsl")
         self.assertEqual(self.states()[9], "pass", self.reasons(9) if 9 in self.states() else self.states())
         self.assertEqual(len(self.record("vadgr-wsl-01")), 3)
 

@@ -17,7 +17,8 @@ RECORDED = ("bypass_actors", "collaborators", "members_cannot_create", "fork_wor
             "store_actions_off", "secretless_trusts", "tailnet_copy_rule", "tailnet_host_policy",
             "agent_login_connectors_off")
 SETTINGS = {"schema": 1, "owner": OWNER, "docs": DOCS, "store": STORE, "skill": SKILL, "products": PRODUCTS,
-            "recorded": {key: "2026-12-01" for key in RECORDED}}
+            "recorded": {key: "2026-12-01" for key in RECORDED},
+            "plan": {"name": "enterprise", "renews": "2027-06-01"}}
 CEILING = {"schema": 1, "ceiling": "L2", "frozen": False}
 
 READ = {"admin": False, "maintain": False, "push": False, "triage": False, "pull": True}

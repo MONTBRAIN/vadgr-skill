@@ -78,7 +78,8 @@ class Check(Run):
         assert validate_hosts(obj) == [], validate_hosts(obj)
         self.control({"hosts.json": obj, "authority/ceiling.json": {"schema": 1, "ceiling": "L2", "frozen": False},
                       "authority/settings.json": {"schema": 1, "owner": login, "docs": DOCS, "store": STORE, "skill": SKILL_REPO,
-                                                  "products": PRODUCTS, "recorded": {k: "2026-11-30" for k in RECORDED}}})
+                                                  "products": PRODUCTS, "recorded": {k: "2026-11-30" for k in RECORDED},
+                                                  "plan": {"name": "team", "renews": "2099-01-01"}}})
 
         got = self.setup("windows", "--check")
         self.cell("CK1 every step is read on Windows", "ten steps, and exit 1, where setup stops at step 2",
@@ -107,7 +108,7 @@ class Check(Run):
                   all(w in said for w in wanted) and all(f"{name} is not installed" in said for name in absent)
                   and (self.step(got, 3) == "pass") == (there.lower() == win_name.lower()))
 
-        inside = self.setup("wsl", "--host-id", "vadgr-wsl-01", "--check")
+        inside = self.setup("wsl", "--check")
         of_github = lambda r: [x for x in r["reasons"] if x.startswith("MONTBRAIN/")]  # noqa: E731
         self.cell("CK4 every step is read in WSL", "ten steps, exit 1, and GitHub gives the same reasons",
                   {"exit": inside["exit"], "steps": inside["steps"], "same_github_reasons": of_github(inside) == of_github(got),

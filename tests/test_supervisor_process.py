@@ -13,6 +13,7 @@ from unittest import mock
 
 from tests.control_support import ControlCase
 from tests.fake_agent import FakeAgent
+from tests.fake_github import SETTINGS as OWNERS
 from tests.support import full_constants, git
 from tests.test_supervisor_hosted import Api as HostedApi
 
@@ -364,11 +365,48 @@ class RunTests(HostCase):
             return bool(rows("session-end")) and states("control") == states("of-another-skill") == ["set", "cleared"]
 
         self.run_it(seen, lambda: f"{rows('escalation')} {rows('session-end')}")
-        self.assertIn("authority/ceiling.json", rows("escalation")[1]["why"] + rows("escalation")[2]["why"])
+        self.assertIn("authority/ceiling.json", next(b["why"] for b in rows("escalation") if b["condition"] == "control"))
         self.assertNotEqual(rows("session-end")[0]["kind"], "planned")
 
+    def test_a_machine_that_waits_for_a_login_is_told_until_the_owner_accepts_it(self):
+        constants = {**full_constants(), "supervisor_cycle_s": 1, "heartbeat_period_s": 1, "stale_limit_s": 2, "reprobe_interval_s": 1}
+        self.owner_writes("constants.json", json.dumps(constants), "one second")
+        self.owner_writes("authority/settings.json", json.dumps(OWNERS), "settings")
+        looked, accepted = [], []
+
+        def needs(run, platform, login_by_hand):
+            looked.append(login_by_hand)
+            return [] if login_by_hand else [mock.Mock(why="logon: it waits for a person")]
+
+        def rows():
+            return [(b["state"], b["why"]) for b in (r.body for r in self.remote_kinds() if r.kind == "escalation") if b["condition"] == "awake"]
+
+        def seen():
+            if len(rows()) == 1 and not accepted:
+                accepted.append(1)
+                self.owner_writes("authority/settings.json", json.dumps({**OWNERS, "login_by_hand": [HOST]}), "by hand")
+            return len(rows()) == 2 if PLATFORM != "wsl" else self.phase() == "running"
+
+        with mock.patch.object(P.awake, "needs", needs):
+            self.run_it(seen, lambda: f"{rows()} {looked}")
+        self.assertEqual(rows(), [("set", "logon: it waits for a person"), ("cleared", "")] if PLATFORM != "wsl" else [])
+
+    def read_plan(self, conducts):
+        asked = []
+        with mock.patch.object(P.expiry, "read", lambda api, run, *more: asked.append(more) or []), \
+                mock.patch.object(P.expiry, "plan", lambda settings: "the plan"), mock.patch.object(P, "settings_of", lambda view: {}), \
+                mock.patch.object(P.Lead, "holds", lambda lead: conducts):
+            self.run_it(lambda: bool(asked))
+        return asked[0]
+
+    def test_the_conductor_reads_the_renewal_of_the_plan(self):
+        self.assertEqual(self.read_plan(True), ("the plan",))
+
+    def test_no_other_host_reads_it(self):
+        self.assertEqual(self.read_plan(False), ())
+
     def test_new_constants_reach_everything_that_was_built_with_the_old_ones(self):
-        made, views, names = {}, [], ("Snapshots", "Renewal", "HolderClock", "LeaseObserver", "Children", "Stuck", "Handover", "Heartbeat", "Watch", "Fleet", "Wake", "Relay", "Expiring", "ledger_of", "LedgerView")
+        made, views, names = {}, [], ("Snapshots", "Renewal", "HolderClock", "LeaseObserver", "Children", "Stuck", "Handover", "Heartbeat", "Watch", "Fleet", "Wake", "Relay", "Expiring", "Every", "ledger_of", "LedgerView")
 
         def keep(name, real):
             def make(*a, **kw):
@@ -400,6 +438,7 @@ class RunTests(HostCase):
                "ledger_push_retry_s": made["ledger_of"].retry_window_s, "supervisor_call_timeout_s": made["ledger_of"].call_timeout_s,
                "reprobe_interval_s": made["Expiring"].interval_s}
         self.assertEqual(got, want)
+        self.assertEqual(made["Every"].interval_s, 24)
         self.assertEqual([made[name].interval_s for name in ("Fleet", "Wake", "Relay")], [12] * 3)
         # The one that reads the constants keeps its own, or a value that is too small would stay for ever.
         self.assertEqual([v.call_timeout_s for v in views], [120, 23])
@@ -839,6 +878,29 @@ class RunTests(HostCase):
             self.run_it(lambda: "Parts" in made)
         self.assertEqual(len(made["oracle"]), 1)
         self.assertEqual(made["Parts"][0].chores["oracle"], made["oracle"][0].step)
+
+
+class AwakeTests(unittest.TestCase):
+    def test_what_can_stop_this_machine_is_said_by_its_own_host_alone(self):
+        asked = []
+
+        def needs(run, platform, login_by_hand):
+            asked.append((platform, login_by_hand))
+            return [mock.Mock(why="it sleeps"), mock.Mock(why="it locks")] if not login_by_hand else []
+
+        with mock.patch.object(P.awake, "needs", needs):
+            self.assertEqual(P._awake(None, "windows", False), "it sleeps; it locks")
+            self.assertIsNone(P._awake(None, "linux", True))
+            self.assertIsNone(P._awake(None, "wsl", False))
+        self.assertEqual(asked, [("windows", False), ("linux", True)])
+
+    def test_the_word_of_the_owner_is_read_at_each_look(self):
+        view = mock.Mock(control_text=lambda name: self.text if name.endswith("settings.json") else None)
+        for hosts, expected in ((["a"], True), ([], False), ("a", False), (None, False)):
+            self.text = json.dumps({**OWNERS, "login_by_hand": hosts})
+            self.assertEqual(P.waits_for_login(view, "a"), expected, hosts)
+        self.text = None
+        self.assertFalse(P.waits_for_login(view, "a"))
 
 
 class CopyTests(unittest.TestCase):

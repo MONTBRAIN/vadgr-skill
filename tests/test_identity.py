@@ -13,23 +13,20 @@ from commands import identity as I
 
 class IdentifyTests(unittest.TestCase):
     def test_identify(self):
-        for platform, name, host_id, want in (
-            ("windows", "M1", None, "vadgr-win-01"), ("windows", "m1", None, "vadgr-win-01"),
-            ("wsl", "M1", "vadgr-wsl-01", "vadgr-wsl-01"), ("linux", "m1-guest", None, "vadgr-linux-01"),
-            ("macos", "M2", None, "vadgr-macos-01"),
+        for platform, name, want in (
+            ("windows", "M1", "vadgr-win-01"), ("windows", "m1", "vadgr-win-01"), ("wsl", "M1", "vadgr-wsl-01"),
+            ("linux", "m1-guest", "vadgr-linux-01"), ("macos", "M2", "vadgr-macos-01"),
         ):
-            row, reason = I.identify(VERSION_ONE, platform, name, host_id)
+            row, reason = I.identify(VERSION_ONE, platform, name)
             self.assertEqual((row or {}).get("host_id"), want, reason)
 
     def test_refusals(self):
-        for platform, name, host_id in (
-            ("windows", "OTHER", None), ("linux", "M1", None), ("macos", "M1", None), ("windows", "", None),
-            ("windows", None, None), ("windows", "M1 ", None), ("windows", "M1", "vadgr-win-01"),
-            ("linux", "M1-GUEST", "vadgr-linux-01"), ("wsl", "M1", None), ("wsl", "M1", "vadgr-win-01"),
-            ("wsl", "OTHER", "vadgr-wsl-01"), ("wsl", "M1", "vadgr-wsl-02"), ("wsl", None, "vadgr-wsl-01"),
+        for platform, name in (
+            ("windows", "OTHER"), ("linux", "M1"), ("macos", "M1"), ("windows", ""), ("windows", None), ("windows", "M1 "),
+            ("wsl", "OTHER"), ("wsl", "M1-GUEST"), ("wsl", None),
         ):
-            row, reason = I.identify(VERSION_ONE, platform, name, host_id)
-            self.assertIsNone(row, (platform, name, host_id))
+            row, reason = I.identify(VERSION_ONE, platform, name)
+            self.assertIsNone(row, (platform, name))
             self.assertTrue(reason)
 
     def test_this_machine_has_a_host_name(self):

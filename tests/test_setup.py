@@ -109,11 +109,21 @@ class SetupTests(SetupCase):
         self.assertTrue(any("settings" in r for r in reasons))
         self.assertTrue(any("scope" in r for r in reasons))
 
-    def test_wsl_needs_the_id_the_windows_setup_passes(self):
+    def test_wsl_finds_its_own_row_by_the_same_line(self):
         self.protect()
-        self.assertEqual(self.run_setup(platform="wsl")[0], 5)
-        self.assertEqual(self.run_setup("--host-id", "vadgr-wsl-01", platform="wsl")[0], 1)
+        self.assertEqual(self.run_setup(platform="wsl")[0], 1)
         self.assertEqual(self.log()["host_id"], "vadgr-wsl-01")
+
+    def test_wsl_takes_the_lock_of_its_windows(self):
+        self.protect()
+        taken = []
+        with mock.patch.object(setup.machine_lock.MachineLock, "acquire", lambda lock, timeout_s: taken.append(lock)):
+            code, out = self.run_setup(platform="wsl")
+        self.assertEqual((code, len(taken)), (1, 1))
+        self.assertIn("another heavy cell holds the machine lock", out[0])
+        with mock.patch.object(setup.machine_lock.MachineLock, "acquire", side_effect=FileNotFoundError("no folder")):
+            self.assertIn("setup of the Windows host", self.run_setup(platform="wsl")[1][0])
+            self.assertNotIn("setup of the Windows host", self.run_setup()[1][0])
 
     def test_the_second_run_verifies_again_and_keeps_the_identity(self):
         self.protect()
