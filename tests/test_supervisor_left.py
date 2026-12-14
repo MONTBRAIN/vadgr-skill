@@ -14,13 +14,13 @@ NOW = datetime(2026, 12, 14, 12, tzinfo=timezone.utc)
 STALE, DAY = 1200, 86400
 
 
-def row(kind, age_s, **body) -> Record:
+def row(kind_, age_s, **body) -> Record:
     at = (NOW - timedelta(seconds=age_s)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return Record(id=f"{kind}-{age_s}-{body.get('key')}", host="h", kind=kind, at=at, body=body)
+    return Record(id=f"{kind_}-{age_s}-{body.get('key')}", host="h", kind=kind_, at=at, body=body)
 
 
-def intent(age_s, key="k", kind="push-branch"):
-    return row("intent", age_s, key=key, kind=kind, fields={})
+def intent(age_s, key="k", kind="push-branch", **fields):
+    return row("intent", age_s, key=key, kind=kind, fields=fields)
 
 
 class EffectsTests(unittest.TestCase):
@@ -31,6 +31,7 @@ class EffectsTests(unittest.TestCase):
         self.assertIsNone(self.said(intent(STALE)))
         self.assertEqual(self.said(intent(STALE + 1)), "push-branch is not done yet")
         self.assertEqual(self.said(intent(9000), intent(8000, "k2", "issue")), "push-branch is not done yet; issue is not done yet")
+        self.assertEqual(self.said(intent(9000, repo="ORG/x", branch="b", commit="c")), "push-branch ORG/x b is not done yet")
 
     def test_one_that_was_completed_is_not(self):
         for result in ("done", "void", "observed"):

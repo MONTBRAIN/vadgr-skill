@@ -295,7 +295,7 @@ class CannotStartTests(CycleCase):
     def test_one_that_ended_after_a_tick_is_no_such_host(self):
         self.starts.completed_tick()
         for n in range(3):
-            self.ends(self.running(), ticks=2)
+            self.ends(self.running(), code=1, ticks=2)
             self.once()
             self.once(STALE)
         self.assertEqual(self.told, [])

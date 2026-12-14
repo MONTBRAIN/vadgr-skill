@@ -68,10 +68,21 @@ def held_stop(records: list[Record], kind: str, now: datetime) -> dict | None:
     return None
 
 
-def check(inputs: Inputs) -> Verdict:
-    def refuse(code: int, reason: Any, until: datetime | None = None, outside: bool = False, stop: str = "") -> Verdict:
-        return Verdict(code, str(reason) or "no reason given", until, outside or code in _OUTSIDE, stop)
+def refuse(code: int, reason: Any, until: datetime | None = None, outside: bool = False, stop: str = "") -> Verdict:
+    return Verdict(code, str(reason) or "no reason given", until, outside or code in _OUTSIDE, stop)
 
+
+def stop_of(records: list[Record], now: datetime) -> Verdict | None:
+    """The stop of the owner or of the budget that this host holds."""
+    for kind, code in _STOPS:
+        held = held_stop(records, kind, now)
+        if held is not None:
+            reason = held.get("reason")
+            return refuse(code, reason if isinstance(reason, str) and reason else f"a {kind} stop", _time(held.get("until")))
+    return None
+
+
+def check(inputs: Inputs) -> Verdict:
     unreachable: Exception | None = None
     try:
         inputs.refresh()
@@ -100,13 +111,9 @@ def check(inputs: Inputs) -> Verdict:
         return refuse(NOT_ENABLED, out)
     if halt is not None:
         return refuse(HALTED, f"HALT by {halt.who}: {halt.why}")
-    now = inputs.now()
-    for kind, code in _STOPS:
-        held = held_stop(records, kind, now)
-        if held is not None:
-            reason = held.get("reason")
-            return refuse(code, reason if isinstance(reason, str) and reason else f"a {kind} stop",
-                          _time(held.get("until")))
+    stopped = stop_of(records, inputs.now())
+    if stopped is not None:
+        return stopped
     try:
         quota = inputs.quota()
     except Exception as exc:

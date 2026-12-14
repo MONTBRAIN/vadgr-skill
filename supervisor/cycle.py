@@ -19,7 +19,7 @@ from supervisor.state import State
 
 NOT_ENABLED = "not-enabled"
 SAME = "as it was"               # of a chore that did not look: it ends no condition and begins none
-_OWN = {"recovery", "session-book", "sessions", "failed-starts"}     # the conditions that are no chore's
+_OWN = {"recovery", "session-book", "sessions", "failed-starts", "start"}     # the conditions that are no chore's
 
 
 @dataclass(frozen=True)
@@ -48,6 +48,7 @@ class Parts:
     limit: Callable[[], None] = lambda: None            # the failed-start limit was reached
     completed: Callable[[], None] = lambda: None        # a session completed its first tick
     unlock: Callable[[], None] = lambda: None           # a session is proved ended
+    stopped: Callable[[], str | None] = lambda: None    # why no session of this host may go on
 
 
 def _text(at: datetime | None) -> str | None:
@@ -71,6 +72,7 @@ class Cycle:
             phase = self._session()
         except Exception as exc:
             phase = Phase("waiting", f"the cycle failed: {exc}")
+            self._tell("start", phase.reason)
         self._set(phase)
         for name, chore in p.chores.items():
             try:
@@ -139,10 +141,11 @@ class Cycle:
                    "next start, and the book is written again" if p.sessions.unreadable() else None, 0)
         main = p.sessions.live_main()
         own = main is not None and main.nonce == p.sessions.nonce
-        if own and exits.read(p.state, main.token) is not None:
-            p.sessions.end(main)          # it said that it is done, and it still runs
+        stop = self._stop() if own else None
+        if own and (stop is not None or exits.read(p.state, main.token) is not None):
+            p.sessions.end(main)          # a stop ends it, or it said that it is done, and it still runs
         if main is not None and p.sessions.ended(main):
-            if own:
+            if own and stop is None:      # an end by a stop says nothing about the skill
                 self._ended(main)
             p.sessions.close(main)
             p.unlock()
@@ -150,6 +153,8 @@ class Cycle:
         # An earlier supervisor's session is ended here, and says nothing about
         # the skill.
         reasons = p.sessions.sweep(spare_main=own)
+        if own and stop is not None:
+            reasons.append(f"the session will not end, and this host is stopped: {stop}")
         self._tell("sessions", "; ".join(reasons))
         if own:
             if p.ticks(main.token) > 0:
@@ -162,14 +167,25 @@ class Cycle:
             return held
         verdict = p.preflight()
         if verdict.code != 0:
+            # What is outside this host is a stop of its own, and the time begins anew after it.
+            self._tell("start", None if verdict.outside else verdict.reason)
             return Phase("waiting", verdict.reason, _text(verdict.until), verdict.outside, verdict.stop)
         if self._held_until is not None and p.monotonic() < self._held_until[0]:
             return Phase("waiting", *self._held_until[1:])
         self._set(Phase("ready"))
         started = p.sessions.start_main()
-        return Phase("waiting", started) if isinstance(started, str) else Phase("running")
+        if isinstance(started, str):
+            self._tell("start", started)
+            return Phase("waiting", started)
+        return Phase("running")
+
+    def _stop(self) -> str | None:
+        with contextlib.suppress(Exception):      # what cannot be read ends no session
+            return self.parts.stopped()
+        return None
 
     def _completed(self, token: str) -> None:
+        self._tell("start", None)
         if token in self._ticked:
             return
         self._ticked = {token}
@@ -181,13 +197,16 @@ class Cycle:
     def _ended(self, main: Entry) -> None:
         p = self.parts
         record = exits.read(p.state, main.token)
-        if p.ticks(main.token) > 0 or (record is not None and record.ticks > 0):
+        ticked = p.ticks(main.token) > 0 or (record is not None and record.ticks > 0)
+        if ticked:
             self._completed(main.token)
         try:
             log = p.log(main)
         except Exception:
             log = ""
         ending = judge(main, record, boot=p.boot(), proven=p.starts.proven, preflight_passed=True, log=log)
+        if ending.kind == "later" and not ticked:     # which counts against no copy, so only this tells
+            self._tell("start", f"a session ended before its first tick: {record.reason if record is not None else 'it left no exit record'}")
         failed = p.starts.count(ending)
         self._tell("failed-starts", ending.why if failed >= p.failed_limit else None, 0)
         if ending.kind == "failed" and failed >= p.failed_limit:

@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+from commands.host import default_home
 from commands.view import Halt, LedgerView
 from ledger.records import Record
 from ledger.store import LedgerUnreachable
@@ -103,10 +104,14 @@ def run_command(prog: str, argv: list[str], show: Callable[[LedgerView, int, arg
     parser = argparse.ArgumentParser(prog=prog)
     options(parser)
     parser.add_argument("--json", action="store_true")
-    parser.add_argument("--clone", required=True, type=Path)
+    parser.add_argument("--clone", type=Path, help="any clone of the documents; on a host, its own one by default")
     parser.add_argument("--ledger-branch", default="ledger")
     parser.add_argument("--control-branch", default="control")
     args = parser.parse_args(argv)
+    if args.clone is None:
+        args.clone = default_home() / "ledger"
+        if not args.clone.is_dir():
+            parser.error("this machine has no host, so give --clone")
     view = LedgerView(args.clone, ledger_branch=args.ledger_branch, control_branch=args.control_branch)
     label, height = [], HEIGHT
     try:

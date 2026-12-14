@@ -90,6 +90,8 @@ class Authority:
             return None
         if fields["repo"] not in newest[0]["repos"]:
             return f"{fields['repo']} is not a repository of {item}"
+        if kind == "push-branch" and fields["repo"] != self._home_repo and (why := self._undesigned(item)) is not None:
+            return why
         branch = fields.get("branch", f"{self._host}/")
         if ITERATION.match(branch):
             why = self._iteration_branch(kind, fields, item, epoch)
@@ -104,6 +106,15 @@ class Authority:
         if fields.get("host", self._host) != self._host:
             return "a review is in the name of its own host"
         return self._reviewed(fields, item) if kind == "submit-review" else None
+
+    def _undesigned(self, item: str) -> str | None:
+        """No code of a product leaves this host before the design of its item passed its gates."""
+        try:
+            record = current(self._view.all_records(), item)
+        except ValueError:
+            return f"the record of {item} cannot be read"
+        state = None if record is None else record.from_ if record.state == "blocked" else record.state
+        return f"{item} is not implementing yet: its design comes first" if state in (None, "planned", "designed") else None
 
     def _iteration_branch(self, kind: str, fields: dict, item: str, epoch: int) -> str | None:
         """None when the branch is the one the item's record names, in a repository of its assignment,

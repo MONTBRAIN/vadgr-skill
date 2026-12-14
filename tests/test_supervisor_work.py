@@ -394,6 +394,50 @@ class ResumeTests(WorkCase):
         self.assertEqual((self.path / "code.txt").read_text(), "committed\n")
         self.assertEqual((got["applied"], got["kept_aside"]), ([], ["code.txt"]))
 
+    def damaged(self, stamp="20261201T000000000000Z"):
+        """As the recovery leaves it: the clone set aside, and a new one with no work of this host."""
+        clone = self.home / "repos" / "vadgr"
+        clone.rename(clone.with_name(f"vadgr.damaged-{stamp}"))
+        git(self.tmp, "clone", "-q", self.fork.as_uri(), str(clone))
+        git(clone, "remote", "add", "upstream", self.upstream.as_uri())
+        git(clone, "config", "core.autocrlf", "false")
+        for key, value in (("user.name", HOST), ("user.email", "h@vadgr.invalid"), ("commit.gpgsign", "false")):
+            git(clone, "config", key, value)
+        self.cut()
+
+    def test_a_commit_that_only_the_clone_set_aside_has_comes_back(self):
+        self.snapshot()
+        (self.path / "code.txt").write_text("committed\n", newline="\n")
+        git(self.path, "commit", "-q", "-am", "never pushed")
+        tip = git(self.path, "rev-parse", "HEAD").stdout.strip()
+        self.damaged()
+        code, got = self.resume()
+        self.assertEqual((code, got["base"], (self.path / "code.txt").read_text()), (0, tip, "committed\n"), got)
+        self.assertEqual(git(self.home / "repos" / "vadgr", "cat-file", "-t", tip).stdout.strip(), "commit")
+
+    def test_the_newest_one_set_aside_counts_and_one_that_cannot_be_read_stops_nothing(self):
+        (self.path / "code.txt").write_text("older\n", newline="\n")
+        git(self.path, "commit", "-q", "-am", "older")
+        self.damaged()
+        self.resume()
+        (self.path / "code.txt").write_text("newer\n", newline="\n")
+        git(self.path, "commit", "-q", "-am", "newer")
+        self.damaged("20261202T000000000000Z")
+        self.resume()
+        self.assertEqual((self.path / "code.txt").read_text(), "newer\n")
+        self.damaged("20261203T000000000000Z")
+        (self.home / "repos" / "vadgr.damaged-20261203T000000000000Z" / ".git" / "HEAD").write_bytes(b"\0" * 20)
+        code, got = self.resume()
+        self.assertEqual((code, (self.path / "code.txt").read_text()), (0, "newer\n"), got)      # of the one before it
+
+    def test_with_no_commit_anywhere_it_begins_from_upstream(self):
+        (self.path / "code.txt").write_text("not committed\n", newline="\n")
+        self.damaged()
+        (self.home / "repos" / "vadgr.damaged-20261201T000000000000Z").rename(self.tmp / "lost")
+        code, got = self.resume()
+        self.assertEqual((code, (self.path / "code.txt").read_text()), (0, "one\n"), got)
+        self.assertEqual((Path(got["aside"]) / "code.txt").read_text(), "not committed\n")
+
     def test_with_no_snapshot_the_committed_work_is_there(self):
         (self.path / "code.txt").write_text("committed\n", newline="\n")
         git(self.path, "commit", "-q", "-am", "mine")

@@ -41,7 +41,7 @@ from verify.records import current  # noqa: E402
 
 _TIMEOUT_S = 600
 _PART = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]*\Z")
-_BASE, _SNAP = "refs/vadgr-work/base", "refs/vadgr-work/snapshot"
+_BASE, _SNAP, _SALVAGED = "refs/vadgr-work/base", "refs/vadgr-work/snapshot", "refs/vadgr-work/salvaged"
 
 
 class Refused(Exception):
@@ -79,6 +79,21 @@ class Work:
         _git(clone, "fetch", "-q", "--no-tags", "origin", "+refs/heads/*:refs/remotes/origin/*")
         there = _git(clone, "ls-remote", "--heads", "origin", f"refs/heads/{branch}").stdout.strip()
         return there.split("\t")[0] or None
+
+    @staticmethod
+    def _upstream(clone: Path) -> str:
+        remote = "upstream" if "upstream" in _git(clone, "remote").stdout.split() else "origin"
+        _git(clone, "fetch", "-q", "--no-tags", "--refmap=", remote, f"+HEAD:{_BASE}")
+        return _git(clone, "rev-parse", _BASE).stdout.strip()
+
+    @staticmethod
+    def _salvaged(clone: Path, branch: str) -> str | None:
+        """The branch as the newest damaged clone that can still be read has it. The recovery set that clone
+        aside, and what was never pushed is nowhere else."""
+        for aside in sorted(clone.parent.glob(f"{clone.name}.damaged-*"), reverse=True):
+            if _git(clone, "fetch", "-q", "--no-tags", "--refmap=", str(aside), f"+refs/heads/{branch}:{_SALVAGED}", check=False).returncode == 0:
+                return _git(clone, "rev-parse", _SALVAGED).stdout.strip()
+        return None
 
     def _add(self, clone: Path, path: Path, branch: str, base: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -121,10 +136,9 @@ class Work:
         path = self.home / "worktrees" / f"{repo}-{item}-{name}"
         worktree = Worktree(path, repo, item, branch, epoch)
         if not (path / ".git").exists():
-            remote = "upstream" if "upstream" in _git(clone, "remote").stdout.split() else "origin"
-            _git(clone, "fetch", "-q", "--no-tags", "--refmap=", remote, f"+HEAD:{_BASE}")
+            upstream = self._upstream(clone)
             local = _git(clone, "rev-parse", "-q", "--verify", f"refs/heads/{branch}", check=False).stdout.strip()
-            base = local or self._pushed(clone, branch) or _git(clone, "rev-parse", _BASE).stdout.strip()
+            base = local or self._pushed(clone, branch) or upstream
             for key, value in (("user.name", self.host.host_id), ("user.email", f"{self.host.host_id}@vadgr.invalid"),
                                ("commit.gpgsign", "false")):
                 _git(clone, "config", key, value)
@@ -215,7 +229,8 @@ class Work:
             name = next(n for n, commit in refs.items() if commit == found[0])
             _git(clone, "fetch", "-q", "--no-tags", "--refmap=", self.config.store_url, f"+{name}:{_SNAP}")
         local = _git(clone, "rev-parse", "-q", "--verify", f"refs/heads/{w.branch}", check=False).stdout.strip() or None
-        base = newest_of(clone, [local, self._pushed(clone, w.branch), found[1] if found else None])
+        heads = [local or self._salvaged(clone, w.branch), self._pushed(clone, w.branch), found[1] if found else None]
+        base = newest_of(clone, heads) if any(heads) else self._upstream(clone)
         if base is None:
             raise Refused("the heads do not lie on one line of history")
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")

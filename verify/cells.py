@@ -105,9 +105,19 @@ def last_proved(records: list[Record], item: str, platform: str) -> tuple[str, d
 
 # -- the rules of the gates ---------------------------------------------------------------
 
+def _lacked(records: list[Record], item: str, platform: str, qualified: str) -> dict[str, bool]:
+    """Each cell that this platform says it does not have, and whether the conductor approved that
+    for this reason and this text of the cell."""
+    approved = {(b.get("cell"), b.get("why"), b.get("definition")) for b in (r.body for r in records if r.kind == "judgement" and not r.opaque)
+                if b.get("what") == "not-needed" and b.get("item") == item and b.get("platform") == platform}
+    return {name: (name, row.get("observed"), body["definitions"].get(name)) in approved
+            for body in newest_results(records, item, platform, qualified).values()
+            for name, row in body["cells"].items() if row.get("result") == "elsewhere"}
+
+
 def every(book: Runbook, records: list[Record], item: str, qualified: str) -> str:
     """Every platform passed every part its matrix owes on that head, every cell ran somewhere, and
-    the conductor approved each exclusion for its reason."""
+    the conductor approved for its reason each exclusion and each cell that a platform does not have."""
     left, ran = [], set()
     for platform in PLATFORMS:
         parts = book.owed(platform)
@@ -121,16 +131,19 @@ def every(book: Runbook, records: list[Record], item: str, qualified: str) -> st
     if nobody:
         return "run by nobody: " + ", ".join(nobody)
     approved = {(b.get("part"), b.get("platform"), b.get("why")) for b in (r.body for r in records if r.kind == "judgement" and not r.opaque)
-                if b.get("what") == "not-needed" and b.get("item") == item}
+                if b.get("what") == "not-needed" and b.get("item") == item and b.get("cell") is None}
     alone = [f"{platform} {part}" for (part, platform), why in book.excluded.items() if (part, platform, why) not in approved]
     if alone:
         return "excluded and not approved: " + ", ".join(alone)
+    alone = [f"{platform} {name}" for platform in PLATFORMS for name, yes in _lacked(records, item, platform, qualified).items() if not yes]
+    if alone:
+        return "elsewhere and not approved: " + ", ".join(alone)
     return ""
 
 
 def closing(book: Runbook, records: list[Record], item: str, qualified: str, hosts: dict) -> str:
     """Three closing passes on that head, none failed, over as many machines of the host map as can
-    run a part, up to three."""
+    run a part, up to three, that together ran every cell that their platforms owe."""
     machines = {h["host_id"]: h["machine_id"] for h in hosts["hosts"]}
     able = {h["machine_id"] for h in hosts["hosts"] if book.owed(h["platform"])}
     rows = [r for r in records if r.kind == "closing" and not r.opaque and r.body.get("item") == item
@@ -144,6 +157,14 @@ def closing(book: Runbook, records: list[Record], item: str, qualified: str, hos
     over = {machines.get(r.host) for r in rows} - {None}
     if len(over) < min(CLOSINGS, len(able)):
         return f"the passes are of {len(over)} machines, and {len(able)} can run it"
+    ran = {name for r in rows if isinstance(r.body.get("ran"), dict) for name in r.body["ran"]}
+    owed = set()
+    for platform in {h["platform"] for h in hosts["hosts"] if h["host_id"] in {r.host for r in rows}}:
+        parts, lacked = book.owed(platform), _lacked(records, item, platform, qualified)
+        owed |= {cell.id for cell in book.cells if cell.part in parts and not lacked.get(cell.id)}
+    nobody = [cell.id for cell in book.cells if cell.id in owed - ran]
+    if nobody:
+        return "no closing pass ran: " + ", ".join(nobody)
     return ""
 
 

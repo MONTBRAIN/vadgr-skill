@@ -112,7 +112,8 @@ author.
 Item: {item}. Head: {head}. The tree of that head is at {tree}. Change no file of it.
 Yours alone are the port {port} and the folder {folder}: the daemon, the database and every
 state that you make are there. Read the runbook at E2E/{minor}/e2e.md in the tree, and run on
-this platform the cells that close the minor. An install, an uninstall, a snapshot and a visual
+this platform the cells that close the minor: {cells}. Each of them is
+run by one of the three passes at least, or the gate is refused. An install, an uninstall, a snapshot and a visual
 cell each run between `commands/heavy.py take --cell <id> --duration <s>` of the skill and its
 `release`, and the take of a visual cell adds `--screen`. Read "A heavy cell, and the screen" in
 ITEM.md of the skill first. A cell that was not `held`, or whose release was not `free`, has no
@@ -236,7 +237,7 @@ class Session(Desk):
         asked = "\n".join(f"- {name}: {text}" for name, text in questions(self.args.gate).items())
         brief = (_CLOSING if closing else _BRIEF).format(
             item=c.worktree.item, gate=self.args.gate, head=c.head, base=c.base, tree=tree, questions=asked,
-            earlier=_earlier(self.view.all_records(), c.worktree.item), **more)
+            earlier=_earlier(self.view.all_records(), c.worktree.item), **{**more, "cells": ", ".join(more.get("cells", []))})
         rid = children.request(c.home, self.args.nonce, self.args.token, "closing" if closing else "review", c.worktree.item, self.args.duration, brief)
         self.state.write(f"{REVIEWS}/{rid}", {"schema": 1, "gate": self.args.gate, "item": c.worktree.item, "epoch": c.worktree.epoch,
                                               "head": c.head, "tree": str(tree), "clone": str(clone), "id": self.args.id, **more})
@@ -274,7 +275,7 @@ class Session(Desk):
             rows = _read(text, asked["gate"], head)
             ran = _ran(text, asked["cells"]) if asked["gate"] == CLOSING else None
         except ValueError as exc:
-            return self._no_review(rid, asked, str(exc), 0 if ended in ("refused", "failed") else 1)     # no session ran
+            return self._no_review(rid, asked, str(exc), 0 if ended in ("refused", "failed", "stopped") else 1)     # no session ran, or a stop ended it
         self.state.remove(self._tries(asked))
         # The same names after a kill in between, so that nothing is found twice.
         ids = [hashlib.sha256(f"{rid}:{n}".encode()).hexdigest()[:12] for n in range(len(rows))]

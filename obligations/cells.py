@@ -129,17 +129,26 @@ class Cells:
                                    "definitions": {c.id: c.definition for c in self.book.cells if c.part == part}}))
         return {"result": result, "head": self.c.head, "qualified": self.qualified}
 
-    def approve(self, part: str, platform: str) -> dict:
+    def _lack(self, part: str, platform: str, cell: str) -> dict:
+        """The word of the host that says that its platform does not have that cell."""
+        body = rules.newest_results(self.records, self.item.item, platform, self.qualified).get(part, {})
+        row = body.get("cells", {}).get(cell, {})
+        if row.get("result") != "elsewhere":
+            raise Unjudged(f"no result of this head says that {platform} does not have {cell} of Part {part}")
+        return {"cell": cell, "why": row["observed"], "definition": body["definitions"].get(cell)}
+
+    def approve(self, part: str, platform: str, cell: str = "") -> dict:
         why = self.book.excluded.get((part, platform))
-        if why is None:
+        if why is None and not cell:
             raise Unjudged(f"the matrix does not exclude Part {part} for {platform}")
+        more = self._lack(part, platform, cell) if cell else {"why": why}
         if not conducts(self.desk):
             raise Unjudged("only the conductor approves an exclusion")
         outcome = L.conductor_record(self.desk.host.ledger, "judgement", {"what": "not-needed", "item": self.item.item, "part": part,
-                                                                          "platform": platform, "why": why})
+                                                                          "platform": platform, **more})
         if outcome is not PushOutcome.PUSHED:
             raise Unjudged(f"the ledger push is {outcome.value}")
-        return {"result": "done"}
+        return {"result": "done", **({"why": more["why"]} if cell else {})}
 
     # -- the gates -----------------------------------------------------------------------
 
@@ -210,6 +219,7 @@ def main(argv: list[str]) -> int:
     made["record"].add_argument("--results", required=True, type=Path)
     made["record"].add_argument("--artifact", default="")
     made["approve"].add_argument("--platform", required=True, choices=PLATFORMS)
+    made["approve"].add_argument("--cell", default="", help="one that this platform said is elsewhere")
     made["evidence"].add_argument("--docs-key", required=True)
     args = parser.parse_args(argv)
     host, code = H.opened(args.home)
@@ -226,7 +236,7 @@ def main(argv: list[str]) -> int:
         if args.what == "record":
             got = cells.record(args.part, args.results, args.artifact)
         elif args.what == "approve":
-            got = cells.approve(args.part, args.platform)
+            got = cells.approve(args.part, args.platform, args.cell)
         else:
             decide = {"own-cells": cells.own, "every-platform": cells.every, "closing-passes": cells.closing,
                       "evidence": lambda: cells.evidence(args.docs_key)}[args.what]

@@ -61,7 +61,7 @@ from phone.arbiter import Arbiter  # noqa: E402
 from phone.bridge import Bridge  # noqa: E402
 from phone.use import chore as phone_chore  # noqa: E402
 from phone import said as phone_said  # noqa: E402
-from supervisor import detached, machine, ticks, worktrees  # noqa: E402
+from supervisor import detached, left, machine, ticks, worktrees  # noqa: E402
 from supervisor.agent_cli import AgentCli  # noqa: E402
 from supervisor.alive import Phase, Stamp  # noqa: E402
 from supervisor.canary import Alone, Flag, Result  # noqa: E402
@@ -78,7 +78,7 @@ from supervisor.heartbeat import Heartbeat  # noqa: E402
 from supervisor.loop import CannotBeNamed, Supervisor  # noqa: E402
 from supervisor.machine import Process  # noqa: E402
 from supervisor.pairs import PairStore, SkillClone, commit_of  # noqa: E402
-from supervisor.preflight import check, read_model  # noqa: E402
+from supervisor.preflight import check, read_model, stop_of  # noqa: E402
 from supervisor.recovery import Recovery, listed  # noqa: E402
 from supervisor.scan import Scanner  # noqa: E402
 from supervisor.lead import Lead  # noqa: E402
@@ -416,10 +416,23 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
                         **{f"expiry-{name.replace(' ', '-')}": ends.of(name) for name in expiry.NAMES}, "awake": machine_is.step, "stuck": stuck.step, "snapshots": snapshots, "lease": led.step, "spend": spend.step, "launcher": marker_chore(home, record, raise_it), "pin": pin.step, "canary": result.step, "alone": alone.step, "binder": binder.step, "children": children.step,
                         "unlock": unlock_chore(home, lambda: machine.git_running(platform)),
                         "fleet": fleet.step, "relay": relay.step, "sweep": sweep.step, "oracle": oracle.step, "hosted": hosted.step, "wake": wake.step if config.home_repo else lambda: None, "bridge": bridge.step, "phone": phone, "phone-said": phone_says, "cannot": lambda: cannot.step(stamp.phase, ticked()),
-                        "ledger": lambda: _pending(ledger)},
+                        "effects": lambda: left.effects(own(), facts.now(), values["stale_limit_s"]), "resumes": resumes, "handovers": handovers,
+                        "heartbeat": lambda: beats.last, "ledger": lambda: _pending(ledger)},
                 failed_limit=values["failed_start_limit"], grace_s=values["stale_limit_s"], now=facts.now,
                 monotonic=time.monotonic, gate=pin.gate, limit=pin.limit, completed=pin.completed,
-                unlock=lambda: unlock(home, lambda: machine.git_running(platform))))
+                unlock=lambda: unlock(home, lambda: machine.git_running(platform)), stopped=stopped))
+
+        def own() -> list:
+            return ledger.records(host.host_id)
+
+        def stopped() -> str | None:
+            halt = view.halted()
+            held = stop_of(own(), facts.now()) if halt is None else None
+            return f"HALT by {halt.who}: {halt.why}" if halt is not None else held and held.reason
+
+        def is_out() -> bool:
+            # A stop of this host lets its role go. HALT stops every host, so there is nobody to take it.
+            return out.barred() or stop_of(own(), facts.now()) is not None
 
         runner, api = None, Api(run)
         if config.home_repo:
@@ -449,11 +462,13 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
         out = Out(home, ledger, view, now=facts.now, monotonic=time.monotonic, grace_s=values["stale_limit_s"],
                   interval_s=values["lease_renewal_interval_s"])
         led = Lead(supervisor.state, ledger, renewal, token=lambda: supervisor.state.read_text(MAIN_TOKEN),
-                   boot=lambda: machine.boot_id(platform), monotonic=time.monotonic, out=out.barred)
+                   boot=lambda: machine.boot_id(platform), monotonic=time.monotonic, out=is_out)
         spend = Spend(home, ledger, today=lambda: github_day(api), ceiling=lambda: values["daily_spend_usd_per_host"],
                       live=lambda: _reporting(sessions), now=facts.now)
         children = Children(home, sessions, preflight=lambda: check(facts), grace_s=values["stuck_grace_s"],
-                            longest_s=values["longest_declared_duration_s"], monotonic=time.monotonic)
+                            longest_s=values["longest_declared_duration_s"], monotonic=time.monotonic, stopped=stopped)
+        resumes = left.resumes_chore(supervisor.state, lambda: [w.key for w in registry.read()], lambda: sessions.live_main() is not None)
+        handovers = left.handovers_chore(own, lambda condition, why: raise_it(condition, why), facts.now)
         hand = Handover(home, platform, store, clone, running, start=_start_copy(home, store, supervisor.process),
                         hang_s=values["supervisor_hang_limit_s"], touch=stamp.touch, record=record)
         pin = Pin(store, clone, running, lambda: view.skill_pin(host.host_id), hand, host=host.host_id, flag=flag, records=view.all_records,
@@ -495,7 +510,8 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
         fleet = Fleet(judge,
                       Hand(ledger, judging, **shared, keep=lambda records, gone: [
                           *(body for body, _, _ in keep.branches(home, config, records)),
-                          *keep.intents(records, gone, lambda kind, fields: KINDS[kind].look(tools(home, run), fields))]), interval_s=values["lease_renewal_interval_s"], monotonic=time.monotonic)
+                          *keep.intents(records, gone, lambda kind, fields: KINDS[kind].look(tools(home, run), fields))],
+                           raise_it=lambda condition, why: raise_it(condition, why)), interval_s=values["lease_renewal_interval_s"], monotonic=time.monotonic)
         relay = Relay(ledger, judging, api, holds=led.holds, home_repo=config.home_repo,
                       interval_s=values["lease_renewal_interval_s"], monotonic=time.monotonic, date=lambda: github_time(api))
 

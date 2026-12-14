@@ -42,15 +42,17 @@ def answered(home: Path, token: str) -> list[str] | None:
 
 class Children:
     def __init__(self, home: Path, sessions: Sessions, *, preflight: Callable[[], Verdict], grace_s: float,
-                 longest_s: float, monotonic: Callable[[], float]):
+                 longest_s: float, monotonic: Callable[[], float], stopped: Callable[[], str | None] = lambda: None):
         self._home, self._state, self._sessions, self._preflight = home, State(home), sessions, preflight
-        self.grace_s, self.longest_s, self._monotonic = grace_s, longest_s, monotonic
+        self.grace_s, self.longest_s, self._monotonic, self._stopped = grace_s, longest_s, monotonic, stopped
         # This process started each of them, so its own clock measures them.
         self._since: dict[str, float] = {}
         self._idle: dict[str, float] = {}
 
     def step(self) -> str | None:
-        left = [why for e in self._sessions.children() for why in [self._watch(e)] if why is not None]
+        every = self._sessions.children()
+        stop = self._stopped() if every else None
+        left = [why for e in every for why in [self._watch(e, stop)] if why is not None]
         folder = self._state.path(REQUESTS)
         names = sorted(p.name for p in folder.iterdir() if NAME.match(p.name)) if folder.is_dir() else []
         if names and self._preflight().code == 0:
@@ -70,23 +72,25 @@ class Children:
         self._sessions.close(entry)
         self._since.pop(entry.token, None)
 
-    def _watch(self, entry: Entry) -> str | None:
+    def _watch(self, entry: Entry, stop: str | None) -> str | None:
         if self._sessions.ended(entry):
             self._over(entry, "ended")
             return None
+        if stop is not None:
+            return self._end(entry, "stopped")
         state = self._sessions.state_of(entry)
         idle = idle_for(self._idle, entry.token, state, self._monotonic())
         if state == "done" or idle > IDLE_S:
-            if not self._sessions.end(entry):
-                return f"the child {entry.token[:8]} will not end"
-            self._over(entry, "ended" if state == "done" else "blocked")
-            return None
+            return self._end(entry, "ended" if state == "done" else "blocked")
         since = self._since.setdefault(entry.token, self._monotonic())
         if self._monotonic() - since <= entry.duration_s + self.grace_s:
             return None
+        return self._end(entry, "overdue")
+
+    def _end(self, entry: Entry, state: str) -> str | None:
         if not self._sessions.end(entry):
             return f"the child {entry.token[:8]} will not end"
-        self._over(entry, "overdue")
+        self._over(entry, state)
         return None
 
     def _problem(self, obj: dict | None) -> str | None:

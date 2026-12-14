@@ -152,11 +152,16 @@ def _delete_look(tools, f: dict) -> Found:
 
 
 def _open_look(tools, f: dict) -> Found:
-    for r in rows(tools, f"repos/{f['repo']}/pulls?head={f['owner']}:{f['branch']}&state=all"):
-        if (text_of(r, "base", "ref") == f["base"] and text_of(r, "head", "ref") == f["branch"]
-                and text_of(r, "head", "user", "login").lower() == f["owner"].lower()):
-            return _done(f"#{r.get('number')}")
-    return _ABSENT
+    """An open one, or a closed one of what the branch is now: a branch name is used again, by the next
+    holder of an item and for the design of a patch."""
+    ours = [r for r in rows(tools, f"repos/{f['repo']}/pulls?head={f['owner']}:{f['branch']}&state=all")
+            if text_of(r, "base", "ref") == f["base"] and text_of(r, "head", "ref") == f["branch"]
+            and text_of(r, "head", "user", "login").lower() == f["owner"].lower()]
+    found = [r for r in ours if text_of(r, "state") == "open"]
+    if ours and not found:
+        ref = object_at(tools, f"repos/{branch_repo(tools, f['repo'])}/git/ref/heads/{f['branch']}", missing=True)
+        found = [r for r in ours if ref is None or text_of(r, "head", "sha") == text_of(ref, "object", "sha")]
+    return _done(f"#{found[0].get('number')}") if found else _ABSENT
 
 
 def _edit_look(tools, f: dict) -> Found:

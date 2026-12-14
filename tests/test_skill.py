@@ -30,7 +30,7 @@ class SkillFileTests(unittest.TestCase):
 
     def test_every_call_of_it_is_one_that_the_script_knows(self):
         for script, words in (("supervisor/tick.py", ("begin", "declare", "finish", "wait")), ("supervisor/work.py", ("list", "resume", "open", "abandon", "inherit")),
-                              ("supervisor/ask.py", ("child", "findings")), ("effects/run.py", ("do",))):
+                              ("supervisor/ask.py", ("findings",)), ("effects/run.py", ("do",))):
             for word in words:
                 self.assertRegex(self.text, rf"{script.rpartition('/')[2]} {word}|{word} --key|{word} --item|`work.py {word}`", (script, word))
                 r = subprocess.run([sys.executable, "-B", str(SKILL / script), word, "--help"], capture_output=True, text=True, timeout=60)
@@ -93,14 +93,16 @@ class RequiredTests(unittest.TestCase):
     """A session that copies a call from these two files is refused by no parser."""
 
     def test_each_call_is_shown_once_with_all_that_it_needs(self):
-        spans = _SPAN.findall(" ".join((SKILL / name).read_text(encoding="utf-8") for name in ("SKILL.md", "ITEM.md")))
-        spans = [" ".join(span.split()) for span in spans]
+        text = " ".join((SKILL / name).read_text(encoding="utf-8") for name in ("SKILL.md", "ITEM.md")).replace("```", "`")
+        spans = [" ".join(span.split()) for span in _SPAN.findall(text)]
         calls = {**ItemFileTests.SCRIPTS, "supervisor/ask.py": ("child", "findings", "effect", "effects", "effect-done", "effect-answer"),
                  "supervisor/work.py": ("list", "open", "close", "resume", "abandon", "inherit"), "supervisor/tick.py": ("declare", "wait")}
         for script, words in calls.items():
             for word in words or ("",):
-                base, needs = script.rpartition("/")[2], required(script, word)
-                whole = [s for s in spans if re.search(rf"(^|/){re.escape(base)}( {re.escape(word)}( |$)|$)" if word else rf"(^|/){re.escape(base)}", s)
+                base, needs = re.escape(script.rpartition("/")[2]), required(script, word)
+                # One call can stand for several gates, each named beside it.
+                said = rf"({re.escape(word)}|<gate>)" if word in spans else re.escape(word)
+                whole = [s for s in spans if re.search(rf"(^|/){base}" + (rf" {said}( |$)" if word else ""), s)
                          and all(any(re.search(rf"{option}( |$)", s) for option in group) for group in needs)]
                 self.assertTrue(whole, (script, word, needs))
 
@@ -123,7 +125,7 @@ class ItemFileTests(unittest.TestCase):
                "obligations/handoff.py": ("open", "request", "collect"), "obligations/archive.py": (), "obligations/owed.py": (),
                "gates/repo.py": (), "gates/plan.py": (), "gates/delivery.py": (), "gates/goldens.py": ("take",), "phone/use.py": (),
                "commands/heavy.py": ("take", "release"),
-               "supervisor/ask.py": ("effect", "effects", "effect-done", "effect-answer"), "supervisor/work.py": ("open", "inherit"),
+               "supervisor/ask.py": ("child", "effect", "effects", "effect-done", "effect-answer"), "supervisor/work.py": ("open", "inherit", "close"),
                "supervisor/assign.py": (),
                "fleet/relay.py": ("add", "requests", "answered"), "effects/run.py": ("do",), "gates/lessons.py": ("add", "encode", "list")}
 

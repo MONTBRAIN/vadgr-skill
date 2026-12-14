@@ -18,8 +18,17 @@ from typing import Any
 TOOLS = ("Bash", "PowerShell", "Monitor")
 _REASON = "this is an effect outside the ledger: make it through the effect runner, effects/run.py ({what})"
 
-_WRAPPERS = {"env", "sudo", "time", "nohup", "xargs", "command", "exec", "nice", "then", "do", "else", "if", "elif",
-             "while", "until", "!", "{", "&", "start", "builtin"}
+# Each runs the command that comes after its own words: the options of it that take a value, and how many words
+# it wants first.
+_TIMEOUT = ({"-k", "--kill-after", "-s", "--signal"}, 1)
+_WRAPPERS: dict[str, tuple[set[str], int]] = {
+    **{name: (set(), 0) for name in ("nohup", "command", "then", "do", "else", "if", "elif", "while", "until", "!", "{", "&", "start",
+                                     "builtin", "winpty", "setsid")},
+    "env": ({"-u", "--unset", "-C", "--chdir"}, 0), "time": ({"-f", "-o"}, 0), "exec": ({"-a"}, 0),
+    "sudo": ({"-u", "--user", "-g", "--group", "-h", "-p", "-C", "-D", "-R", "-T", "-U"}, 0),
+    "xargs": ({"-n", "-I", "-L", "-P", "-s", "-d", "-a", "-E"}, 0), "nice": ({"-n", "--adjustment"}, 0),
+    "ionice": ({"-c", "--class", "-n", "--classdata"}, 0), "stdbuf": ({"-i", "-o", "-e"}, 0), "timeout": _TIMEOUT, "gtimeout": _TIMEOUT,
+    "wsl": ({"-d", "--distribution", "-u", "--user", "--cd", "--shell-type"}, 0)}
 _SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "cmd", "powershell", "pwsh", "eval", "iex", "invoke-expression"}
 _GIT_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 _GH = {"pr": {"create", "merge", "close", "edit", "review", "comment", "reopen", "ready", "lock", "unlock", "update-branch"},
@@ -132,9 +141,10 @@ def _unwrapped(words: list[str]) -> list[str]:
         if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
             words = words[1:]
         elif first in _WRAPPERS:
-            words = words[1:]
+            (with_value, first_words), words = _WRAPPERS[first], words[1:]
             while words and (words[0].startswith("-") or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0])):
-                words = words[1:]
+                words = words[2:] if words[0] in with_value else words[1:]
+            words = words[first_words:]
         else:
             return words
     return words
@@ -210,6 +220,12 @@ def _effect(words: list[str]) -> str | None:
         sub = _without(rest, {"-s", "-H", "-P", "-t", "-L"})
         if sub and (sub[0].startswith("install") or sub[:2] == ["shell", "input"]):
             return f"adb {sub[0]}"
+    if re.match(r"^(python[0-9.]*|py)$", name):
+        # The phone is driven by this one, and a build is installed as an effect all the same.
+        at = next((i for i, w in enumerate(rest) if re.search(r"(^|[\\/])phone[\\/]use\.py$", w)), None)
+        if at is not None and "adb" in rest[at:]:
+            sub = _without(rest[rest.index("adb", at) + 1:], {"-s", "-H", "-P", "-t", "-L"})
+            return f"adb {sub[0]}" if sub and sub[0].startswith("install") else None
     return None
 
 
