@@ -284,6 +284,12 @@ class WhoseHostTests(ControlCase):
         self.assertRegex(me, r"\AS-1-5-21-")
 
     @unittest.skipUnless(os.name == "nt", "the accounts of Windows")
+    def test_it_asks_with_no_module_to_load(self):
+        # A module that does not load on a busy machine would refuse the owner's own stop.
+        with mock.patch.object(owner_control, "_ASK_SIDS", "$PSModuleAutoLoadingPreference='None';" + owner_control._ASK_SIDS):
+            self.assertEqual(len(owner_control._sids(Path(os.environ["SystemRoot"]) / "win.ini")), 2)
+
+    @unittest.skipUnless(os.name == "nt", "the accounts of Windows")
     def test_what_cannot_be_read_is_refused(self):
         self.assertFalse(owner_control.of_another(self.tmp / "none"))
 
