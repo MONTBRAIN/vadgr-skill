@@ -1,4 +1,5 @@
 import json
+import os
 import unittest
 from unittest import mock
 from datetime import datetime, timezone
@@ -258,6 +259,16 @@ class RefreshTests(ViewCase):
                 with git_as, self.assertRaisesRegex(LedgerUnreachable, why[-10:]):
                     v.refresh()
                 self.assertEqual(len(calls), made)
+
+    def test_a_refresh_starts_no_maintenance_beside_the_writer_of_the_clone(self):
+        # The ledger packs its clone itself, under its lock, and its heal clears the lock files of any other git.
+        self.joined("vadgr-win-01")
+        v, trace = self.view(), self.tmp / "trace.txt"
+        with mock.patch.dict(os.environ, {"GIT_TRACE": str(trace)}):
+            v.refresh()
+        ran = trace.read_text(encoding="utf-8")
+        self.assertIn("fetch", ran)
+        self.assertNotRegex(ran, r"maintenance run|gc --auto")
 
     def test_a_folder_that_is_not_a_clone_is_unreadable(self):
         plain = self.tmp / "plain"
