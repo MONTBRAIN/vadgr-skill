@@ -190,6 +190,13 @@ class BeginTests(TickCase):
         code, got = self.call("begin")
         self.assertEqual((code, got["state"], got["findings"]), (0, "go", [{"item": "item-1", "why": "a finding cannot be read"}]))
 
+    def test_what_the_conductor_must_approve_is_listed_with_its_reasons(self):
+        why = [["CU", "wsl", "it has no window"]]
+        self.mine.append("request", {"item": "item-1", "epoch": 3, "head": "a" * 40, "qualified": "q", "what": "approval", "host": HOST, "repo": REPO,
+                                     "branch": "b", "exclusions": why})
+        (row,) = self.call("begin")[1]["asked"]
+        self.assertEqual((row["what"], row["item"], row["left"], row["exclusions"], len(row["id"])), ("approval", "item-1", ["wsl CU"], why, 12))
+
     def blocked_since(self, age_s):
         """The item of this host is blocked for that long."""
         then = datetime.now(timezone.utc) - timedelta(seconds=age_s)
