@@ -50,7 +50,7 @@ def by_item(records: list[Record]) -> Callable[[str], list[Record]]:
 
 def answered(records: list[Record], item: str) -> set[tuple]:
     """The exclusions that the conductor approved, or refused with a finding."""
-    return cells.approved(records, item) | {tuple(r.body["exclusion"]) for r in records if r.kind == "finding" and not r.opaque
+    return cells.approved(records, item) | {tuple(map(str, r.body["exclusion"])) for r in records if r.kind == "finding" and not r.opaque
                                             and r.body.get("item") == item and isinstance(r.body.get("exclusion"), list)}
 
 

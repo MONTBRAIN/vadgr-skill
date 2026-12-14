@@ -55,7 +55,7 @@ class Runbook:
 
 def _row(line: str) -> list[str]:
     parts = re.split(r"(?<!\\)\|", line.strip().removeprefix("|"))
-    if parts and not parts[-1].strip():
+    if len(parts) > 1 and not parts[-1].strip():
         parts.pop()
     return [" ".join(part.replace("**", "").split()) for part in parts]
 
