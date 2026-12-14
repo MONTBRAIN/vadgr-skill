@@ -349,8 +349,9 @@ def _settings_record(text: str | None, path: str, keys: set[str], more: frozense
         obj = json.loads(text)
     except (ValueError, RecursionError):
         return None, f"{path} is not valid JSON"
+    optional = f", and may have {', '.join(sorted(more))}" if more else ""
     if not isinstance(obj, dict) or not keys <= set(obj) <= keys | more or type(obj["schema"]) is not int or obj["schema"] != 1:
-        return None, f"{path} must have exactly {', '.join(sorted(keys))}, with schema 1"
+        return None, f"{path} must have exactly {', '.join(sorted(keys))}, with schema 1{optional}"
     return obj, ""
 
 

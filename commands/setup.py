@@ -317,7 +317,7 @@ def main(argv: list[str]) -> int:
     try:
         taken = lock.acquire(timeout_s=0)
     except OSError as exc:
-        first = "; run setup of the Windows host of this machine first" if platform == "wsl" else ""
+        first = "; if this machine has no C:\\vadgr yet, run setup of the Windows host first" if platform == "wsl" else ""
         print(ascii_only(f"the machine lock cannot be taken: {exc}{first}"))
         return 1
     if not taken:

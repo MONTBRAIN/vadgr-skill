@@ -14,6 +14,7 @@ import re
 import sys
 import tempfile
 import zipfile
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -31,6 +32,7 @@ _WORKFLOW, _ARTIFACT, _PLACE = "goldens.yml", "goldens", "test/golden"
 _IMAGE = re.compile(r"\Agoldens/[a-z0-9][a-z0-9_.-]*\.png\Z")
 _PNG, _DIGEST = b"\x89PNG\r\n\x1a\n", re.compile(r"\Asha256:([0-9a-f]{64})\Z")
 _MOST, _BYTES, _TIMEOUT_S = 1000, 200 * 2 ** 20, 1800
+_LARGE = "the artifact is larger than any set of images"
 
 
 def _rows(api: Api, path: str, key: str) -> list[dict]:
@@ -51,6 +53,8 @@ def made(api: Api, full: str, head: str) -> dict:
              if a.get("name") == _ARTIFACT and a.get("expired") is False]
     if not found or _DIGEST.match(str(found[0].get("digest"))) is None:
         raise Unjudged(f"run {runs[0]['id']} has no artifact {_ARTIFACT} with a digest, or it has expired")
+    if type(found[0].get("size_in_bytes")) is not int or found[0]["size_in_bytes"] > _BYTES:
+        raise Unjudged(_LARGE)
     return found[0]
 
 
@@ -59,9 +63,9 @@ def images(path: Path) -> dict[str, bytes]:
     with zipfile.ZipFile(path) as z:
         rows = [row for row in z.infolist() if _IMAGE.match(row.orig_filename)]
         if len(rows) > _MOST or sum(row.file_size for row in rows) > _BYTES:
-            raise Unjudged("the artifact is larger than any set of images")
-        if not rows or len({row.filename for row in rows}) != len(rows) or any(row.flag_bits & 1 for row in rows):
-            raise Unjudged("the artifact holds no image, one of them twice, or one that is encrypted")
+            raise Unjudged(_LARGE)
+        if not rows or len({row.filename for row in rows}) != len(rows):
+            raise Unjudged("the artifact holds no image, or one of them twice")
         found = {row.filename: z.read(row) for row in rows}
     bad = next((name for name, data in found.items() if not data.startswith(_PNG)), None)
     if bad is not None:
@@ -71,7 +75,9 @@ def images(path: Path) -> dict[str, bytes]:
 
 def take(desk: Desk, key: str, api: Api) -> dict:
     c = repo.context(desk, key, None)
-    clone = next(k for k in desk.config.clones if k.path == f"repos/{c.worktree.repo}")
+    clone = next((k for k in desk.config.clones if k.path == f"repos/{c.worktree.repo}"), None)
+    if clone is None:
+        raise Unjudged(f"{c.worktree.repo} is no clone of this host")
     full = "/".join((clone.upstream or clone.origin).removesuffix(".git").split("/")[-2:])
     artifact = made(api, full, c.head)
     work = Path(tempfile.mkdtemp(prefix="goldens-", dir=desk.home))
@@ -87,13 +93,14 @@ def take(desk: Desk, key: str, api: Api) -> dict:
         if (root / "goldens").resolve() != c.tree.resolve() / _PLACE / "goldens":
             raise Unjudged(f"a folder of {_PLACE} is a link")
         there = {path.relative_to(root).as_posix() for path in (root / "goldens").glob("*.png")}
-        for name, data in new.items():
+        changed = sorted(name for name, data in new.items() if name not in there or (root / name).read_bytes() != data)
+        for name in changed:
             target = root / name
             whole = work / "image"
-            whole.write_bytes(data)
+            whole.write_bytes(new[name])
             target.parent.mkdir(parents=True, exist_ok=True)
             os.replace(whole, target)
-        return {"result": "taken", "head": c.head, "changed": c.git("status", "--porcelain").splitlines(), "not_in_the_artifact": sorted(there - set(new))}
+        return {"result": "taken", "head": c.head, "changed": changed, "not_in_the_artifact": sorted(there - set(new))}
     finally:
         discard(work)
 
@@ -110,7 +117,7 @@ def main(argv: list[str]) -> int:
         return code
     try:
         got = take(Desk(args.home, host, args.nonce, args.token), args.key, Api(run_tool))
-    except (Unjudged, ValueError, KeyError, zipfile.BadZipFile, gitcmd.GitError, OSError) as exc:
+    except (Unjudged, ValueError, KeyError, RuntimeError, zipfile.BadZipFile, zlib.error, gitcmd.GitError, OSError) as exc:
         got = {"result": "error", "why": str(exc)}
     print(json.dumps(got))
     return 0 if got["result"] == "taken" else 1

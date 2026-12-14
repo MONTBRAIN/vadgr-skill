@@ -77,7 +77,7 @@ def plan(settings: dict | None) -> Expiry:
     """The day when the organisation's plan renews, which only the owner can read and writes there."""
     found = (settings or {}).get("plan")
     renews = found.get("renews") if isinstance(found, dict) else None
-    return _dated(NAMES[3], f"{renews}T00:00:00+00:00" if isinstance(renews, str) and len(renews) == 10 else None)
+    return _dated(NAMES[3], f"{renews}T00:00:00+00:00" if isinstance(renews, str) else None)
 
 
 def read(api, run: probes.Run, *more: Expiry) -> list[Expiry]:

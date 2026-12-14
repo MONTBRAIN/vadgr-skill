@@ -29,7 +29,7 @@ $seen = [ordered]@{
   auto = Read-Value $w 'AutoAdminLogon'
   mine = ((Read-Value $w 'DefaultUserName') -eq $env:USERNAME) -and (-not $d -or $d -eq '.' -or $d -eq $env:COMPUTERNAME)
   counted = (Get-Item -LiteralPath $w).GetValueNames() -contains 'AutoLogonCount'
-  notice = [bool]((('LegalNoticeCaption', 'LegalNoticeText') | ForEach-Object { (Read-Value $w $_), (Read-Value $p $_) }) -join '').Trim()
+  notice = [bool]((('LegalNoticeCaption', 'LegalNoticeText') | ForEach-Object { (Read-Value $w $_), (Read-Value $p $_) }) -join '' -replace '[\s\0]')
   clear = (Get-Item -LiteralPath $w).GetValueNames() -contains 'DefaultPassword'
 }
 $power = [ordered]@{ STANDBYIDLE = '29f6c1db-86da-48c5-9fdb-f2b67b1f44da'; HIBERNATEIDLE = '9d7815a6-7ee4-497e-8888-515a05f02364' }
@@ -54,7 +54,7 @@ def _need(tool: str, why: str, *commands: list[str], elevated: bool = False) -> 
 def _windows(run: Run) -> tuple[list[Missing], list[Missing]]:
     call = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _WINDOWS], _TIMEOUT_S)
     try:
-        seen = json.loads(call.out) if call.code == 0 else None
+        seen = json.loads(call.out)           # nothing is printed before the last line
     except (ValueError, RecursionError):
         seen = None
     if not isinstance(seen, dict) or not {"saver", "rule", "limit", "auto", "mine", "counted", "notice", "clear", "ruled", *_SLEEPS} <= set(seen):
@@ -74,12 +74,15 @@ def _windows(run: Run) -> tuple[list[Missing], list[Missing]]:
     if seen["limit"] not in (None, "0"):
         found.append(_need("lock", f"InactivityTimeoutSecs locks every account after {seen['limit']} s"))
     login = []
-    if seen["auto"] != "1" or seen["mine"] is not True or seen["counted"] is not False or seen["notice"] is not False:
-        login.append(_need("login", f"Windows does not log on to this account by itself, or a notice waits for a click; "
-                                   f"{_BY_HAND}, with Autologon of Sysinternals"))
+    wrong = [why for bad, why in ((seen["auto"] != "1", "AutoAdminLogon is off"), (seen["mine"] is not True, "another account is set"),
+                                  (seen["counted"] is not False, "AutoLogonCount ends it")) if bad]
+    if wrong:
+        login.append(_need("login", f"Windows does not log on to this account by itself ({', '.join(wrong)}); {_BY_HAND}, with Autologon of Sysinternals"))
+    if seen["notice"] is not False:
+        login.append(_need("login", "a legal notice waits for a click at each logon: LegalNoticeCaption or LegalNoticeText is set"))
     # Whatever the owner accepts about the login, this one is a password that every account can read.
     if seen["clear"] is not False:
-        found.append(_need("login", "Winlogon holds a password in clear under DefaultPassword"))
+        found.append(_need("login", "Winlogon holds a password in clear: delete its value DefaultPassword, since Autologon keeps the password as a secret"))
     return found, login
 
 
@@ -94,7 +97,7 @@ def _linux(run: Run, user: str) -> tuple[list[Missing], list[Missing]]:
             found.append(_need("lock", f"{key} of the desktop cannot be read: {call.why}"))
         elif call.out.strip() != right:
             found.append(_need("lock", f"{key} of the desktop is {call.out.strip()}", ["gsettings", "set", schema, key, value]))
-    call, held = run(["cat", _GDM], _TIMEOUT_S), configparser.ConfigParser(strict=False, interpolation=None)
+    call, held = run(["cat", _GDM], _TIMEOUT_S), configparser.ConfigParser(strict=False)
     try:
         held.read_string(call.out if call.code == 0 else "")
         right = held.getboolean("daemon", "AutomaticLoginEnable", fallback=False) and held.get("daemon", "AutomaticLogin", fallback="") == user
@@ -106,7 +109,7 @@ def _linux(run: Run, user: str) -> tuple[list[Missing], list[Missing]]:
 
 def _macos(run: Run, user: str) -> tuple[list[Missing], list[Missing]]:
     found, call = [], run(["pmset", "-g", "custom"], _TIMEOUT_S)
-    mains = call.out.partition("AC Power:")[2].partition("Battery Power:")[0]
+    mains = re.split(r"^\S", call.out.partition("AC Power:\n")[2], maxsplit=1, flags=re.MULTILINE)[0]
     held = dict(re.findall(r"^\s+(\w+)\s+(\d+)\b", mains, re.MULTILINE))
     if call.code != 0 or "sleep" not in held or "displaysleep" not in held:
         found.append(_need("sleep", f"the settings on mains power cannot be read {call.why}".strip()))

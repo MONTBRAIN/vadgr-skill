@@ -27,7 +27,7 @@ from commands import awake, expiry, host as H, told  # noqa: E402
 from commands.clones import ensure_clone  # noqa: E402
 from commands.machine_lock import host_platform  # noqa: E402
 from commands.probes import Probe, run_tool  # noqa: E402
-from commands.protections import Api  # noqa: E402
+from commands.protections import Api, check_records  # noqa: E402
 from commands.register import heartbeat  # noqa: E402
 from commands.steps import waits_for_login  # noqa: E402
 from commands.view import LedgerView  # noqa: E402
@@ -496,7 +496,7 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
 
         def dates() -> list[expiry.Expiry]:
             # The renewal of the plan is told once, by the host that conducts.
-            return expiry.read(api, run, *([expiry.plan(settings_of(view))] if led.holds() else []))
+            return expiry.read(api, run, *([expiry.plan(check_records(view)[0])] if led.holds() else []))
 
         ends = Expiring(ledger, dates, now=facts.now, monotonic=time.monotonic, interval_s=values["reprobe_interval_s"])
         machine_is = Every(lambda: _awake(run, platform, waits_for_login(view, host.host_id)),

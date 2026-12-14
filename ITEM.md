@@ -101,7 +101,7 @@ The gates: `cells.py` for `every-platform`, `closing-passes` and `evidence` (wit
 
 When `ci` is red because the app looks different and the change means it to, the new images come from CI
 and from no host. `PY SKILL/gates/goldens.py take --key <worktree>` puts the ones of the newest good run
-of the goldens workflow on that head over those of the worktree. Look at each one that changed, commit
+of the goldens workflow on that head over those of the worktree, which must be clean. Look at each one that changed, commit
 them, and go back to `implementing`, since the head moved. While nothing started that run, the item is
 `blocked` with `--owner account`: the owner puts the label `update-goldens` on the pull request.
 
