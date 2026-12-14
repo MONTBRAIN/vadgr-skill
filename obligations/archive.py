@@ -23,7 +23,7 @@ from typing import NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from commands import host as H, work  # noqa: E402
+from commands import host as H, shelf, work  # noqa: E402
 from commands.admission import scrubbed  # noqa: E402
 from commands.clones import discard  # noqa: E402
 from commands.gone import retired  # noqa: E402
@@ -39,7 +39,10 @@ from obligations.named import Asked  # noqa: E402
 from verify import cells  # noqa: E402
 
 NONE = "no producer for the WSL archive"
-_ACCOUNT, _COPY_S, _BUILD_S = "vadgr-artifacts", 1800, 14400
+_COPY_S, _BUILD_S = 1800, 14400
+# Nobody is there to accept a host key. The tailnet says which machine answers, nothing secret is sent, and the
+# hash on the ledger judges the bytes.
+_SSH = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", f"UserKnownHostsFile={os.devnull}", "-o", "LogLevel=ERROR"]
 
 
 @dataclass(frozen=True)
@@ -109,7 +112,8 @@ def build(desk: Desk, one: Asked) -> dict:
         raise Unjudged(f"{why}; {work / 'build.log'}")
     data = made[0].read_bytes()
     sha, place = hashlib.sha256(data).hexdigest(), f"artifacts/{qualified[:16]}/{made[0].name}"
-    _durable(data, desk.home / place)
+    _durable(data, shelf.HOME / place)
+    shelf.show(shelf.HOME / place)
     desk.append(("archive", {"item": item.item, "epoch": one.body["epoch"], "head": c.head, "qualified": qualified,
                              "name": made[0].name, "place": place, "sha256": sha, "size": len(data)}))
     discard(work)
@@ -120,13 +124,13 @@ def build(desk: Desk, one: Asked) -> dict:
 
 def copy(peer: str, place: str, dest: Path) -> str | None:
     """Over the tailnet, as the account that can read the artifacts and nothing else."""
-    call = run_tool(["scp", "-q", "-o", "BatchMode=yes", f"{_ACCOUNT}@{peer}:{place}", str(dest)], _COPY_S)
+    call = run_tool(["scp", "-q", *_SSH, f"{shelf.ACCOUNT}@{peer}:{place}", str(dest)], _COPY_S)
     return None if call.code == 0 else call.why
 
 
 def present(peer: str, place: str) -> bool | None:
     """Whether the builder holds that file, or None when it does not answer."""
-    call = run_tool(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", f"{_ACCOUNT}@{peer}", "test", "-f", place], 60)
+    call = run_tool(["ssh", *_SSH, "-o", "ConnectTimeout=20", f"{shelf.ACCOUNT}@{peer}", "test", "-f", place], 60)
     return True if call.code == 0 else False if call.code == 1 else None
 
 

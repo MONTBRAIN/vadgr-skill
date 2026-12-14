@@ -8,8 +8,8 @@ from pathlib import Path
 from unittest import mock
 
 from tests.control_support import VERSION_ONE
-from tests.fake_github import (BOT, CEILING, DOCS, LOCKED, OWNER, PR_RULE, PRODUCTS, READ, RECORDED, SETTINGS,
-                               SKILL, STORE, WRITE, FakeGitHub, FakeView, content, empty_home, rules, tag_ruleset)
+from tests.fake_github import (BOT, CEILING, DOCS, ENVIRONMENTS, LOCKED, OWNER, PR_RULE, PRODUCTS, READ, RECORDED,
+                               SETTINGS, SKILL, STORE, WRITE, FakeGitHub, FakeView, content, empty_home, rules, tag_ruleset)
 
 from commands import protections as P
 from commands.probes import Call
@@ -189,6 +189,31 @@ class MissingProtectionTests(unittest.TestCase):
         github.status[f"repos/{DOCS}/contents/.github/workflows"] = 404
         self.assertEqual(repositories(github), [])
 
+    def test_an_environment_gives_its_secret_to_the_default_branch_alone(self):
+        for name, secret in ENVIRONMENTS.items():
+            at = f"repos/{DOCS}/environments/{name}"
+            for limit in (None, {"protected_branches": True, "custom_branch_policies": False}):
+                self.one_reason(at, lambda r, x=limit: dict(r, deployment_branch_policy=x), DOCS, f"environment {name} ", "main")
+            main = {"name": "main", "type": "branch"}
+            for allowed in ([], [main, {"name": "x/*", "type": "branch"}], [{"name": "*", "type": "branch"}],
+                            [{"name": "main", "type": "tag"}], [{"name": "other", "type": "branch"}]):
+                self.one_reason(f"{at}/deployment-branch-policies?per_page=100",
+                                lambda r, x=allowed: {"total_count": len(x), "branch_policies": x},
+                                DOCS, f"environment {name} ", "main")
+            for held in ([], [{"name": "ANOTHER"}]):
+                self.one_reason(f"{at}/secrets?per_page=100", lambda r, x=held: {"total_count": len(x), "secrets": x},
+                                DOCS, f"environment {name} ", secret)
+            more = [{"name": secret}, {"name": "ANOTHER"}]
+            self.assertEqual(self.broken(f"{at}/secrets?per_page=100", lambda r, x=more: {"secrets": x}), [])
+
+    def test_the_review_has_one_of_two_secrets_and_never_both(self):
+        at = f"repos/{DOCS}/environments/review/secrets?per_page=100"
+        login, key = {"name": "CLAUDE_CODE_OAUTH_TOKEN"}, {"name": "ANTHROPIC_API_KEY"}
+        for held in ([login], [key]):
+            self.assertEqual(self.broken(at, lambda r, x=held: {"secrets": x}), [])
+        for held in ([], [login, key]):
+            self.one_reason(at, lambda r, x=held: {"secrets": x}, DOCS, "environment review ", "one secret")
+
 
 class UnreadableTests(unittest.TestCase):
     HIDDEN = ("/collaborators?", "/teams?", "/keys?")
@@ -269,6 +294,17 @@ class RecordTests(unittest.TestCase):
         else:
             view.texts[name] = value if isinstance(value, str) else json.dumps(value)
         return P.check_records(view)[1]
+
+    def test_the_plan(self):
+        name = "authority/settings.json"
+        for plan in ({"name": "team", "renews": "2027-06-01"}, {"name": "enterprise", "renews": "2020-01-01"}):
+            self.assertEqual(self.check(name, dict(SETTINGS, plan=plan)), [])
+        self.assertEqual(len(self.check(name, {k: v for k, v in SETTINGS.items() if k != "plan"})), 1)
+        for plan in (None, [], "team", {}, {"name": "free", "renews": "2027-06-01"}, {"name": "Team", "renews": "2027-06-01"}, {"name": "team"},
+                     {"name": "team", "renews": None}, {"name": "team", "renews": "2027-13-01"}, {"name": "team", "renews": "1 June"},
+                     {"name": "team", "renews": "2027-06-01", "more": 1}):
+            reasons = self.check(name, dict(SETTINGS, plan=plan))
+            self.assertEqual((len(reasons), "plan" in reasons[0]), (1, True), plan)
 
     def test_ceiling(self):
         for value in ("{", "[]", {}, dict(CEILING, ceiling="L5"), dict(CEILING, ceiling=2), dict(CEILING, ceiling="l2"),

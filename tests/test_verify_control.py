@@ -417,6 +417,12 @@ class SettingsTests(unittest.TestCase):
                 self.assertEqual(len(reasons), 1)
                 self.assertTrue(reasons[0].startswith(SETTINGS_PATH))
 
+    def test_what_setup_judges_is_taken_in_any_form(self):
+        for more in ({"plan": {"name": "team", "renews": "2027-06-01"}}, {"plan": "free"}, {"plan": None}, {"login_by_hand": ["a"]}, {"login_by_hand": 3}):
+            with self.subTest(more=more):
+                value = {**{k: v for k, v in SETTINGS.items() if k != "plan"}, **more}
+                self.assertEqual(settings(json.dumps(value)), (value, []))
+
     def test_a_recorded_setting_with_no_date_is_a_reason_beside_the_settings(self):
         for key in RECORDED:
             recorded = {k: v for k, v in SETTINGS["recorded"].items() if k != key}

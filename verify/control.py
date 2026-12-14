@@ -342,15 +342,16 @@ RECORDED = ("bypass_actors", "collaborators", "members_cannot_create", "fork_wor
             "agent_login_connectors_off")
 
 
-def _settings_record(text: str | None, path: str, keys: set[str]) -> tuple[dict | None, str]:
+def _settings_record(text: str | None, path: str, keys: set[str], more: frozenset = frozenset()) -> tuple[dict | None, str]:
     if text is None:
         return None, f"{path} is missing on the control branch"
     try:
         obj = json.loads(text)
     except (ValueError, RecursionError):
         return None, f"{path} is not valid JSON"
-    if not isinstance(obj, dict) or set(obj) != keys or type(obj["schema"]) is not int or obj["schema"] != 1:
-        return None, f"{path} must have exactly {', '.join(sorted(keys))}, with schema 1"
+    optional = f", and may have {', '.join(sorted(more))}" if more else ""
+    if not isinstance(obj, dict) or not keys <= set(obj) <= keys | more or type(obj["schema"]) is not int or obj["schema"] != 1:
+        return None, f"{path} must have exactly {', '.join(sorted(keys))}, with schema 1{optional}"
     return obj, ""
 
 
@@ -364,11 +365,15 @@ def _is_date(value: Any) -> bool:
     return True
 
 
+# Fields that setup judges and no verifying job does, so a bad one stops no merge.
+MORE = frozenset({"plan", "login_by_hand"})
+
+
 def settings(text: str | None) -> tuple[dict | None, list[str]]:
     """The owner's login and repositories from the text of authority/settings.json, or None, with
     the reasons it fails for."""
     name = _SETTINGS
-    found, why = _settings_record(text, name, {"schema", "owner", "docs", "store", "skill", "products", "recorded"})
+    found, why = _settings_record(text, name, {"schema", "owner", "docs", "store", "skill", "products", "recorded"}, MORE)
     if found is None:
         return None, [why]
     products = found["products"]

@@ -160,7 +160,7 @@ class Run:
             call(wsl("rm", "-rf", self.wsl_home))
             shutil.rmtree(self.work, ignore_errors=True)
             self.write()
-        return 0 if len(self.cells) == 8 and all(c["result"] == "pass" for c in self.cells) else 1
+        return 0 if len(self.cells) == 7 and all(c["result"] == "pass" for c in self.cells) else 1
 
     def run_cells(self) -> None:
         before = self.fingerprint()
@@ -180,7 +180,8 @@ class Run:
             return {"hosts.json": obj,
                     "authority/ceiling.json": {"schema": 1, "ceiling": "L2", "frozen": False},
                     "authority/settings.json": {"schema": 1, "owner": login, "docs": DOCS, "store": STORE, "skill": SKILL_REPO,
-                                                "products": PRODUCTS, "recorded": {k: "2026-11-30" for k in RECORDED}}}
+                                                "products": PRODUCTS, "recorded": {k: "2026-11-30" for k in RECORDED},
+                                                "plan": {"name": "team", "renews": "2099-01-01"}}}
 
         self.control(records("VADGR-NOT-THIS-ONE"))
         other = self.setup("windows")
@@ -224,23 +225,11 @@ class Run:
                    "same_reasons": again["reasons"] == got["reasons"]},
                   self.read("windows", "host.json") == identity and again["reasons"] == got["reasons"])
 
-        without = self.setup("wsl")
-        there = self.setup("wsl", "--host-id", "vadgr-wsl-01")
-        github = lambda r: [x for x in r["reasons"] if x.startswith("MONTBRAIN/")]  # noqa: E731
-        self.cell("E2E-T7 the WSL host", "without --host-id exit 5; with it step 1 passes, step 2 refuses, and GitHub "
-                  "gives the same reasons as on Windows",
-                  {"without": {"exit": without["exit"], "reasons": without["reasons"]},
-                   "with": {"exit": there["exit"], "steps": there["steps"], "stderr": there["stderr"],
-                            "machine_reasons": [x for x in there["reasons"] if not x.startswith("MONTBRAIN/")]},
-                   "same_github_reasons": github(there) == github(got)},
-                  without["exit"] == 5 and there["exit"] == 1 and there["steps"][0] == "1 identity pass"
-                  and github(there) == github(got))
-
         account = json.loads(call([shutil.which("claude"), "auth", "status", "--json"]).stdout)
         private = [str(account[k]) for k in ("email", "orgName", "orgId") if account.get(k)] + [login, win_name, wsl_name]
         leaked = sum(p.lower() in t.lower() for p in private for t in self.texts)
         after = self.fingerprint()
-        self.cell("E2E-T8 privacy and no change", "no login, email, organisation or machine name in any output, and "
+        self.cell("E2E-T7 privacy and no change", "no login, email, organisation or machine name in any output, and "
                   "GitHub is as it was", {"values_shown": leaked, "github_unchanged": before == after},
                   leaked == 0 and before == after)
 

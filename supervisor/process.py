@@ -23,12 +23,13 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from commands import expiry, host as H, told  # noqa: E402
+from commands import awake, expiry, host as H, told  # noqa: E402
 from commands.clones import ensure_clone  # noqa: E402
 from commands.machine_lock import host_platform  # noqa: E402
 from commands.probes import Probe, run_tool  # noqa: E402
-from commands.protections import Api  # noqa: E402
+from commands.protections import Api, check_records  # noqa: E402
 from commands.register import heartbeat  # noqa: E402
+from commands.steps import waits_for_login  # noqa: E402
 from commands.view import LedgerView  # noqa: E402
 from effects.authority import ESCALATION, LABEL, Authority  # noqa: E402
 from effects.github import NOBODY, is_login  # noqa: E402
@@ -68,6 +69,7 @@ from supervisor.children import Children  # noqa: E402
 from supervisor.config import CONFIG, Clone, Config, read_config, write_config  # noqa: E402,F401
 from supervisor.cycle import Cycle, Parts  # noqa: E402
 from supervisor.exits import ExitRecord  # noqa: E402
+from supervisor.every import Every  # noqa: E402
 from supervisor.expiring import Expiring  # noqa: E402
 from supervisor.facts import inputs  # noqa: E402
 from supervisor.handover import ACK, REQUEST, Handover, Pin  # noqa: E402
@@ -239,6 +241,12 @@ def _reporting(sessions: Sessions) -> tuple[str | None, datetime] | None:
     return main.session_id, datetime.strptime(main.at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
 
 
+def _awake(run: Callable, platform: str, login_by_hand: bool) -> str | None:
+    """Said once for a machine of Windows, by its own host and not by the one of WSL too."""
+    left = awake.needs(run, platform, login_by_hand) if platform != "wsl" else []
+    return "; ".join(need.why for need in left) or None
+
+
 def _pending(ledger: Ledger) -> str | None:
     if ledger.pending() == 0:
         return None
@@ -385,7 +393,7 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
             out.grace_s, out.interval_s = values["stale_limit_s"], values["lease_renewal_interval_s"]
             cannot.stale_s = bridge.arbiter.stale_s = values["stale_limit_s"]
             bridge.interval_s = values["lease_renewal_interval_s"]
-            watch.stale_s, ends.interval_s = values["stale_limit_s"], values["reprobe_interval_s"]
+            watch.stale_s, ends.interval_s, machine_is.interval_s = values["stale_limit_s"], values["reprobe_interval_s"], values["reprobe_interval_s"]
             stuck.stuck_s, stuck.past_stuck_s = values["stuck_threshold_s"], values["supervisor_restart_past_stuck_s"]
             stuck.past_declared_s = values["supervisor_restart_past_declared_s"]
             for chore in (fleet, relay, sweep, pin, result, binder, wake):
@@ -405,7 +413,7 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
                 boot=lambda: machine.boot_id(platform), beat=beats.beat_now,
                 escalate=raise_it, over=raise_it.over, lasting=raise_it.lasting, ended=say_end(ledger),
                 chores={"enabled": out.step, "control": lambda: "; ".join(view.control_problems()) or None,
-                        **{f"expiry-{name.replace(' ', '-')}": ends.of(name) for name in expiry.NAMES}, "stuck": stuck.step, "snapshots": snapshots, "lease": led.step, "spend": spend.step, "launcher": marker_chore(home, record, raise_it), "pin": pin.step, "canary": result.step, "alone": alone.step, "binder": binder.step, "children": children.step,
+                        **{f"expiry-{name.replace(' ', '-')}": ends.of(name) for name in expiry.NAMES}, "awake": machine_is.step, "stuck": stuck.step, "snapshots": snapshots, "lease": led.step, "spend": spend.step, "launcher": marker_chore(home, record, raise_it), "pin": pin.step, "canary": result.step, "alone": alone.step, "binder": binder.step, "children": children.step,
                         "unlock": unlock_chore(home, lambda: machine.git_running(platform)),
                         "fleet": fleet.step, "relay": relay.step, "sweep": sweep.step, "oracle": oracle.step, "hosted": hosted.step, "wake": wake.step if config.home_repo else lambda: None, "bridge": bridge.step, "phone": phone, "phone-said": phone_says, "cannot": lambda: cannot.step(stamp.phase, ticked()),
                         "ledger": lambda: _pending(ledger)},
@@ -495,8 +503,13 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
 
         raise_it = Teller(ledger, runner, config.home_repo, facts.now, lambda: owner_of(judging), Scanner(home).hidden)     # one for every cycle: it knows what it recorded
 
-        ends = Expiring(ledger, lambda: expiry.read(api, run), now=facts.now, monotonic=time.monotonic,
-                        interval_s=values["reprobe_interval_s"])
+        def dates() -> list[expiry.Expiry]:
+            # The renewal of the plan is told once, by the host that conducts.
+            return expiry.read(api, run, *([expiry.plan(check_records(view)[0])] if led.holds() else []))
+
+        ends = Expiring(ledger, dates, now=facts.now, monotonic=time.monotonic, interval_s=values["reprobe_interval_s"])
+        machine_is = Every(lambda: _awake(run, platform, waits_for_login(view, host.host_id)),
+                           interval_s=values["reprobe_interval_s"], monotonic=time.monotonic)
 
         def prove() -> None:
             starts.completed_tick()

@@ -185,7 +185,7 @@ class AdmissionTests(AdmissionCase):
         self.assertEqual(self.states()[10], "blocked")
 
     def test_wsl_waits_for_an_archive(self):
-        self.admitted_by(PASS, "--host-id", "vadgr-wsl-01", platform="wsl")
+        self.admitted_by(PASS, platform="wsl")
         self.assertEqual((self.calls, self.states()[10]), ([], "blocked"))
         self.assertIn("archive", self.reasons(10)[0])
         self.assertEqual(self.setup_states("vadgr-wsl-01"), ["waiting"])

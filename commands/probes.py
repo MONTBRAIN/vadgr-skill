@@ -10,6 +10,7 @@ import socket
 import subprocess
 import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
 from commands.procs import Tree
@@ -55,7 +56,13 @@ def _text(file: Any) -> str:
     return file.read().decode("utf-8", errors="replace").replace("\r\n", "\n")
 
 
-def run_tool(args: list[str], timeout_s: float, cwd: str | None = None) -> Call:
+def save(args: list[str], path: Path, timeout_s: float) -> Call:
+    """The bytes that a tool prints, into that file."""
+    with open(path, "wb") as out:
+        return run_tool(args, timeout_s, into=out)
+
+
+def run_tool(args: list[str], timeout_s: float, cwd: str | None = None, into: Any = None) -> Call:
     # Resolved here because Windows starts a .cmd shim only by its full name.
     tool = shutil.which(args[0])
     if tool is None:
@@ -69,7 +76,7 @@ def run_tool(args: list[str], timeout_s: float, cwd: str | None = None) -> Call:
         return Call(None, "", f"{args[0]} did not start: no file for its output: {exc.strerror}")
     with out_file, err_file:
         try:
-            tree = Tree([tool, *args[1:]], stdout=out_file, stderr=err_file, stdin=subprocess.DEVNULL, env=env,
+            tree = Tree([tool, *args[1:]], stdout=into or out_file, stderr=err_file, stdin=subprocess.DEVNULL, env=env,
                         cwd=cwd, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except OSError as exc:
             return Call(None, "", f"{args[0]} did not start: {exc.strerror}")

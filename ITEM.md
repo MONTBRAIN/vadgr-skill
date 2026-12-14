@@ -113,6 +113,12 @@ The gates: `cells.py` for `every-platform`, `closing-passes` and `evidence` (wit
 `code-review` of another machine, and `ci`: `PY SKILL/gates/delivery.py ci --item <id> --head <commit>
 --pr <n>`.
 
+When `ci` is red because the app looks different and the change means it to, the new images come from CI
+and from no host. `PY SKILL/gates/goldens.py take --key <worktree>` puts the ones of the newest good run
+of the goldens workflow on that head over those of the worktree, which must be clean. Look at each one that changed, commit
+them, and go back to `implementing`, since the head moved. While nothing started that run, the item is
+`blocked` with `--owner account`: the owner puts the label `update-goldens` on the pull request.
+
 While the item is `proving` or `ready`, read the review check once a tick: `delivery.py review` with
 the same arguments, for the product's pull request, and `delivery.py review-docs` for the design's and
 the evidence's while each is open. A fail puts its reasons on the ledger as findings. Each closes only

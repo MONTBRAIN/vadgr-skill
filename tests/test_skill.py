@@ -80,7 +80,7 @@ class ItemFileTests(unittest.TestCase):
     SCRIPTS = {"gates/items.py": ("plan", "move", "step", "show", "look"), "gates/review.py": ("ask", "take", "close"),
                "obligations/cells.py": ("record", "approve", "own-cells", "every-platform", "closing-passes", "evidence"),
                "obligations/handoff.py": ("open", "request", "collect"), "obligations/archive.py": (), "obligations/owed.py": (),
-               "gates/repo.py": (), "gates/plan.py": (), "gates/delivery.py": (), "phone/use.py": (),
+               "gates/repo.py": (), "gates/plan.py": (), "gates/delivery.py": (), "gates/goldens.py": ("take",), "phone/use.py": (),
                "commands/heavy.py": ("take", "release"),
                "supervisor/ask.py": ("effect", "effects", "effect-done", "effect-answer"), "supervisor/work.py": ("open", "inherit"),
                "supervisor/assign.py": (),

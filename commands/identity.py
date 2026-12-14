@@ -39,17 +39,12 @@ def os_hostname(platform: str, *, gethostname: Callable[[], str] = socket.gethos
     return names[0] if names else None
 
 
-def identify(host_map: dict, platform: str, hostname: str | None, host_id: str | None) -> tuple[dict | None, str]:
+def identify(host_map: dict, platform: str, hostname: str | None) -> tuple[dict | None, str]:
+    """The map holds a name and a platform once. WSL has the name of its Windows machine."""
     if not hostname:
         return None, "this machine has no host name that setup can read"
-    if platform == "wsl" and host_id is None:
-        return None, "in WSL the host id comes from the Windows setup, as --host-id"
-    if platform != "wsl" and host_id is not None:
-        return None, "--host-id is only for WSL"
     for row in host_map["hosts"]:
-        if row["platform"] != platform or row["hostname"].lower() != hostname.lower():
-            continue
-        if host_id is None or row["host_id"] == host_id:
+        if (row["platform"], row["hostname"].lower()) == (platform, hostname.lower()):
             return row, ""
     return None, "the host map names no such host on this machine"
 

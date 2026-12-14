@@ -14,7 +14,7 @@ from ledger.store import Ledger
 _TIMEOUT_S = 30
 _FORM = "%Y-%m-%dT%H:%M:%SZ"
 NONE, UNKNOWN = "none", "unknown"
-NAMES = ("GitHub token", "tailnet key", "agent login")
+NAMES = ("GitHub token", "tailnet key", "agent login", "plan period")
 
 
 @dataclass(frozen=True)
@@ -73,8 +73,15 @@ def _agent(run: probes.Run) -> Expiry:
     return _dated(NAMES[2], obj.get("loginExpiresAt") if obj.get("loggedIn") is True else None)
 
 
-def read(api, run: probes.Run) -> list[Expiry]:
-    return [_github(api), _tailnet(run), _agent(run)]
+def plan(settings: dict | None) -> Expiry:
+    """The day when the organisation's plan renews, which only the owner can read and writes there."""
+    found = (settings or {}).get("plan")
+    renews = found.get("renews") if isinstance(found, dict) else None
+    return _dated(NAMES[3], f"{renews}T00:00:00+00:00" if isinstance(renews, str) else None)
+
+
+def read(api, run: probes.Run, *more: Expiry) -> list[Expiry]:
+    return [_github(api), _tailnet(run), _agent(run), *more]
 
 
 def newest(ledger: Ledger) -> dict:
