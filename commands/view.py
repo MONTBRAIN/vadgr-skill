@@ -146,9 +146,11 @@ class LedgerView:
                  "constants.json": lambda text: copy.load("constants.json", text).problems,
                  _SETTINGS: lambda text: (lambda found, why: why if found is None else [])(*settings(text)),
                  CEILING: lambda text: [ceiling_of(text).why], MODE: lambda text: [mode_of(text).why]}
+        # Each look is checked: one that fails raises, and never says that a file is gone or whole.
+        there = self._git("ls-tree", "-r", "--name-only", _CONTROL_REF).stdout.splitlines()
         for name, read in reads.items():
-            text = self.control_text(name)
-            if text is not None:
+            if name in there:
+                text = self._git("show", f"{_CONTROL_REF}:{name}").stdout
                 wrong = ", ".join(p.removeprefix(name).lstrip(": ").removeprefix("is ") for p in read(text) if p)
             else:
                 # No ceiling and no mode have a rule, so the owner may remove them.
@@ -157,7 +159,7 @@ class LedgerView:
         return out
 
     def _had(self, path: str) -> bool:
-        return bool(self._git("log", "-1", "--format=%H", _CONTROL_REF, "--", path, check=False).stdout.strip())
+        return bool(self._git("log", "-1", "--format=%H", _CONTROL_REF, "--", path).stdout.strip())
 
     def expiry_lead_s(self) -> int:
         return self.constants()["expiry_watch_lead_s"]

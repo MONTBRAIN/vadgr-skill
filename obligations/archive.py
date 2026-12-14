@@ -146,6 +146,7 @@ def fetch(desk: Desk, one: Asked) -> dict:
             _lost(desk, one, builder, found.id, "off the host map")
         dest.parent.mkdir(parents=True, exist_ok=True)
         partial = dest.with_name(dest.name + ".partial")
+        desk.halted()
         why = copy(peer, body["place"], partial)
         there = present(peer, body["place"]) if why is not None else True
         if there is None:

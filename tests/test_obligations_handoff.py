@@ -300,6 +300,16 @@ class RecordTests(HandoffCase):
         self.assertEqual(self.run_part(row)[1]["result"], "error")
         self.assertEqual([r for r in self.mac.ledger.records(MAC) if r.kind == "cell"], [])
 
+    def test_nothing_goes_to_the_store_under_halt(self):
+        self.owes()
+        row, _ = self.take()
+        self.owner_writes("HALT", "", "stop all")
+        got = self.run_part(row)[1]
+        self.assertEqual((got["result"], "stop all" in got["why"]), ("error", True), got)
+        self.assertNotIn("evidence", git(self.tmp, "ls-remote", self.storage.as_uri()).stdout)
+        self.owner_writes("HALT", None, "go on")
+        self.assertEqual(self.run_part(row)[1]["result"], "pass")
+
     def test_the_assignee_passes_no_evidence_to_itself(self):
         path = self.home / "evidence" / "item-1"
         path.mkdir(parents=True)

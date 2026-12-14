@@ -39,6 +39,7 @@ from supervisor.config import read_config  # noqa: E402
 from supervisor.lead import believed  # noqa: E402
 from supervisor.machine import boot_id  # noqa: E402
 from supervisor.process import issue, owner_of  # noqa: E402
+from supervisor.scan import Scanner  # noqa: E402
 from supervisor.shipped import Shipped, shipped  # noqa: E402
 from supervisor.spend import github_time  # noqa: E402
 from supervisor.state import State  # noqa: E402
@@ -55,7 +56,7 @@ class _Teller:
     def __init__(self, args, host: H.Host, config, view: LedgerView, now):
         self._args, self._ledger, self._view, self._now = args, host.ledger, view, now
         self._repo, self._runner = config.home_repo, lambda: runner_of(args.home, host, config, args.nonce, args.token)
-        self.untold = ""              # why an issue was not made
+        self.untold, self._hidden = "", Scanner(args.home).hidden              # why an issue was not made
 
     def _newest(self, what: str) -> Record | None:
         return P.told(self._view.with_own(self._ledger), what)
@@ -75,6 +76,7 @@ class _Teller:
     def say(self, what: str, why: str, read: object, **more) -> None:
         """`why` is empty when nothing is wrong, and `read` is what that was read from. What was
         read is recorded first, so that it counts though no issue can be made."""
+        why = self._hidden(why)
         body = {"what": what, "hash": digest(json.dumps(read, sort_keys=True)) if why else "", **more}
         with self._ledger.lock:
             newest = self._newest(what)

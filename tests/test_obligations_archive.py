@@ -163,6 +163,23 @@ class FetchTests(ArchiveCase):
         self.assertEqual(Path(got["path"]).read_bytes(), b"archive of a")
         self.assertEqual(self.copies, [("M1-GUEST", self.archives()[0]["place"])])
 
+    def test_nothing_is_copied_under_halt(self):
+        self.build()
+        self.owner_writes("HALT", "", "stop all")
+        self.assertIn("stop all", self.fetch()[1]["why"])
+        self.assertEqual((self.copies, self.rebuilds()), ([], []))
+
+    def test_a_halt_that_comes_while_the_command_runs_stops_the_copy(self):
+        self.build()
+        real = archive.local
+
+        def local(home, body):
+            self.owner_writes("HALT", "", "stop all")
+            return real(home, body)
+        with mock.patch.object(archive, "local", local):
+            self.assertIn("stop all", self.fetch()[1]["why"])
+        self.assertEqual(self.copies, [])
+
     def test_one_that_is_here_is_not_copied_again(self):
         self.build()
         self.fetch()
@@ -185,7 +202,11 @@ class FetchTests(ArchiveCase):
         got = self.fetch()[1]
         self.assertEqual((got["result"], "hash" in got["why"]), ("error", True))
         self.assertFalse(any((self.wsl.home / "archives").glob("**/*.tar.gz")))
-        (row,) = [r for r in self.linux.open() if r["what"] == "wsl-archive"]
+        self.assertEqual(len(self.rebuilds()), 1)
+        view = self.view()
+        view.refresh()
+        (owed,) = [r.body for r in view.all_records() if r.kind == "obligation" and r.body.get("refused")]
+        self.assertIn("not what was recorded", owed["why"])
         self.assertEqual(self.build()[1]["result"], "built")
         self.assertEqual(self.fetch()[1]["result"], "fetched")
 

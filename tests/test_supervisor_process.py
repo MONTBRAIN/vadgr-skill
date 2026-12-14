@@ -40,6 +40,7 @@ from supervisor.preflight import Inputs
 from supervisor.exits import ExitRecord
 from supervisor.starts import Ending, Starts
 from supervisor.config import read_config
+from supervisor.scan import Scanner
 from supervisor.snapshot import Worktree
 from supervisor.state import State
 
@@ -406,7 +407,8 @@ class RunTests(HostCase):
         self.assertEqual(self.read_plan(False), ())
 
     def test_new_constants_reach_everything_that_was_built_with_the_old_ones(self):
-        made, views, names = {}, [], ("Snapshots", "Renewal", "HolderClock", "LeaseObserver", "Children", "Stuck", "Handover", "Heartbeat", "Watch", "Fleet", "Wake", "Relay", "Expiring", "Every", "ledger_of", "LedgerView")
+        made, views, names = {}, [], ("Snapshots", "Renewal", "HolderClock", "LeaseObserver", "Children", "Stuck", "Handover", "Heartbeat", "Watch", "Fleet", "Wake", "Relay", "Expiring", "Every", "ledger_of", "LedgerView", "Sweep", "Teller")
+        swept = []
 
         def keep(name, real):
             def make(*a, **kw):
@@ -424,6 +426,7 @@ class RunTests(HostCase):
         after = {**full_constants(), "supervisor_cycle_s": 1, **want}
         patches = [mock.patch.object(P, name, keep(name, getattr(P, name))) for name in names]
         patches.append(mock.patch("commands.view.LedgerView.constants", lambda view: next(answers, after)))
+        patches.append(mock.patch("fleet.sweep.Sweep.step", lambda sweep: swept.append(sweep._store)))
         with contextlib.ExitStack() as stack:
             for patch in patches:
                 stack.enter_context(patch)
@@ -439,6 +442,8 @@ class RunTests(HostCase):
                "reprobe_interval_s": made["Expiring"].interval_s}
         self.assertEqual(got, want)
         self.assertEqual(made["Every"].interval_s, 24)
+        self.assertEqual((made["Sweep"].interval_s, set(swept)), (12, {read_config(self.home).store_url}))
+        self.assertEqual(made["Teller"].hidden("ghp_" + "A1" * 18), "<credential>")
         self.assertEqual([made[name].interval_s for name in ("Fleet", "Wake", "Relay")], [12] * 3)
         # The one that reads the constants keeps its own, or a value that is too small would stay for ever.
         self.assertEqual([v.call_timeout_s for v in views], [120, 23])
@@ -668,6 +673,21 @@ class RunTests(HostCase):
         P.Teller(self.mine, runner, "ORG/docs", lambda: day)("another", "two\nlines")
         self.assertIn("\n    two\n    lines\n", calls[4][1]["body"])
 
+    def test_neither_the_issue_nor_the_record_holds_what_may_not_leave(self):
+        calls, secret = [], "ghp_" + "A1" * 18
+
+        class Runner:
+            def perform(self, *a):
+                calls.append(a[1]["body"])
+                return Result("done", "", "k")
+        write = P.Teller(self.mine, Runner(), "ORG/docs", lambda: datetime.now(timezone.utc), hidden=Scanner(self.home).hidden)
+        write("clone", f"{'x' * 1990} {secret}")                       # which the limit of an issue would cut in two
+        write("clone", f"a push with {secret} failed")
+        said = [*calls, *(r.body["why"] for r in self.mine.records(HOST) if r.kind == "escalation")]
+        self.assertEqual((len(said), [s for s in said if "ghp_" in s]), (4, []))
+        self.assertIn("a push with <credential> failed", calls[1])
+        self.assertEqual(said[3], "a push with <credential> failed")
+
     def test_a_ledger_that_cannot_be_written_stops_no_issue(self):
         calls = []
 
@@ -760,7 +780,7 @@ class RunTests(HostCase):
         write = P.Teller(self.mine, Runner(), "ORG/docs", lambda: day[0])
         with mock.patch.object(self.mine, "append", side_effect=OSError("disk")), self.assertRaises(OSError):
             write("snapshots", "w", True)
-        self.assertEqual((len(keys), write.lasting()), (1, set()))          # the owner knows, and status does not
+        self.assertEqual(len(keys), 1)                                     # the owner knows, and status does not
         day[0] += timedelta(days=1)
         write("snapshots", "w", True)
         self.assertEqual((len(set(keys)), write.lasting()), (1, {"snapshots"}))
@@ -771,6 +791,31 @@ class RunTests(HostCase):
         write.over("snapshots")
         write("snapshots", "again", True)
         self.assertNotEqual(keys[-1], keys[0])
+
+    def test_one_that_ends_before_it_is_recorded_leaves_no_day_for_the_next(self):
+        keys = []
+
+        class Runner:
+            def perform(self, kind, fields, *a):
+                keys.append(key(kind, fields))
+                return Result("done", "", "k")
+        day = [datetime.now(timezone.utc)]
+        write = P.Teller(self.mine, Runner(), "ORG/docs", lambda: day[0])
+        with mock.patch.object(self.mine, "append", side_effect=OSError("disk")), self.assertRaises(OSError):
+            write("snapshots", "w", True)
+        self.assertEqual(write.lasting(), {"snapshots"})                    # so a cycle says that it is over
+        before = len(self.mine.records(HOST))
+        write.over("snapshots")
+        self.assertEqual((write.lasting(), len(self.mine.records(HOST))), (set(), before))
+        day[0] += timedelta(days=3)
+        write("snapshots", "again", True)
+        self.assertEqual(len(set(keys)), 2)
+
+    def test_a_report_of_one_time_that_fails_lasts_never(self):
+        write = P.Teller(self.mine, None, "", lambda: datetime.now(timezone.utc))
+        with mock.patch.object(self.mine, "append", side_effect=OSError("disk")), self.assertRaises(OSError):
+            write("canary-bad", "w")
+        self.assertEqual(write.lasting(), set())
 
     def test_an_end_is_kept_when_it_cannot_be_pushed_and_tried_again_when_it_cannot_be_written(self):
         write = P.Teller(self.mine, None, "", lambda: datetime.now(timezone.utc))

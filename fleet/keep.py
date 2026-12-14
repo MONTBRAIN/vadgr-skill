@@ -33,7 +33,10 @@ def _said(records: list[Record], what: str) -> list[dict]:
 # -- by the conductor --------------------------------------------------------------------
 
 def branches(home: Path, config: Config, records: list[Record]) -> list[tuple[dict, str, str]]:
-    """Every branch that an earlier assignee pushed, now in the store. Each is said once."""
+    """Every branch that an earlier assignee pushed, and each of the holder when its own `clean-trees` was
+    refused, now in the store. Each is said once."""
+    clean = {(str(r.body.get("item")), str(r.body.get("epoch")), r.host): r.body.get("result") for r in records
+             if r.kind == "gate" and not r.opaque and r.body.get("gate") == "clean-trees"}
     epochs, done = _epochs(records), {b.get("ref") for b in _said(records, "archived")}
     found = []
     for r in records:
@@ -43,7 +46,8 @@ def branches(home: Path, config: Config, records: list[Record]) -> list[tuple[di
             continue
         item, epoch = claim.get("item"), claim.get("epoch")
         of = epochs.get(item, {}) if isinstance(item, str) and ITEM_ID.match(item) else {}
-        if type(epoch) is not int or of.get(epoch) != r.host or epoch >= max(of, default=0):
+        if type(epoch) is not int or of.get(epoch) != r.host \
+                or epoch >= max(of, default=0) and clean.get((item, str(epoch), r.host)) != "refused":
             continue
         repo, branch = str(fields.get("repo")).rpartition("/")[2], str(fields.get("branch"))
         clone = next((c for c in config.clones if c.path == f"repos/{repo}"), None)

@@ -41,6 +41,13 @@ class Desk:
         if why is not None:
             raise Unjudged(why)
 
+    def halted(self) -> None:
+        """Asked before something leaves this host outside the runner of the effects."""
+        self.refresh()
+        halt = self.view.halted()
+        if halt is not None:
+            raise Unjudged(f"HALT by {halt.who}: {halt.why}")
+
     def mine(self, item: str, epoch: int) -> None:
         if not holds(self.view, self.host.host_id, item, epoch):
             raise Unjudged(f"this host does not hold epoch {epoch} of {item}")

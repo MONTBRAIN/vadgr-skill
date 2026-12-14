@@ -381,6 +381,17 @@ class PatchTests(PatchCase):
     def after(self, seconds):
         return mock.patch.object(assign, "monotonic", lambda: 1000.0 + seconds)
 
+    def test_what_is_told_of_one_holds_nothing_that_may_not_leave(self):
+        def read(api, repo):
+            raise ValueError("dial tcp 100." + "101.102.103:443 " + chr(0x2014) + " refused")
+        with mock.patch.object(assign, "shipped", read), self.after(0):
+            self.call(how="--check")
+        with mock.patch.object(assign, "shipped", read), self.after(3600):
+            self.lease(holds=True, mono=4600.0)
+            self.call(how="--check")
+        for said in (self.bodies("escalation")[-1]["why"], self.texts[-1]):
+            self.assertIn("dial tcp <tailnet address>:443 - refused", said)
+
     def test_one_that_cannot_be_read_for_an_hour_is_told_once(self):
         with self.without("ORG/vadgr"):
             for seconds in (0, 5, 3599):

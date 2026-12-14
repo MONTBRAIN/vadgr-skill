@@ -24,10 +24,12 @@ from commands.protections import Api  # noqa: E402
 from commands.view import LedgerView  # noqa: E402
 from effects.authority import Authority, ESCALATION, request_claim, work_claim  # noqa: E402
 from effects.kinds import KINDS  # noqa: E402
+from effects.leaving import Leaving  # noqa: E402
 from effects.runner import Result, Runner  # noqa: E402
 from effects.tools import Tools  # noqa: E402
 from phone.device import USE, Device  # noqa: E402
 from supervisor.config import Clone, Config, read_config  # noqa: E402
+from supervisor.scan import Scanner  # noqa: E402
 from supervisor.tokens import effect_problem  # noqa: E402
 
 
@@ -58,12 +60,12 @@ def tools(home: Path, run=run_tool, credentials: list[str] | None = None) -> Too
 def runner_of(home: Path, host: H.Host, config: Config, nonce: str, token: str) -> Runner:
     """For the main session of these tokens, and only while it holds the lease."""
     platform = host_platform()
-    authority = Authority(LedgerView(host.ledger.clone, control_branch=config.control_branch), host.host_id,
-                          config.home_repo)
+    view = LedgerView(host.ledger.clone, control_branch=config.control_branch)       # the guard refreshes it
+    reach = tools(home, run_tool, ["--home", str(home), "--nonce", nonce, "--token", token])
+    authority, leaving = Authority(view, host.host_id, config.home_repo), Leaving(view, host.host_id, reach, Scanner(home))
     return Runner(home, host.ledger, platform,
                   guard=lambda: effect_problem(home, platform, nonce, token) or authority.halted(),
-                  authority=authority.why_not, tools=tools(home, run_tool, ["--home", str(home), "--nonce", nonce, "--token", token]),
-                  kinds=KINDS)
+                  authority=lambda *effect: authority.why_not(*effect) or leaving.why_not(*effect), tools=reach, kinds=KINDS)
 
 
 def _pair(text: str) -> tuple[str, str]:
