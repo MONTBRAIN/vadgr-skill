@@ -61,8 +61,10 @@ class LedgerView:
     def _fetch(self, *refspecs: str) -> Path:
         for left in reversed(range(_FETCHES)):
             try:
-                # Atomic, so a missing branch never leaves one new half and one old.
-                self._git("fetch", "-q", "--atomic", "--no-write-fetch-head", "--no-tags", "--refmap=", REMOTE, *refspecs)
+                # Atomic, so a missing branch never leaves one new half and one old. The ledger packs its clone
+                # itself, under its lock, and never beside another git.
+                self._git("fetch", "-q", "--atomic", "--no-auto-maintenance", "--no-write-fetch-head", "--no-tags", "--refmap=",
+                          REMOTE, *refspecs)
                 return self._state()
             except (gitcmd.GitError, OSError) as exc:
                 # The supervisor and its sessions fetch in one clone. Git refuses the one that was overtaken, or
