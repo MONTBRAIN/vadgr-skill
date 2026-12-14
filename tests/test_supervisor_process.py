@@ -483,13 +483,14 @@ class RunTests(HostCase):
             if not stopped:
                 if self.phase() == "running":
                     stopped.append(leads[0]())
-                    self.mine.append("stop", {"stop": "budget", "state": "set", "until": None, "reason": "50 USD"})
+                    # Not a budget stop: nothing is spent here, so the chore of the spending clears one.
+                    self.mine.append("stop", {"stop": "owner", "state": "set", "until": None, "reason": "by the owner"})
                 return False
             return self.phase() == "waiting" and not any(s.running for s in self.fake.sessions)
         with mock.patch("commands.view.LedgerView.constants", lambda view: {**full_constants(), "supervisor_cycle_s": 1}), \
                 mock.patch.object(P, "Lead", made), mock.patch.object(P, "Children", kids):
             self.run_it(ended)
-        self.assertEqual((stopped, leads[0](), ends[0]()), ([False], True, "50 USD"))
+        self.assertEqual((stopped, leads[0](), ends[0]()), ([False], True, "by the owner"))
         self.assertEqual([r for r in self.mine.records(HOST) if r.kind == "session-end"], [])
 
     def test_halt_ends_the_session_and_keeps_the_role(self):
