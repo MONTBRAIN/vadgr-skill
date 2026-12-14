@@ -13,6 +13,7 @@ import os
 import re
 import sys
 import tempfile
+from codecs import BOM_UTF16_BE, BOM_UTF16_LE
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -148,8 +149,9 @@ def changes_its_judge(changed: list[str], judges: set[str]) -> str | None:
 
 
 def _prose(c: Context) -> list[str]:
-    """The changed files that a person wrote. A picture has no words, and a capture stays as it was."""
-    return [n for n in c.changed() if (c.tree / n).is_file() and not is_captured_artifact(Path(n)) and b"\0" not in (c.tree / n).read_bytes()]
+    """The changed files that a person wrote. A picture has no words, and a capture stays as it was, in a private repository."""
+    public = c.worktree.repo in PUBLIC
+    return [n for n in c.changed() if (c.tree / n).is_file() and (public or not is_captured_artifact(Path(n))) and b"\0" not in (c.tree / n).read_bytes()]
 
 
 def _passes(c: Context, judge: Path, names: list[str], *first: str) -> None:
@@ -157,7 +159,6 @@ def _passes(c: Context, judge: Path, names: list[str], *first: str) -> None:
         code, said = script(judge, c.tree, *first, *names[at:at + _FILES])
         if code != 0:
             raise Refused(said)
-        first = ()
 
 
 def _own_script(name: str, files: bool = False) -> Callable[[Context], str]:
@@ -198,9 +199,9 @@ def _no_machine(c: Context) -> None:
     A private one may also quote what a product holds, as the output of its tests does."""
     places = [(c.tree, c.base)]
     if c.worktree.repo not in PUBLIC:
-        places += [(clone, _BASE) for clone in (c.home / "repos").iterdir()]
+        places += [(clone, _BASE) for clone in (c.home / "repos" / name for name in sorted(PUBLIC)) if clone.is_dir()]
     texts = [(n, (c.tree / n).read_bytes()) for n in c.changed() if (c.tree / n).is_file()]
-    for name, data in [*texts, ("a commit message", c.git("log", "--format=%B", f"{c.base}..{c.head}").encode())]:
+    for name, data in [("a file name", "\n".join(c.changed()).encode()), *texts, ("a commit message", c.git("log", "--format=%B", f"{c.base}..{c.head}").encode())]:
         if tailnet(data, held(*places)) is not None:
             raise Refused(f"{name} names a machine of a tailnet: write <tailnet address>")
 
@@ -209,6 +210,9 @@ def _public_text(c: Context) -> str:
     _no_machine(c)
     if c.worktree.repo not in PUBLIC:
         return "a private repository"
+    wide = next((n for n in c.changed() if (c.tree / n).is_file() and (c.tree / n).read_bytes()[:2] in (BOM_UTF16_LE, BOM_UTF16_BE)), None)
+    if wide is not None:
+        raise Refused(f"{wide} is UTF-16, which no check reads: write UTF-8")
     name, in_header = "", False
     for line in c.git("diff", "--unified=0", "--no-color", "--no-renames", c.base, c.head).split("\n"):
         # A file's header lines come between "diff --git" and its first "@@"; after that a

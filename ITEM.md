@@ -130,6 +130,8 @@ until it is built, an item stops at `ready`. `merged-upstream` and `released-ups
 `delivery.py` read the merge and the release. No patch is released before its row is on the default
 branch of the documents, so keep its evidence pull request passing until that one merges too. Then
 write the tracker, and remove every branch and worktree of the item: `tracker` and `clean-trees`.
+A branch with commits that no merged pull request holds may not be deleted. `clean-trees` names it,
+the conductor then keeps it in the store, and a later tick can delete it.
 
 ## The iteration branch
 

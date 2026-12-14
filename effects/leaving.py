@@ -19,7 +19,7 @@ from verify.records import current
 
 _TIMEOUT_S = 60
 GATES = ("secrets", "attribution", "style", "public-text")
-TEXTS = ("title", "body")
+TEXTS = ("title", "body", "branch")
 
 
 class Leaving:
@@ -27,7 +27,7 @@ class Leaving:
         self._view, self._host, self._tools, self._scanner = view, host_id, tools, scanner
 
     def why_not(self, kind: str, fields: dict, claim: dict) -> str | None:
-        for name in TEXTS:
+        for name in TEXTS if kind != "delete-branch" else ():
             why = self._text(name, fields[name], fields["repo"]) if name in fields else None
             if why is not None:
                 return why
@@ -71,8 +71,7 @@ class Leaving:
         if ref is None:
             return None
         tip, records = text_of(ref, "object", "sha"), self._view.all_records()
-        if any(r.kind == "judgement" and not r.opaque and (r.body.get("what"), r.body.get("item"), r.body.get("commit"))
-               == ("archived", item, tip) for r in records):
+        if any(r.kind == "judgement" and not r.opaque and (r.body.get("what"), r.body.get("commit")) == ("archived", tip) for r in records):
             return None
         record = current(records, item) if item else None
         if record is None:

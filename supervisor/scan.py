@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 from ledger import gitcmd
+from scripts.check_style import DASHES, ENCODED
 
 _TIMEOUT_S = 300
 _SHAPES = {
@@ -21,12 +22,11 @@ _SHAPES = {
     "a signed token": re.compile(rb"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}"),
     "a private key": re.compile(rb"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
 }
-# A range, with its length behind it, is no machine, and so is the resolver that each tailnet has.
 _TAILNET = re.compile(
-    rb"(?<![\d.])100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}(?!\.?\d)(?!/(?:[12]?\d|3[01])(?!\d))"
-    rb"|fd7a:115c:a1e0:[0-9a-f:]*[0-9a-f](?![0-9a-f:]*/(?!128)\d)"
+    rb"(?<![\d.])100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}(?!\.?\d)"
+    rb"|fd7a:115c:a1e0:[0-9a-f:]*[0-9a-f]"
     rb"|(?<![a-z0-9.-])(?:[a-z0-9-]+\.)*(?:tail[0-9a-f]{3,}|[a-z]+-[a-z]+)\.ts\.net(?![a-z0-9-])", re.IGNORECASE)
-_RESOLVER = b"100.100.100.100"
+_NO_MACHINE = (b"100.64.0.0", b"100.100.100.100")           # the start of the range, and the resolver that each tailnet has
 _WHOLE_KEY = re.compile(rb"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)", re.DOTALL)
 _NAMES = re.compile(r"(^|/)(\.env(\.[^/]*)?|id_(rsa|dsa|ecdsa|ed25519)|[^/]*\.(pem|key|p12|pfx|jks|keystore))$", re.IGNORECASE)
 _HARMLESS = re.compile(r"\.(example|sample|template)$", re.IGNORECASE)
@@ -43,7 +43,7 @@ def _readings(data: bytes) -> list[bytes]:
 
 def tailnet(data: bytes, known: Callable[[str], bool] = lambda one: False) -> str | None:
     """The first address or name of a machine of a tailnet that is not known already."""
-    found = (m.group().decode() for text in _readings(data) for m in _TAILNET.finditer(text) if m.group() != _RESOLVER)
+    found = (m.group().decode() for text in _readings(data) for m in _TAILNET.finditer(text) if m.group() not in _NO_MACHINE)
     return next((one for one in found if not known(one)), None)
 
 
@@ -115,10 +115,12 @@ class Scanner:
 
     def hidden(self, text: str) -> str:
         """The text with nothing that may not leave, for a report that must arrive."""
+        for sign in (*DASHES, *ENCODED):
+            text = re.sub(re.escape(sign), "-", text, flags=re.IGNORECASE)
         data = _WHOLE_KEY.sub(b"<credential>", text.encode("utf-8", "replace"))
         for pattern in (*_SHAPES.values(), *(re.compile(re.escape(v)) for v in sorted(self._values(), key=len, reverse=True))):
             data = pattern.sub(b"<credential>", data)
-        return _TAILNET.sub(lambda m: m.group() if m.group() == _RESOLVER else b"<tailnet address>", data).decode()
+        return _TAILNET.sub(lambda m: m.group() if m.group() in _NO_MACHINE else b"<tailnet address>", data).decode()
 
     @staticmethod
     def _held(name: str, data: bytes, values: list[bytes]) -> str | None:

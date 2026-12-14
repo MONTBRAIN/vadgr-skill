@@ -34,7 +34,7 @@ def item_of(ref: str) -> str | None:
     """None for the probe of setup, which names a host alone."""
     parts = ref.split("/")
     place = _PLACES.get(parts[2]) if len(parts) > 2 else None
-    return parts[place] if place is not None and len(parts) > place + 1 else None
+    return parts[place] if place is not None and len(parts) > place else None
 
 
 class Sweep:
