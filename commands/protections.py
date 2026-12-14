@@ -23,6 +23,9 @@ _PAGE = 100
 _SCOPES = {"repo", "workflow"}
 _LOCK = ("creation", "update", "deletion")
 _PR_FLAGS = ("require_code_owner_review", "dismiss_stale_reviews_on_push", "require_last_push_approval")
+# The environments of the documents repository and the secret that only each one's job may read.
+ENVIRONMENTS = {"read": "READER_APP_KEY", "merge": "RELEASE_APP_KEY", "review": "CLAUDE_CODE_OAUTH_TOKEN",
+                "review-post": "REVIEW_APP_KEY"}
 _WORKFLOW_PATHS = {".github/workflows/**", ".github/workflows/**/*", ".github/**", ".github/**/*"}
 
 
@@ -194,6 +197,31 @@ def _workflow_push_rule(api: Api, repo: str) -> list[str]:
     return [f"{repo}: no push rule restricts .github/workflows/ to the owner"]
 
 
+# -- environments ---------------------------------------------------------------
+
+def _listed(answer: Answer, key: str, *texts: str) -> list[dict] | None:
+    """The list that an answer keeps under a name."""
+    body = answer.body.get(key) if isinstance(answer.body, dict) else None
+    return _objects(Answer(answer.status, body, {}), *texts)
+
+
+def _environments(api: Api, repo: str, branch: str) -> list[str]:
+    """A host can push a branch here, and an environment without its limit gives that branch the key."""
+    reasons = []
+    for name, secret in ENVIRONMENTS.items():
+        at, shown = f"repos/{repo}/environments/{name}", f"{repo}: the environment {name}"
+        answer = api.get(at)
+        limit = answer.body.get("deployment_branch_policy") if answer.ok and isinstance(answer.body, dict) else None
+        allowed = _listed(api.get(f"{at}/deployment-branch-policies?per_page={_PAGE}"), "branch_policies", "name", "type")
+        if not isinstance(limit, dict) or limit.get("custom_branch_policies") is not True \
+                or allowed is None or [(p["name"], p["type"]) for p in allowed] != [(branch, "branch")]:
+            reasons.append(f"{shown} is not there for {branch} alone ({answer.said})")
+        held = _listed(api.get(f"{at}/secrets?per_page={_PAGE}"), "secrets", "name")
+        if held is None or secret not in [s["name"] for s in held]:
+            reasons.append(f"{shown} does not show the secret {secret}")
+    return reasons
+
+
 # -- code owners and workflows -----------------------------------------------
 
 def _code_owners(api: Api, repo: str, owner: str, prefixes: tuple[str, ...]) -> list[str]:
@@ -356,6 +384,7 @@ def check_repositories(api: Api, settings: dict, machine_account: str) -> list[s
             reasons.append(f"{repo}: the control branch has a pull request rule, so HALT is not one commit")
         reasons += _locked_branch(api, repo, "owner/probe", "an owner/ branch")[0]
         reasons += _workflow_push_rule(api, repo)
+        reasons += _environments(api, repo, info["default_branch"])
     return reasons
 
 
