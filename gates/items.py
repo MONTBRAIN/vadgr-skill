@@ -3,7 +3,7 @@ JSON answer on standard output; exit 0 only when what was asked holds.
 
     items.py plan --item <id> --epoch <n> --phase <n> --iteration <n> --repo <owner/name> --minor <v>
     items.py move --item <id> --to <state> [--head <commit>] [--why <text>]
-    items.py look --item <id> [--cell <id>] --found <text> [--owner phone|prompt|account|change]
+    items.py look --item <id> [--cell <id>] --found <text> [--owner phone|prompt|account|change] [--read <document>]...
     items.py show --item <id>
     each with --nonce <n> --token <t>
 """
@@ -26,7 +26,7 @@ from commands.view import LedgerView  # noqa: E402
 from effects.branches import item_id_problem  # noqa: E402
 from gates.findings import still_open  # noqa: E402
 from gates.mode import digest  # noqa: E402
-from ledger.control import MODE  # noqa: E402
+from ledger.control import CEILING, LEVELS, MODE, ceiling_of  # noqa: E402
 from ledger import gitcmd  # noqa: E402
 from ledger.store import PushOutcome  # noqa: E402
 from obligations.named import by_item  # noqa: E402
@@ -35,7 +35,7 @@ from supervisor.config import Config, read_config  # noqa: E402
 from supervisor.limits import over  # noqa: E402
 from supervisor.plan import values  # noqa: E402
 from supervisor.tokens import main_problem  # noqa: E402
-from supervisor.worktrees import holds, refreshed  # noqa: E402
+from supervisor.worktrees import Registry, holds, refreshed  # noqa: E402
 from verify.records import ITEM_ID, STATES, TRANSITIONS, Item, Record, current  # noqa: E402
 from verify.verdict import MODEL  # noqa: E402
 
@@ -54,6 +54,10 @@ REQUIRED = {
 _ON_GATED_HEAD = ("gated", "proving", "ready")
 # The steps of the work that are done before the gates, each recorded.
 STEPS = ("analyze", "red", "plan", "implement")
+# At the lowest ceiling a host reads, plans, designs and reports, and does none of this.
+_WORK = ("implementing", "gated", "proving", "ready")
+# The owner is asked only for what no document answers.
+_ASKED = ("account", "change")
 # A judgement of the author's own machine is none.
 BY_ANOTHER = {"code-review"}
 # Of a Fable session, which its record names.
@@ -71,7 +75,7 @@ class Refused(Exception):
 
 class Items:
     def __init__(self, home: Path, host: H.Host, config: Config):
-        self.host = host
+        self.home, self.host, self.config = Path(home), host, config
         self.view = LedgerView(host.ledger.clone, control_branch=config.control_branch)
         why = refreshed(self.view)
         if why is not None:
@@ -91,7 +95,8 @@ class Items:
         """The owner ends it, by raising the constant."""
         if item.state != "blocked":
             self.host.ledger.append("item", replace(item, state="blocked", from_=item.state, why=why).body())
-        self.host.ledger.append("look", {"item": item.item, "epoch": item.epoch, "cell": "", "found": why, "owner": "change"})
+        self.host.ledger.append("look", {"item": item.item, "epoch": item.epoch, "cell": "", "found": why, "owner": "change",
+                                          "read": ["constants.json"]})
         self._pushed()
 
     def limited(self, held: dict[str, int]) -> None:
@@ -178,16 +183,28 @@ class Items:
         self._pushed()
         return {"result": "done", "step": step}
 
-    def look(self, name: str, cell: str, found: str, owner: str) -> dict:
+    def _read(self, item: str, name: str) -> str:
+        """That name, when it is a file of the documents or of a worktree of the item."""
+        documents = self.home / "repos" / self.config.home_repo.rpartition("/")[2]
+        for root in (documents, *(Path(w.path) for w in Registry(self.home).read() if w.item == item)):
+            path = (root / name).resolve()
+            if not Path(name).is_absolute() and path.is_relative_to(root.resolve()) and path.is_file():
+                return path.relative_to(root.resolve()).as_posix()
+        raise Refused(f"{name!r} is no file of the documents or of a worktree of {item}")
+
+    def look(self, name: str, cell: str, found: str, owner: str, read: list[str]) -> dict:
         """What this host found of the cause of something that it has blocked."""
         if not found:
             raise Refused("a look says what it found")
+        if owner in _ASKED and not read:
+            raise Refused("look for a ruling first, and name each document that you read with --read")
+        read = [self._read(name, one) for one in read]
         if not any((row.item, row.cell) == (name, cell) for row in blocked(self.view.with_own(self.host.ledger), self.host.host_id)):
             raise Refused(f"this host has not blocked {f'{cell} of {name}' if cell else name}")
         epoch = current(self.records, name).epoch
         if not cell:
             self._mine(name, epoch)          # a look at the block of another host would end with `plan`
-        self.host.ledger.append("look", {"item": name, "epoch": epoch, "cell": cell, "found": found, "owner": owner})
+        self.host.ledger.append("look", {"item": name, "epoch": epoch, "cell": cell, "found": found, "owner": owner, "read": read})
         self._pushed()
         return {"result": "done", "found": found}
 
@@ -202,6 +219,8 @@ class Items:
             if not why or item.state == "blocked":
                 raise Refused("a blocked item says why, once")
             return self._write(replace(item, state="blocked", from_=item.state, why=why))
+        if to in _WORK and (ceiling := ceiling_of(self.view.control_text(CEILING))).level == LEVELS[0]:
+            raise Refused(f"the ceiling is {ceiling.level}{f', since {ceiling.why}' if ceiling.why else ''}: {name} stays {item.state}")
         if item.state == "blocked":
             if to != item.from_ and not (to == "implementing" and to in TRANSITIONS.get(item.from_, ()) and why):
                 raise Refused(f"a blocked item returns to {item.from_}, or to implementing for a finding")
@@ -245,6 +264,7 @@ def main(argv: list[str]) -> int:
     made["look"].add_argument("--cell", default="")
     made["look"].add_argument("--found", required=True)
     made["look"].add_argument("--owner", default="", choices=OWNER)
+    made["look"].add_argument("--read", default=[], action="append")
     made["move"].add_argument("--to", required=True)
     made["move"].add_argument("--head", default="")
     made["move"].add_argument("--why", default="")
@@ -265,7 +285,7 @@ def main(argv: list[str]) -> int:
         elif args.what == "move":
             got = work.move(args.item, args.to, args.head, " ".join(args.why.split()))
         elif args.what == "look":
-            got = work.look(args.item, args.cell, ascii_only(" ".join(args.found.split()))[:_FOUND], args.owner)
+            got = work.look(args.item, args.cell, ascii_only(" ".join(args.found.split()))[:_FOUND], args.owner, args.read)
         elif args.what == "step":
             got = work.step(args.item, args.name, " ".join(args.note.split()))
         else:
