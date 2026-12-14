@@ -144,7 +144,7 @@ class Cells:
         if platform == "wsl" and found is None and {row["result"] for row in each.values()} != {"blocked"}:
             raise Unjudged("no producer for the WSL archive")
         names = [one["name"] for row in each.values() for one in row["evidence"]]
-        if self.asked is not None and names:
+        if names:                            # first, so that a record names no file that only this host has
             self.desk.halted()
             carry.push(self.desk.config.store_url, self.desk.home / "carry.git", self.item.item, self.desk.host.host_id, part, folder, names)
         self.desk.append(("cell", {"item": self.item.item, "epoch": self.item.epoch, "platform": platform, "head": self.c.head,

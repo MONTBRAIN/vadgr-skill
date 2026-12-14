@@ -108,7 +108,8 @@ def run_command(prog: str, argv: list[str], show: Callable[[LedgerView, int, arg
     parser.add_argument("--ledger-branch", default="ledger")
     parser.add_argument("--control-branch", default="control")
     args = parser.parse_args(argv)
-    if args.clone is None:
+    mine = args.clone is None
+    if mine:
         args.clone = default_home() / "ledger"
         if not args.clone.is_dir():
             parser.error("this machine has no host, so give --clone")
@@ -117,6 +118,8 @@ def run_command(prog: str, argv: list[str], show: Callable[[LedgerView, int, arg
     try:
         view.refresh()
     except LedgerUnreachable as exc:
+        if mine and "dubious ownership" in str(exc):
+            parser.error("the host here is of another account, so give --clone")
         # Not on the screen: a git message does not fit a phone.
         print(ascii_only(str(exc)), file=sys.stderr)
         at = view.fetched_at()

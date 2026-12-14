@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Callable
 
-from commands.gone import answered, retired
+from commands.gone import answered, retired, set_up
 from commands.told import no_host
 from commands.view import LedgerView
 from fleet.judge import newest, since
@@ -101,7 +101,11 @@ class Hand:
 
     def _gone(self, host: str, verdicts: dict[str, Verdict], records: list[Record]) -> bool:
         dead = host in verdicts and verdicts[host].name in ("dead", "hiding")
-        return dead or host in retired(records) or host not in self._rows()
+        return dead or self._never(host, records)
+
+    def _never(self, host: str, records: list[Record]) -> bool:
+        """Whether it does no more work, or has not done any yet, until somebody sets it up."""
+        return host in retired(records) or host not in {h["host_id"] for h in set_up(self._view.host_map(), records)}
 
     def _able(self, verdicts: dict[str, Verdict], records: list[Record]) -> list[str]:
         """Who can take more work now."""
@@ -172,7 +176,7 @@ class Hand:
                 new = self._other(one, host, able, held, rows)
                 if new is not None:
                     L.conductor_record(self._ledger, "judgement", {"what": "reassign", "id": one.id, "host": new, "item": one.body["item"]})
-                elif one.body.get("platform") and (host in retired(records) or host not in rows):
+                elif one.body.get("platform") and self._never(host, records):
                     without.add(no_host(one.body["platform"], one.body["item"]))
         self.without = sorted(without)
 

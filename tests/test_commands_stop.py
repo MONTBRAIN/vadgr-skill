@@ -299,6 +299,8 @@ class WhoseHostTests(ControlCase):
         path.write_text("{}")
         with mock.patch("os.getuid", lambda: path.stat().st_uid + 1):
             self.assertTrue(owner_control.of_another(path))
+        with mock.patch.object(Path, "stat", lambda path: mock.Mock(st_uid=0)):
+            self.assertFalse(owner_control.of_another(path))        # root is no person, as of an elevated setup
         self.assertFalse(owner_control.of_another(self.tmp / "none"))
 
     def test_the_commands_ask_it_for_each_home_that_has_a_host(self):
@@ -307,10 +309,16 @@ class WhoseHostTests(ControlCase):
             (home / "supervisor").mkdir(parents=True)
             (home / "host.json").write_text("{}")
         # Setup can run elevated, and then the host file is of no person. What its supervisor writes is.
-        for mine, code in ((None, 0), (homes[1] / "supervisor" / "alive", 1), (homes[1] / "host.json", 0)):
+        # Until its supervisor has run there is no such file, and then the host file says it.
+        alive, file = homes[1] / "supervisor" / "alive", homes[1] / "host.json"
+        for home in homes[:2]:
+            (home / "supervisor" / "alive").write_text("x")
+        for ran, mine, code in ((True, None, 0), (True, alive, 1), (True, file, 0), (False, None, 0), (False, file, 1)):
+            if not ran:
+                alive.unlink(missing_ok=True)
             with mock.patch.object(owner_control, "host_homes", lambda: homes), contextlib.redirect_stderr(io.StringIO()) as said, \
                     mock.patch.object(owner_control, "of_another", lambda path: path != mine):
-                self.assertEqual(owner_control.Control(self.control, "control").open(), code)
+                self.assertEqual(owner_control.Control(self.control, "control").open(), code, (ran, mine))
             self.assertEqual("account of a host" in said.getvalue(), code == 1)
 
 

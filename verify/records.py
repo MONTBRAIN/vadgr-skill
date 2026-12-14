@@ -5,6 +5,7 @@ host writes."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import uuid
@@ -83,6 +84,12 @@ class Record:
         schema = obj.get("schema") if isinstance(obj.get("schema"), int) else None
         return cls(id=text("id"), host=text("host"), kind=text("kind"), at=text("at"),
                    body=body, schema=schema, opaque=True, raw=line)
+
+
+def name_of(record: Record) -> str:
+    """The name of an obligation or a request, by its content. A judgement that moves it to another host gives this name."""
+    text = json.dumps([record.host, record.kind, record.body], sort_keys=True)
+    return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
 def parse_lines(text: str) -> list[Record]:

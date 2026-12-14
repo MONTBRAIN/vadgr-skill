@@ -4,7 +4,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
-from tests.control_support import VERSION_ONE, host
+from tests.control_support import VERSION_ONE, host, host_map
 from tests.test_supervisor_pairs import SkillCase
 from tests.test_work import rec
 
@@ -116,6 +116,12 @@ class BinderTests(SkillCase):
         self.assertEqual(one["date"], "2026-12-13T12:00:00Z")
         self.view.refresh()
         self.assertEqual(C.bound(self.view.all_records(), self.merge), LINUX)
+
+    def test_a_host_that_was_never_set_up_keeps_nobody_waiting(self):
+        new = host("vadgr-linux-02", "m3", "linux", (20000, 20099), role="backup", hostname="M3")
+        self.owner_writes("hosts.json", json.dumps(host_map([*VERSION_ONE["hosts"], new])), "one more")
+        self.assertIsNone(self.bind())
+        self.assertEqual(self.bound(), [(self.merge, LINUX)])
 
     def test_a_newer_tip_waits_for_the_result_or_the_window_and_keeps_the_host(self):
         self.bind()

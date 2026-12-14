@@ -109,12 +109,12 @@ def planned(records: list[Record], c: Context) -> tuple[Item, Runbook]:
 
 
 def _primary(desk: Desk) -> dict[str, str]:
-    rows = (desk.view.host_map() or {"hosts": []})["hosts"]
-    found = {h["platform"]: h["host_id"] for h in rows if h["role"] == "primary"}
-    missing = [p for p in PLATFORMS if p not in found]
-    if missing:
-        raise Unjudged(f"the host map has no primary host of {', '.join(missing)}")
-    return found
+    """The host of each platform, or "" when the map has none: the conductor then tells the owner, and gives the
+    cells to the first host that comes."""
+    host_map = desk.view.host_map()
+    if host_map is None:
+        raise Unjudged("there is no host map that can be read")
+    return dict.fromkeys(PLATFORMS, "") | {h["platform"]: h["host_id"] for h in host_map["hosts"] if h["role"] == "primary"}
 
 
 def _since(tree: Path, old: str, new: str) -> list[str] | None:

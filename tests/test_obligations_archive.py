@@ -19,10 +19,11 @@ from commands.view import LedgerView
 from ledger import lease as L
 from ledger.records import Record
 from obligations import archive, cells, heads
+from obligations.named import name_of, named
 from supervisor import blocked
 from verify import cells as rules
 
-LINUX = "vadgr-linux-01"
+LINUX, SPARE = "vadgr-linux-01", "vadgr-linux-02"
 BUILD = ("import os, sys\n"
          "if os.path.exists('E2E') or os.path.exists('.git'): sys.exit(3)\n"
          "if any(k in os.environ for k in ('GH_TOKEN', 'ANTHROPIC_API_KEY')) or not os.environ.get('TMPDIR'): sys.exit(4)\n"
@@ -323,10 +324,41 @@ class FetchTests(ArchiveCase):
         self.build()
         self.torn()
         self.fetch()
-        from obligations.named import named
         rows = self.mine.records(HOST) + self.linux.ledger.records(LINUX) + self.wsl.ledger.records(WSL)
         for records in (rows, rows[::-1]):
             self.assertEqual([a.left for a in named(records, LINUX) if a.body["what"] == "wsl-archive"], [["wsl-archive"]])
+
+    def test_a_host_of_the_wsl_cells_asks_for_a_rebuild_only_as_a_refusal_at_the_head_that_is_asked_for(self):
+        self.build()
+        self.torn()
+        self.fetch()
+        rows = self.mine.records(HOST) + self.linux.ledger.records(LINUX) + self.wsl.ledger.records(WSL)
+        wanted = lambda records, host: [a.left for a in named(records, host) if a.body["what"] == "wsl-archive"]
+        (refusal,) = [r for r in rows if r.kind == "obligation" and r.body.get("refused")]
+        for names, owed in ((refusal.body["refused"], [["wsl-archive"]]), ([], [])):
+            order = replace(refusal, id="o", body={**refusal.body, "host": SPARE, "refused": names})
+            self.assertEqual(wanted([*rows, order], SPARE), owed)
+        (asked,) = [r for r in rows if r.kind == "obligation" and (r.body["what"], r.body["platform"]) == ("cells", "wsl")]
+        self.assertEqual(wanted(rows, LINUX), [["wsl-archive"]])
+        self.assertEqual(wanted([*rows, replace(asked, id="p", body={**asked.body, "qualified": "f" * 64})], LINUX), [[]])
+        self.assertEqual(wanted([r for r in rows if r is not asked], LINUX), [[]])           # nobody asked for the cells
+
+    def test_the_refusal_of_a_host_that_took_the_cells_over_counts(self):
+        self.build()
+        self.torn()
+        self.fetch()
+        rows = self.mine.records(HOST) + self.linux.ledger.records(LINUX) + self.wsl.ledger.records(WSL)
+        (asked,) = [r for r in rows if r.kind == "obligation" and (r.body["what"], r.body["platform"]) == ("cells", "wsl")]
+        first = replace(asked, body={**asked.body, "host": ""})
+        rows[rows.index(asked)] = first
+        wanted = lambda records: [a.left for a in named(records, LINUX) if a.body["what"] == "wsl-archive"]
+        self.assertEqual(wanted(rows), [[]])
+        rows.append(Record(id="m", host=HOST, kind="judgement", at="2026-12-14T00:00:00Z",
+                           body={"what": "reassign", "id": name_of(first), "host": WSL, "item": "item-1", "lease": [1, 1]}))
+        self.assertEqual(wanted(rows), [["wsl-archive"]])
+        # The cells went on to another host. What it refused is as bad as before.
+        rows.append(replace(rows[-1], id="n", body={**rows[-1].body, "host": "vadgr-wsl-09", "lease": [1, 2]}))
+        self.assertEqual(wanted(rows), [["wsl-archive"]])
 
 
 class BindTests(ArchiveCase):
@@ -351,6 +383,35 @@ class BindTests(ArchiveCase):
         book = parse((self.path / f"E2E/{self.minor}/e2e.md").read_text(encoding="utf-8"))
         records = self.mine.records(HOST) + self.linux.ledger.records(LINUX) + self.wsl.ledger.records(WSL)
         return rules.unproved(book, records, "item-1", "wsl", heads.qualified(self.path, self.head), ["A"])
+
+    def moved(self, id):
+        """The conductor gives that to a second Linux host, which builds it, and WSL tests what it built."""
+        spare = Other(self, SPARE, "linux")
+        L.conductor_record(self.mine, "judgement", {"what": "reassign", "id": id, "host": SPARE, "item": "item-1"})
+        (row,) = [r for r in spare.open() if r["what"] == "wsl-archive"]
+        self.assertEqual(spare.call(archive, "build", "--id", row["id"])[1]["result"], "built")
+        self.assertEqual([r for r in spare.open() if r["what"] == "wsl-archive"], [])
+        self.answer, self.there = None, True
+        hosts = {**VERSION_ONE, "hosts": [*VERSION_ONE["hosts"], {**VERSION_ONE["hosts"][0], "host_id": SPARE, "hostname": "spare"}]}
+        with mock.patch.object(LedgerView, "host_map", lambda view: hosts):
+            got = self.fetch()[1]
+        self.assertEqual((got["result"], self.copies[-1][0]), ("fetched", "spare"), got)
+        self.assertEqual(self.run_wsl(got["sha256"])["result"], "pass")
+
+    def test_the_archive_of_the_host_that_took_over_from_a_dead_builder_counts(self):
+        self.build()
+        self.answer, self.there = "connection timed out", None
+        L.conductor_record(self.mine, "first-dead", {"host": LINUX, "state": "open", "date": "2026-12-13T00:00:00Z", "why": "", "ticks": 0, "by": HOST})
+        self.assertIn("dead", self.fetch()[1]["why"])
+        (row,) = [r for r in self.linux.open() if r["what"] == "wsl-archive"]
+        self.moved(row["id"])
+
+    def test_the_archive_of_the_first_host_of_a_platform_that_had_none_counts(self):
+        hosts = {**VERSION_ONE, "hosts": [h for h in VERSION_ONE["hosts"] if h["platform"] != "linux"]}
+        with mock.patch.object(LedgerView, "host_map", lambda view: hosts):
+            self.owes()
+        (asked,) = [r for r in self.mine.records(HOST) if r.kind == "obligation" and (r.body["what"], r.body["host"]) == ("wsl-archive", "")]
+        self.moved(name_of(asked))
 
     def test_a_wsl_result_names_the_archive_that_it_tested(self):
         self.build()

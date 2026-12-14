@@ -71,6 +71,18 @@ class RecordTests(CellCase):
         self.assertEqual(named, blob(b"exit 0\n"))
         self.assertEqual(one["definitions"], {i: DEFS[i] for i in ("A1", "AW2")})
 
+    def test_its_evidence_is_in_the_store_for_whoever_takes_the_item_over(self):
+        self.record()
+        refs = git(self.tmp, "ls-remote", self.storage.as_uri()).stdout
+        self.assertIn(f"refs/vadgr/evidence/item-1/{HOST}/A", refs)
+        self.storage.rename(self.tmp / "away.git")
+        self.assertEqual((self.record()[1]["result"], len(self.kept())), ("error", 1))
+
+    def test_a_part_with_no_evidence_sends_nothing_to_the_store(self):
+        nothing = self.results(**{i: {"result": "blocked", "observed": "x", "evidence": []} for i in ("A1", "AW2")})
+        self.assertEqual(self.record(nothing)[1]["result"], "blocked")
+        self.assertEqual(git(self.tmp, "ls-remote", self.storage.as_uri()).stdout, "")
+
     def test_one_that_fails_or_is_blocked_makes_the_part_so(self):
         for end in ("fail", "blocked"):
             got = self.record(self.results(A1={"result": end, "observed": "it is not", "evidence": []}))[1]

@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Callable
 
-from commands.gone import retired
+from commands.gone import retired, set_up
 from commands.view import LedgerView
 from fleet.hand import unfit
 from fleet.verdicts import Verdict
@@ -73,7 +73,7 @@ class Binder:
         line, records, verdicts = self._clone.line(), self._view.with_own(self._ledger), self._verdicts()
         if not line or passed(records, line[0]) or bad(records, line[0]):
             return None
-        rows = [h["host_id"] for h in (self._view.host_map() or {"hosts": []})["hosts"]]
+        rows = [h["host_id"] for h in set_up(self._view.host_map(), records)]
         me = self._ledger.host_id
         if any(h != me and (h not in verdicts or verdicts[h].name == "unknown") for h in rows if h not in retired(records)):
             return SAME                  # who is well is not known yet

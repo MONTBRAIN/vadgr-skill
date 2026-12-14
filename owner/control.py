@@ -37,11 +37,16 @@ def of_another(path: Path) -> bool:
     """Whether another person's account wrote that file. What cannot be read, or is of no person, is not."""
     try:
         if os.name != "nt":
-            return path.stat().st_uid != os.getuid()
+            return path.stat().st_uid not in (0, os.getuid())          # root is no person
         sids = _sids(path)
     except OSError:
         return False
     return len(sids) == 2 and sids[0] != sids[1] and all(_PERSON.match(sid) for sid in sids)
+
+
+def _whose(home: Path) -> Path:
+    stamp = home / "supervisor" / STAMP
+    return stamp if stamp.exists() else home / "host.json"
 
 
 class Control:
@@ -54,8 +59,8 @@ class Control:
     def open(self) -> int:
         """Fetches. 0, or the exit code of the command."""
         # The owner's PC can carry a host of another account. An agent must not reach these from its own.
-        # Setup can run elevated, so the file that says whose host it is is one that its supervisor writes.
-        if any((home / "host.json").exists() and not of_another(home / "supervisor" / STAMP) for home in host_homes()):
+        # Setup can run elevated, so the file that says whose host it is is one that its supervisor writes, once it has run.
+        if any((home / "host.json").exists() and not of_another(_whose(home)) for home in host_homes()):
             print("this is the account of a host, and the owner's commands never run in one", file=sys.stderr)
             return REFUSED
         try:

@@ -89,6 +89,8 @@ submit-review` with the `repo` and the `number` of that pull request, the `head`
 `model` that `take` answered, the count of its `findings`, and this `host`. Then `PY SKILL/gates/delivery.py owner-design
 --item <id> --head <commit> --pr <n>`. In an A iteration it passes only on the owner's
 approving review of that exact head: until he writes one, it is refused, and you wait for him.
+When it says that the pull request is of another head, another item's design came after yours: fetch
+the design branch, merge its tip into your working branch, and review and ask again at that head.
 In a B iteration it passes and says so.
 
 ## `implementing`

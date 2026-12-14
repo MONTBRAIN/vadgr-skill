@@ -16,11 +16,11 @@ from verify import cells as C
 from verify.record import Recorder, read
 from verify.replay import manifest
 from verify.parts import PLATFORMS, parse
-from verify.records import Record
+from verify.records import Record, name_of
 
 DEFS = {c.id: c.definition for c in parse(BOOK).cells}
 Q = "f" * 64
-BUILDER = "vadgr-linux-01"
+BUILDER, WSL = "vadgr-linux-01", "vadgr-wsl-01"
 
 
 def rec(part="A", platform="windows", result="pass", q="q1", head="h1", at="2026-12-01T00:00:00Z", host=HOST, item="item-1", definitions=None,
@@ -54,6 +54,49 @@ class StateTests(unittest.TestCase):
         second = [replace(asked, id="b4", body={**asked.body, "host": "vadgr-linux-02"}),
                   replace(good, id="b5", host="vadgr-linux-02", at="2026-11-30T00:00:00Z", body={**good.body, "sha256": "e" * 64})]
         self.assertEqual(C.archive([*built(), *second], "item-1", Q).id, "b3")
+
+    def found(self, *more):
+        return getattr(C.archive([*built(), *more], "item-1", Q), "id", None)
+
+    def test_a_refused_archive_never_counts_again(self):
+        """The clock of the second builder is behind the one of the first."""
+        first, good = built()[1:]
+        cells = replace(first, body={**first.body, "what": "cells", "platform": "wsl", "host": WSL})
+        refused = replace(first, host=WSL, body={**first.body, "refused": ["b3"]})
+        rebuilt = replace(good, id="b5", host="vadgr-linux-02", at="2026-11-30T00:00:00Z", body={**good.body, "sha256": "e" * 64})
+        self.assertEqual(self.found(cells), "b3")
+        self.assertIsNone(self.found(cells, refused))
+        self.assertIsNone(self.found(cells, refused, rebuilt))              # nobody gave it that work
+        self.assertEqual(self.found(cells, refused, moved(refused, "vadgr-linux-02", 1), rebuilt), "b5")
+        other = replace(cells, body={**cells.body, "host": "vadgr-wsl-02"})
+        taken, back = moved(other, WSL, 1), moved(other, "vadgr-wsl-02", 2)
+        self.assertIsNone(self.found(other, taken, refused))
+        self.assertIsNone(self.found(other, taken, refused, back))          # it is as bad after the cells went on
+
+    def test_a_refusal_counts_from_a_host_that_has_the_wsl_cells_and_names_records(self):
+        first = built()[1]
+        cells = replace(first, body={**first.body, "what": "cells", "platform": "wsl", "host": WSL})
+        refused = replace(first, host=WSL, body={**first.body, "refused": ["b3"]})
+        for rows in ((refused,), (replace(cells, host="vadgr-mac-01"), refused), (cells, replace(refused, opaque=True)),
+                     (replace(cells, body={**cells.body, "platform": "linux"}), refused),
+                     (cells, replace(refused, body={**refused.body, "epoch": 3})), (cells, replace(refused, body={**refused.body, "refused": "b3"}))):
+            self.assertEqual(self.found(*rows), "b3", rows)
+        for names in (5, None, {}):                                         # what it names cannot be read
+            self.assertEqual(self.found(cells, replace(refused, body={**refused.body, "refused": names})), "b3", names)
+
+    def test_two_holders_of_one_epoch_ask_for_nothing(self):
+        assigned, first, good = built()
+        second = replace(assigned, id="b4", body={**assigned.body, "host": "vadgr-mac-01"})
+        self.assertIsNone(self.found(second))
+        self.assertIsNone(self.found(second, moved(first, "vadgr-linux-02", 1), replace(good, id="b5", host="vadgr-linux-02")))
+
+    def test_a_judgement_moves_only_what_the_holder_or_a_host_of_the_wsl_cells_asked(self):
+        first, good = built()[1:]
+        strange = replace(first, host="vadgr-mac-01", body={**first.body, "refused": []})
+        second = replace(good, id="b5", host="vadgr-linux-02", at="2026-12-09T00:00:00Z")
+        self.assertEqual(self.found(strange, moved(strange, "vadgr-linux-02", 1), second), "b3")
+        self.assertEqual(self.found(moved(first, "vadgr-linux-02", 1), second), "b5")
+        self.assertEqual(self.found(replace(moved(first, "vadgr-linux-02", 1), opaque=True), second), "b3")
 
     def test_with_no_archive_a_result_of_wsl_can_only_be_blocked(self):
         def of(result, rows=()):
@@ -139,6 +182,12 @@ def built(q=Q):
             Record(id="b3", host=BUILDER, kind="archive", at="2026-12-01T00:00:00Z",
                    body={"item": "item-1", "epoch": 4, "qualified": q, "name": "n.tar.gz", "place": f"artifacts/{q[:16]}/n.tar.gz",
                          "sha256": "a" * 64, "size": 1})]
+
+
+def moved(of, host, sequence):
+    """The conductor gives that obligation to another host."""
+    return Record(id=f"m{sequence}", host=HOST, kind="judgement", at="2026-12-01T00:00:00Z",
+                  body={"what": "reassign", "item": "item-1", "id": name_of(of), "host": host, "lease": [1, sequence]})
 
 
 def approved(part="CU", platform="wsl", why=None):

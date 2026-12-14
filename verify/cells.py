@@ -8,7 +8,7 @@ import hashlib
 import re
 
 from verify.parts import PLATFORMS, Runbook
-from verify.records import Record, in_order
+from verify.records import Record, in_order, name_of
 
 SHA = re.compile(r"\A[0-9a-f]{64}\Z")
 BLOB = re.compile(r"\A[0-9a-f]{40}\Z")
@@ -64,13 +64,32 @@ def _whole_archive(b: dict, qualified: str) -> bool:
         and bool(SHA.match(b["sha256"])) and b.get("place") == f"artifacts/{qualified[:16]}/{name}"
 
 
-def archive(records: list[Record], item: str, qualified: str) -> Record | None:
-    """The newest WSL archive of that head, of a host that the holder asked to build it."""
+def _asked(records: list[Record], item: str, qualified: str) -> tuple[str | None, list[Record]]:
+    """Who holds that item, and what was asked of hosts for that head under its newest epoch."""
     epoch, who = _newest(records, item)
-    builders = {r.body["host"] for r in records if r.kind == "obligation" and not r.opaque and r.host == who
-                and r.body.get("epoch") == epoch and isinstance(r.body.get("host"), str)
-                and r.body.get("what") == "wsl-archive" and r.body.get("item") == item and r.body.get("qualified") == qualified}
-    found = in_order([r for r in records if r.kind == "archive" and not r.opaque and r.host in builders
+    return who, [r for r in records if r.kind == "obligation" and not r.opaque and r.body.get("epoch") == epoch
+                 and r.body.get("item") == item and r.body.get("qualified") == qualified]
+
+
+def _given(records: list[Record], asked: list[Record]) -> list:
+    """The hosts that those obligations name, and the ones to which the conductor moved them."""
+    names = [name_of(r) for r in asked]
+    return [r.body.get("host") for r in asked] + [r.body.get("host") for r in records if r.kind == "judgement" and not r.opaque
+                                                  and r.body.get("what") == "reassign" and r.body.get("id") in names]
+
+
+def testers(records: list[Record], item: str, qualified: str) -> list:
+    """Each host that was given the WSL cells of that head. What one refused stays refused when the cells go on."""
+    who, asked = _asked(records, item, qualified)
+    return _given(records, [r for r in asked if r.host == who and (r.body.get("what"), r.body.get("platform")) == ("cells", "wsl")])
+
+
+def archive(records: list[Record], item: str, qualified: str) -> Record | None:
+    """The newest WSL archive of that head that no tester refused, of a host that was given the work to build it."""
+    who, asked = _asked(records, item, qualified)
+    orders = [r for r in asked if r.body.get("what") == "wsl-archive" and r.host in (who, *testers(records, item, qualified))]
+    builders, refused = _given(records, orders), [one for r in orders if isinstance(r.body.get("refused"), list) for one in r.body["refused"]]
+    found = in_order([r for r in records if r.kind == "archive" and not r.opaque and r.host in builders and r.id not in refused
                       and r.body.get("item") == item and r.body.get("qualified") == qualified and _whole_archive(r.body, qualified)])
     return found[-1] if found else None
 

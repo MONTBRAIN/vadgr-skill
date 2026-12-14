@@ -341,6 +341,21 @@ class RetireTests(HandCase):
             self.step(**{MAC: None})
         self.assertEqual(self.hand.without, [])
 
+    def test_a_host_that_was_never_set_up_has_no_work_and_the_owner_is_told_at_once(self):
+        new = "vadgr-win-03"
+        rows = [*ROWS, host(new, "m9", "windows", (20000, 20099), role="backup", hostname="M9")]
+        self.owner_writes("hosts.json", json.dumps({**FLEET, "machines": [*FLEET["machines"], {"machine_id": "m9"}], "hosts": rows}), "one more")
+        self.assign()
+        for name, platform in ((new, "windows"), ("", "macos")):        # the other one is on no map at all
+            self.mine.append("obligation", {"item": "item-1", "epoch": 3, "head": "a" * 40, "qualified": "q", "what": "cells", "host": name, "repo": REPO,
+                                            "branch": "b", "platform": platform, "parts": ["A"], "why": "w"})
+        self.mine.push()
+        with mock.patch.object(self.hand, "_able", lambda *a: []):
+            self.step()
+        self.assertEqual(self.hand.without, ["no host for macos: item-1", "no host for windows: item-1"])
+        self.step()                                                     # and a host of it takes them once there is one
+        self.assertEqual((self.hand.without, sorted(b["host"] for b in self.kept("judgement") if b["what"] == "reassign")), ([], [MAC, HOST]))
+
     def test_under_halt_it_did_not_look_and_without_the_role_it_says_nothing(self):
         with mock.patch.object(hand.LedgerView, "halted", lambda view: "HALT"):
             self.assertIs(self.step(), SAME)

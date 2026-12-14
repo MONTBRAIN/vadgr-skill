@@ -312,14 +312,15 @@ class RecordTests(HandoffCase):
         self.owner_writes("HALT", None, "go on")
         self.assertEqual(self.run_part(row)[1]["result"], "pass")
 
-    def test_the_assignee_passes_no_evidence_to_itself(self):
+    def test_the_evidence_of_the_assignee_is_in_the_store_too(self):
+        """Another host can take the item over, and then it collects what this one recorded."""
         path = self.home / "evidence" / "item-1"
         path.mkdir(parents=True)
         (path / "x.txt").write_text("x")
         results = self.tmp / "r.json"
         results.write_text(json.dumps({i: {"result": "pass", "observed": "x", "evidence": ["x.txt"]} for i in ("A1", "AW2")}))
         self.assertEqual(self.mine_(cells, "record", "--key", self.key, "--part", "A", "--results", str(results))[1]["result"], "pass")
-        self.assertNotIn("evidence", git(self.tmp, "ls-remote", self.storage.as_uri()).stdout)
+        self.assertIn("refs/vadgr/evidence/item-1/", git(self.tmp, "ls-remote", self.storage.as_uri()).stdout)
 
 
 class CollectTests(HandoffCase):

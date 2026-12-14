@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -12,6 +10,7 @@ from ledger.lease import place as lease_place
 from ledger.records import Record
 from verify import cells
 from verify.parts import PLATFORMS
+from verify.records import name_of
 from verify.verdict import MODEL
 
 _HEAD = re.compile(r"\A[0-9a-f]{40}\Z")
@@ -27,11 +26,6 @@ class Asked:
 
     def shown(self) -> dict:
         return {"id": self.id, **{k: self.body[k] for k in ("what", "item", "head", "repo", "exclusions") if k in self.body}}
-
-
-def name_of(record: Record) -> str:
-    text = json.dumps([record.host, record.kind, record.body], sort_keys=True)
-    return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
 def by_item(records: list[Record]) -> Callable[[str], list[Record]]:
@@ -85,20 +79,17 @@ def named(records: list[Record], me: str) -> list[Asked]:
                 rebuild[place] = r
             elif r.host == cells.holder(of(r.body["item"]), r.body["item"], r.body["epoch"]):
                 newest[place] = r
-    # What the WSL host refused is owed again, as long as the same head is asked for.
-    for place, r in rebuild.items():
-        if place in newest and newest[place].body["qualified"] == r.body["qualified"]:
-            newest[place] = r
-    return [Asked(name_of(r), r.body, _left(of(r.body["item"]), me, r)) for r in newest.values()]
+    return [Asked(name_of(r), r.body, _left(of(r.body["item"]), me, r)) for r in {**newest, **rebuild}.values()]
 
 
 def _rebuild(records: list[Record], r: Record) -> bool:
-    """The host that the holder asked for WSL cells of this head says that its archive is bad."""
+    """A host that was given the WSL cells says that the archive is bad. It is owed again, as long as the same head is asked for."""
     b = r.body
-    return b["what"] == "wsl-archive" and bool(b.get("refused")) and any(
-        one.kind == "obligation" and not one.opaque and one.host == cells.holder(records, b["item"], b["epoch"])
-        and (one.body.get("what"), one.body.get("platform"), one.body.get("host"), one.body.get("qualified")) == (
-            "cells", "wsl", r.host, b["qualified"]) for one in records)
+    if b["what"] != "wsl-archive" or not b.get("refused"):
+        return False
+    owed = [one for one in records if one.kind == "obligation" and not one.opaque and one.host == cells.holder(records, b["item"], b["epoch"])
+            and (one.body.get("what"), one.body.get("platform")) == ("cells", "wsl")]
+    return bool(owed) and owed[-1].body.get("qualified") == b["qualified"] and r.host in cells.testers(records, b["item"], b["qualified"])
 
 
 def _left(records: list[Record], me: str, r: Record) -> list[str]:

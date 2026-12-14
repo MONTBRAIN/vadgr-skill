@@ -9,10 +9,11 @@ from unittest import mock
 from tests.control_support import VERSION_ONE, ControlCase, host, host_map
 
 from commands import status as S
-from commands.view import Halt
+from commands.view import Halt, LedgerView
 from commands.views import named_thing
 from ledger.control import DEFAULT_CONSTANTS
 from ledger.records import Lease, Record
+from ledger.store import LedgerUnreachable
 
 NOW = datetime(2026, 11, 30, 12, 0, 0, tzinfo=timezone.utc)
 
@@ -447,6 +448,24 @@ class CommandTests(ControlCase):
     def test_never_fetched_exits_7_with_the_label_alone(self):
         code, out = self.run_main(self.any_clone())
         self.assertEqual((code, out), (7, ["LEDGER UNREADABLE, never fetched"]))
+
+    def test_the_clone_of_a_host_of_another_account_is_not_the_one_to_ask(self):
+        # git refuses it and tells how to trust it, and then this account would write in that clone.
+        (self.tmp / "theirs" / "ledger").mkdir(parents=True)
+        refused = LedgerUnreachable("fatal: detected dubious ownership in repository at 'C:/vadgr/ledger'")
+        err = io.StringIO()
+        with mock.patch.dict("os.environ", {"VADGR_HOME": str(self.tmp / "theirs")}), mock.patch.object(LedgerView, "refresh", side_effect=refused), \
+                contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as ended:
+            S.main([])
+        self.assertEqual(ended.exception.code, 2)
+        self.assertIn("another account, so give --clone", err.getvalue())
+        with mock.patch.object(LedgerView, "refresh", side_effect=refused):        # they gave one, so git's words help
+            self.assertEqual(self.run_main(self.any_clone())[0], 7)
+        (self.tmp / "mine").mkdir()
+        self.any_clone("mine/ledger")                                               # the host's own, and only GitHub is away
+        with mock.patch.dict("os.environ", {"VADGR_HOME": str(self.tmp / "mine")}), contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(LedgerView, "refresh", side_effect=LedgerUnreachable("no answer")), contextlib.redirect_stderr(err):
+            self.assertEqual(S.main([]), 7)
 
     def test_the_reason_goes_to_stderr_and_names_the_missing_branch(self):
         self.joined("vadgr-win-01")
