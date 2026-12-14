@@ -1,7 +1,9 @@
+import json
 import unittest
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
+from tests.control_support import VERSION_ONE, host, host_map
 from tests.test_effects_run import HOST, TokenCase
 
 from fleet import judge, verdicts
@@ -214,6 +216,9 @@ class JudgeCase(TokenCase):
         self.judge = judge.Judge(self.mine, self.view(), beats=self.beats, watch=self, constants=lambda: C, holds=lambda: self.holds,
                                  date=lambda: self.when)
         self.assign()
+        other = self.joined(MAC)
+        other.append("setup", {"state": "admitted", "reason": ""})
+        other.push()
 
     def beats(self):
         if self.read_error:
@@ -236,6 +241,25 @@ class JudgeCase(TokenCase):
 
 
 class RecordTests(JudgeCase):
+    def test_one_that_setup_never_admitted_is_not_judged(self):
+        self.seen = {LINUX: seen(stale=True), MAC: seen(stale=False)}
+        other = self.joined(LINUX)
+        other.append("setup", {"state": "waiting", "reason": "a package"})
+        other.push()
+        self.judge.step()
+        self.when += timedelta(seconds=C["restart_grace_s"])
+        self.judge.step()
+        self.assertEqual((sorted(self.judge.verdicts), sorted(self.asked), self.kept("first-stale")), ([MAC], [MAC], []))
+        self.assertEqual(self.judge.lost_machines, [])
+
+    def test_a_machine_is_gone_without_the_guest_that_was_never_set_up(self):
+        guest = host("vadgr-linux-02", "m2", "linux", (20100, 20199), role="backup", hostname="M2-GUEST")
+        self.owner_writes("hosts.json", json.dumps(host_map([*VERSION_ONE["hosts"], guest])), "a guest")
+        self.step(stale=True)
+        self.when += timedelta(seconds=C["restart_grace_s"])
+        self.step(stale=True)
+        self.assertEqual(self.judge.lost_machines, ["m2"])
+
     def test_the_first_stale_look_is_a_record_with_githubs_date(self):
         self.step(stale=True)
         self.step(stale=True)

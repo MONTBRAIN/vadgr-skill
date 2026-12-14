@@ -4,6 +4,7 @@ import json
 import re
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests.control_support import VERSION_ONE
 from tests.support import git
@@ -11,6 +12,7 @@ from tests.test_effects_run import HOST, REPO
 from tests.test_gates_plan import TOKEN, PlanCase
 from tests.test_verify_parts import BOOK, NAMED
 
+from commands.view import LedgerView
 from gates import items
 from ledger import lease as L
 from obligations import heads, owed
@@ -199,9 +201,15 @@ class RaiseTests(RaiseCase):
         self.assertEqual(self.owes()[1]["result"], "done")
         self.assertEqual(len(self.recorded()), n)
 
-    def test_a_platform_with_no_primary_host_is_an_error(self):
+    def test_a_platform_with_no_host_is_owed_to_nobody_and_stops_no_other(self):
         self.owner_writes("hosts.json", json.dumps({**VERSION_ONE, "hosts": [h for h in VERSION_ONE["hosts"] if h["platform"] != "macos"]}), "less")
-        self.assertIn("no primary host of macos", self.owes()[1]["why"])
+        self.assertEqual(self.owes()[1]["result"], "done")
+        self.assertEqual({r["platform"]: r["host"] for r in self.recorded() if r["what"] == "cells"},
+                         {"windows": HOST, "wsl": "vadgr-wsl-01", "linux": "vadgr-linux-01", "macos": ""})
+
+    def test_with_no_host_map_nothing_is_owed(self):
+        with mock.patch.object(LedgerView, "host_map", lambda view: None):
+            self.assertIn("host map", self.owes()[1]["why"])
         self.assertEqual(self.recorded(), [])
 
     def test_a_runbook_that_cannot_be_read_owes_nothing_away(self):

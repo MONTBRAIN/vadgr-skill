@@ -37,6 +37,12 @@ def retired(records: list[Record]) -> set[str]:
     return {r.body["host"] for r in rows if r.id not in answered(records, r.body["host"])}
 
 
+def set_up(host_map: dict | None, records: list[Record]) -> list[dict]:
+    """The rows of the map whose host was admitted once. Before that there is no machine to judge or to give work."""
+    been = {r.host for r in records if r.kind == "setup" and not r.opaque and r.body.get("state") == "admitted"}
+    return [h for h in (host_map or {"hosts": []})["hosts"] if h["host_id"] in been]
+
+
 def why_out(host_map: dict | None, records: list[Record], host: str) -> str | None:
     if host_map is not None and host not in [h["host_id"] for h in host_map["hosts"]]:
         return OFF_MAP

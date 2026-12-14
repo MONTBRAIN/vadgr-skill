@@ -6,7 +6,7 @@ import re
 from datetime import datetime, timezone
 from typing import Callable
 
-from commands.gone import retired
+from commands.gone import retired, set_up
 from commands.view import LedgerView
 from fleet import verdicts as V
 from fleet.beats import Unread
@@ -59,7 +59,7 @@ class Judge:
         me = self._ledger.host_id
         records = [r for r in self._view.all_records() if r.host != me] + self._ledger.records(me)
         host_map = self._view.host_map()
-        rows = (host_map or {"hosts": []})["hosts"]
+        rows = set_up(host_map, records)
         gone = retired(records)
         hosts = [h["host_id"] for h in rows if h["host_id"] != me and h["host_id"] not in gone]
         owes = {host: V.owes(records, host) for host in hosts}
