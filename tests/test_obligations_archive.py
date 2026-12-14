@@ -134,6 +134,12 @@ class FetchTests(ArchiveCase):
         self.assertEqual(Path(got["path"]).read_bytes(), b"archive of a")
         self.assertEqual(self.copies, [("M1-GUEST", self.archives()[0]["place"])])
 
+    def test_nothing_is_copied_under_halt(self):
+        self.build()
+        self.owner_writes("HALT", "", "stop all")
+        self.assertIn("stop all", self.fetch()[1]["why"])
+        self.assertEqual((self.copies, self.rebuilds()), ([], []))
+
     def test_one_that_is_here_is_not_copied_again(self):
         self.build()
         self.fetch()
