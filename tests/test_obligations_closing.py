@@ -5,7 +5,7 @@ from unittest import mock
 from tests import support
 from tests.test_effects_run import HOST, REPO
 from tests.test_obligations_handoff import MAC, WSL, HandoffCase, Other
-from tests.test_verify_parts import BOOK, NAMED
+from tests.test_verify_parts import NAMED
 
 from commands.view import LedgerView
 from effects.authority import Authority, request_claim
@@ -125,9 +125,6 @@ class GateTests(ClosingCase):
     def test_the_brief_names_every_cell_and_three_passes_of_one_cell_are_not_enough(self):
         brief = State(self.home).read(f"{children.REQUESTS}/{self.ask()[1]['review']}")["brief"]
         self.assertIn("A1, AW2", brief)
-        self.head = self.write({f"E2E/{self.minor}/e2e.md": NAMED})
-        self.assertNotIn("AW2", State(self.home).read(f"{children.REQUESTS}/{self.ask()[1]['review']}")["brief"])
-        self.head = self.write({f"E2E/{self.minor}/e2e.md": BOOK})
         for n in (1, 2):
             self.passed(n, ran={"A1": "pass"})
         self.by_mac(1)
@@ -137,6 +134,11 @@ class GateTests(ClosingCase):
             self.passed(n)
         self.by_mac(1, ran={"A1": "pass"})
         self.assertIn("no closing pass ran: CU-L1", self.gate()["why"])
+
+    def test_the_brief_names_no_cell_that_this_platform_does_not_have(self):
+        self.head = self.write({f"E2E/{self.minor}/e2e.md": NAMED})
+        brief = State(self.home).read(f"{children.REQUESTS}/{self.ask()[1]['review']}")["brief"]
+        self.assertEqual(("A1" in brief, "AW2" in brief), (True, False))
 
     def test_two_are_not_enough(self):
         self.passed(1)
