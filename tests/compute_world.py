@@ -109,7 +109,7 @@ def ledger_lines(head: str, qualified: str, name: str = "x", log: str = LOG) -> 
         out.append(line("vadgr-win-01", "judgement", {"what": "not-needed", "item": name, "part": "A", "platform": platform,
                                                       "why": "windows only"}, 10 + n))
     for n in range(3):
-        out.append(line("vadgr-win-01", "closing", {"item": name, "qualified": qualified, "result": "pass", "run": f"r{n}"},
+        out.append(line("vadgr-win-01", "closing", {"item": name, "qualified": qualified, "result": "pass", "run": f"r{n}", "ran": {"A1": "pass"}},
                         20 + n))
     return out
 

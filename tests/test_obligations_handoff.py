@@ -13,7 +13,7 @@ from tests.test_obligations_owed import RaiseCase
 
 from gates import items, review
 from ledger import lease as L
-from ledger.records import Lease
+from ledger.records import Lease, Record
 from ledger.store import Ledger
 from obligations import carry, cells, handoff, named, owed
 from supervisor import children
@@ -519,6 +519,10 @@ class RequestTests(HandoffCase):
         self.assertIn(["CU", "wsl", "it has no window"], row["exclusions"])
         def approve(where, part, platform, call=self.mac.call):
             return call(cells, "approve", "--id", where, "--part", part, "--platform", platform)[1]
+        self.results = self.mac.home / "results.json"
+        self.results.write_text("{}")
+        got = self.mac.call(cells, "record", "--id", row["id"], "--part", "CU", "--results", str(self.results))[1]
+        self.assertIn("was not asked for that", got["why"])
         for wrong in (("none", "CU", "wsl"), (row["id"], "A", "wsl"), (row["id"], "CU", "macos")):
             self.assertEqual(approve(*wrong)["result"], "error", wrong)
         self.assertEqual(approve(row["id"], "CU", "wsl")["result"], "done")
@@ -530,6 +534,12 @@ class RequestTests(HandoffCase):
         self.assertIn("approved", self.approval()[1]["why"])                 # there is nothing more to ask
         why = self.mine_(cells, "every-platform", "--key", self.key)[1]["why"]
         self.assertTrue(why.startswith("not passed on this head"), why)
+
+    def test_exclusions_that_nobody_can_read_are_an_error(self):
+        body = {"item": "item-1", "epoch": 4, "head": self.head, "qualified": "q", "what": "approval", "host": HOST, "repo": REPO, "branch": "b"}
+        for given in ("all", ["CU"], [["CU", "wsl"]], [["CU", "wsl", 1]], [["CU", "wsl", "it has no window", "x"]]):
+            with self.assertRaisesRegex(ValueError, "to approve", msg=given):
+                named.whole(Record(id="1", host=HOST, kind="request", at="2026-12-04T00:00:00Z", body={**body, "exclusions": given}))
 
     def test_a_host_that_does_not_conduct_any_more_approves_nothing(self):
         self.approval()

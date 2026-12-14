@@ -267,9 +267,11 @@ class AskedTests(HandCase):
 
     def test_what_the_conductor_must_approve_goes_to_the_one_that_conducts_now(self):
         self.ask(MAC, what="approval", kind="request", exclusions=[["CU", "wsl", "it has no window"]])
+        cells = self.ask()                                                   # what else a host that is alive was asked for stays
         for dead in ((), (), (MAC,)):                                        # also while the one that conducted before is alive
             self.step(*dead)
-            self.assertEqual([h for h in (HOST, MAC, SPARE, LINUX2, LINUX, WSL) if self.asked(h)], [HOST])
+            self.assertEqual([h for h in (HOST, MAC, SPARE, LINUX2, LINUX, WSL) if self.asked(h)], [HOST, LINUX])
+            self.assertEqual(self.asked(LINUX), [(cells, "cells")])
         self.assertEqual(len([b for b in self.kept("judgement") if b["what"] == "reassign"]), 1)
 
     def test_it_comes_back_to_nobody(self):

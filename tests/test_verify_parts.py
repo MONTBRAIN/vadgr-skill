@@ -156,7 +156,7 @@ class CellPlatformTests(unittest.TestCase):
             self.assertEqual({p for p in PLATFORMS if "AW2" in [c.id for c in book.cells_of(p)]}, want, text)
 
     def test_each_title_of_that_column(self):
-        for title in ("platform", "Platforms", "OS", "operating system"):
+        for title in ("platform", "Platforms", "OS", "operating system", "**Platform**"):
             self.assertEqual(self.ids(NAMED.replace("Operating system and architecture", title), "windows"), ["A1"], title)
 
     def test_a_part_with_no_cell_for_a_platform_is_not_owed_by_it(self):
