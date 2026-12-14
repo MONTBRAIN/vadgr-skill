@@ -9,7 +9,7 @@ from tests.test_supervisor_sessions import NONCE, SessionsCase
 from commands.probes import Call
 from supervisor import exits
 from supervisor.alive import Phase, Stamp
-from supervisor.cycle import Cycle, Parts, say_enabled
+from supervisor.cycle import SAME, Cycle, Parts, say_enabled
 from supervisor.machine import Process
 from supervisor.preflight import HALTED, WAIT, Verdict, held_stop
 from supervisor.starts import Backoff, Starts
@@ -45,6 +45,7 @@ class CycleCase(SessionsCase):
         self.verdict = GO
         self.mono, self.asked, self.beats = 0.0, 0, 0
         self.told: list[tuple[str, str]] = []
+        self.lasts, self.cleared, self.endings = set(), [], []
         self.refuse_to_tell = False
         self.ticks, self.logs = {}, {}
         self.chores = {}
@@ -60,7 +61,7 @@ class CycleCase(SessionsCase):
             state=self.state, sessions=self.s, stamp=self.stamp, recovery=self.recovery, preflight=self.preflight,
             starts=self.starts, backoff=Backoff(60, 3600), ticks=lambda token: self.ticks.get(token, 0),
             log=lambda entry: self.logs.get(entry.token, ""), boot=lambda: self.boot, beat=self.beat,
-            escalate=self.escalate, chores=self.chores, failed_limit=3, grace_s=STALE,
+            escalate=self.escalate, over=self.over, lasting=lambda: set(self.lasts), ended=self.say_end, chores=self.chores, failed_limit=3, grace_s=STALE,
             now=lambda: NOW + timedelta(seconds=self.mono), monotonic=lambda: self.mono))
 
     def preflight(self):
@@ -72,8 +73,21 @@ class CycleCase(SessionsCase):
     def beat(self):
         self.beats += 1
 
-    def escalate(self, condition, why):
+    def escalate(self, condition, why, lasts):
+        self.assertIs(lasts, True)
         self.told.append((condition, why))
+        self.lasts.add(condition)            # the record comes first, and the issue can fail after it
+        if self.refuse_to_tell:
+            raise OSError("offline")
+
+    def over(self, condition):
+        if self.refuse_to_tell:
+            raise OSError("offline")
+        self.cleared.append(condition)
+        self.lasts.discard(condition)
+
+    def say_end(self, ending, record):
+        self.endings.append((ending.kind, record))
         if self.refuse_to_tell:
             raise OSError("offline")
 
@@ -222,6 +236,32 @@ class EndTests(CycleCase):
             self.assertEqual(self.starts.failed, n + 1)
             self.assertEqual(self.conditions(), ["failed-starts"] if n >= 2 else [])
 
+    def test_the_limit_ends_with_the_first_tick_and_not_with_the_session(self):
+        self.lasts = {"failed-starts"}
+        main = self.running()
+        self.assertEqual(self.cleared, [])
+        self.ticks[main.token] = 1
+        self.once()
+        self.assertEqual(self.cleared, ["failed-starts"])
+
+    def test_an_end_that_was_not_planned_is_said_with_its_ticks(self):
+        main = self.running()
+        self.logs[main.token] = "You have hit your usage limit"
+        self.ends(main, code=10, reason="limit", ticks=3)
+        self.once()
+        ((kind, record),) = self.endings
+        self.assertEqual((kind != "planned", record.code, record.ticks), (True, 10, 3))
+
+    def test_a_planned_end_is_not_said(self):
+        self.ends(self.running(), code=0, planned=True, ticks=4)
+        self.once()
+        self.assertEqual(self.endings, [])
+
+    def test_an_end_that_cannot_be_said_stops_nothing(self):
+        self.ends(self.running())
+        self.refuse_to_tell = True
+        self.assertEqual((self.once().until, self.starts.failed), (self.ago(60), 1))
+
     def test_a_usage_limit_in_the_log_is_not_a_failure(self):
         main = self.running()
         self.logs[main.token] = "You have hit your usage limit"
@@ -326,6 +366,59 @@ class ChoreTests(CycleCase):
         self.assertEqual(len(self.told), 1)
         self.once(STALE)
         self.assertEqual(len(self.told), 2)
+
+    def test_each_condition_that_was_told_has_one_end_and_no_other_has(self):
+        answer = {"a": "bad", "b": "bad"}
+        self.chores.update({name: lambda name=name: answer[name] for name in answer})
+        self.once()
+        answer["b"] = None                  # it never lasted past the grace
+        self.once(STALE)
+        self.assertEqual((self.conditions(), self.cleared), (["a"], []))
+        answer["a"] = None
+        for _ in range(3):
+            self.once()
+        self.assertEqual(self.cleared, ["a"])
+
+    def test_an_end_that_cannot_be_written_is_tried_again(self):
+        answer = ["bad"]
+        self.chores["c"] = lambda: answer[0]
+        self.once()
+        self.once(STALE)
+        answer[0], self.refuse_to_tell = None, True
+        self.once()
+        self.refuse_to_tell = False
+        self.once()
+        self.once()
+        self.assertEqual(self.cleared, ["c"])
+
+    def test_one_whose_issue_failed_has_an_end_too(self):
+        answer, self.refuse_to_tell = ["bad"], True
+        self.chores["c"] = lambda: answer[0]
+        self.once()
+        self.once(STALE)
+        answer[0], self.refuse_to_tell = None, False
+        self.once()
+        self.assertEqual(self.cleared, ["c"])
+
+    def test_a_chore_that_did_not_look_ends_nothing_and_begins_nothing(self):
+        answers = []
+        self.chores["c"] = lambda: answers.pop(0)
+        for answer, after, told, cleared in (("bad", 60, 0, 0), (SAME, STALE, 0, 0), ("bad", 60, 1, 0), (SAME, 60, 1, 0),
+                                             ("bad", STALE, 1, 0), (None, 60, 1, 1), (SAME, STALE, 1, 1), (SAME, STALE, 1, 1)):
+            answers.append(answer)
+            self.once(after)
+            self.assertEqual((len(self.told), len(self.cleared)), (told, cleared), (answer, after))
+
+    def test_what_lasts_that_cannot_be_read_stops_no_cycle(self):
+        self.chores["c"] = lambda: None
+        self.lasts = None                    # reading it raises
+        self.assertEqual(self.once(), Phase("running"))
+
+    def test_what_ended_while_no_supervisor_ran_is_cleared(self):
+        self.lasts = {"c", "of-an-older-skill", "recovery", "sessions", "d"}
+        self.chores.update(c=lambda: None, d=lambda: "bad")
+        self.once()
+        self.assertEqual((sorted(self.cleared), self.lasts), (["c", "of-an-older-skill", "recovery", "sessions"], {"d"}))
 
     def test_they_run_while_halted(self):
         ran = []

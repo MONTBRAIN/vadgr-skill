@@ -6,9 +6,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests import support
+from tests.control_support import VERSION_ONE
 from tests.test_effects_run import HOST
 from tests.test_obligations_handoff import WSL, HandoffCase, Other
 
+from commands.view import LedgerView
+from ledger import lease as L
 from obligations import archive, cells, heads
 from verify import cells as rules
 
@@ -139,6 +143,9 @@ class FetchTests(ArchiveCase):
     def test_none_is_built_yet(self):
         self.assertEqual(self.fetch()[1]["why"], "no producer for the WSL archive")
 
+    def rebuilds(self):
+        return [r for r in self.linux.open() if r["what"] == "wsl-archive"]
+
     def torn(self):
         place = self.linux.home / self.archives()[0]["place"]
         place.write_bytes(b"torn")
@@ -165,6 +172,37 @@ class FetchTests(ArchiveCase):
         self.answer, self.there = "connection timed out", None
         self.assertEqual(self.fetch()[1]["result"], "error")
         self.assertEqual([r for r in self.linux.open() if r["what"] == "wsl-archive"], [])
+
+    def test_a_builder_that_is_dead_or_gone_owes_it_to_the_next_one(self):
+        def dead():
+            L.conductor_record(self.mine, "first-dead", {"host": LINUX, "state": "open", "date": "2026-12-13T00:00:00Z", "why": "", "ticks": 0, "by": HOST})
+
+        for name, lost in (("dead", dead), ("retired", lambda: (support.retirement(self.mine, LINUX), self.mine.push()))):
+            with self.subTest(name):
+                self.build()
+                self.answer, self.there = "connection timed out", None
+                self.fetch()
+                self.assertEqual(self.rebuilds(), [])
+                lost()
+                got = self.fetch()[1]
+                self.assertEqual((got["result"], name in got["why"]), ("error", True), got)
+                self.assertEqual(len(self.rebuilds()), 1)
+                self.answer, self.there = None, True
+
+    def test_a_builder_off_the_host_map_owes_it_to_the_next_one(self):
+        self.build()
+        hosts = {**VERSION_ONE, "hosts": [h for h in VERSION_ONE["hosts"] if h["host_id"] != LINUX]}
+        with mock.patch.object(LedgerView, "host_map", lambda view: hosts):
+            self.assertIn("off the host map", self.fetch()[1]["why"])
+        self.assertEqual((len(self.rebuilds()), self.copies), (1, []))
+
+    def test_a_builder_that_only_restarts_is_waited_for(self):
+        self.build()
+        self.answer, self.there = "connection timed out", None
+        for kind in ("first-stale", "first-outside", "first-silent"):
+            L.conductor_record(self.mine, kind, {"host": LINUX, "state": "open", "date": "2026-11-01T00:00:00Z", "why": "", "ticks": 0, "by": HOST})
+        self.assertIn("cannot be reached", self.fetch()[1]["why"])
+        self.assertEqual(self.rebuilds(), [])
 
     def test_a_copy_that_fails_while_the_file_is_there_is_tried_again(self):
         self.build()

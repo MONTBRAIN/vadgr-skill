@@ -15,6 +15,7 @@ from fleet.verdicts import Verdict
 from ledger import lease as L
 from ledger.control import DEFAULT_CONSTANTS
 from supervisor import canary as C
+from supervisor.cycle import SAME
 
 WIN, WSL, LINUX, MAC, SPARE = "vadgr-win-01", "vadgr-wsl-01", "vadgr-linux-01", "vadgr-macos-01", "vadgr-win-02"
 ROWS = [WIN, WSL, LINUX, MAC]
@@ -270,7 +271,7 @@ class BinderTests(SkillCase):
         self.assertIsNone(self.bind())
         self.holds = True
         self.owner_writes("HALT", "", "halt")
-        self.assertIsNone(self.bind())
+        self.assertIs(self.bind(), SAME)
         self.owner_writes("HALT", None, "go")
         self.now = None
         self.assertIn("GitHub", self.bind())
@@ -283,7 +284,7 @@ class BinderTests(SkillCase):
         self.bind()
         self.merged("three")
         self.canary(LINUX, self.merge, "passed")
-        self.bind(119)
+        self.assertIs(self.bind(119), SAME)
         self.assertEqual(len(self.bound()), 1)
         self.bind(1)
         self.assertEqual(len(self.bound()), 2)

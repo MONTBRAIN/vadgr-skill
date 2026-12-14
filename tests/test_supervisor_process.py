@@ -36,7 +36,8 @@ from supervisor.cycle import Cycle
 from supervisor.hosted import FILES
 from supervisor.loop import Supervisor, holder_alive
 from supervisor.preflight import Inputs
-from supervisor.starts import Starts
+from supervisor.exits import ExitRecord
+from supervisor.starts import Ending, Starts
 from supervisor.state import State
 
 HOST = "vadgr-win-01"
@@ -577,7 +578,7 @@ class RunTests(HostCase):
 
         runner, day = Runner(), datetime.now(timezone.utc)
         runner.state = "done"
-        write = P.escalate(self.mine, runner, "ORG/docs", lambda: day)
+        write = P.Teller(self.mine, runner, "ORG/docs", lambda: day)
         write("sessions", "will not end")
         write("sessions", "another reason")
         self.assertEqual([r.body for r in self.mine.records(HOST) if r.kind == "escalation"],
@@ -590,12 +591,12 @@ class RunTests(HostCase):
         self.assertIn(HOST, fields["title"])
         self.assertIn("\n    will not end\n", fields["body"])
         self.assertEqual(fields["assignee"], "-")
-        P.escalate(self.mine, runner, "ORG/docs", lambda: day, lambda: "owner-1")("sessions", "after a restart")
+        P.Teller(self.mine, runner, "ORG/docs", lambda: day, lambda: "owner-1")("sessions", "after a restart")
         self.assertEqual((calls[2][1]["assignee"], key(kind, calls[2][1])), ("owner-1", keys[0]))
-        P.escalate(self.mine, runner, "ORG/docs", lambda: day + timedelta(days=1))("sessions", "x" * 3000)
+        P.Teller(self.mine, runner, "ORG/docs", lambda: day + timedelta(days=1))("sessions", "x" * 3000)
         self.assertNotEqual(key(kind, calls[3][1]), keys[0])
         self.assertIn("    " + "x" * 2000 + "\n", calls[3][1]["body"])
-        P.escalate(self.mine, runner, "ORG/docs", lambda: day)("another", "two\nlines")
+        P.Teller(self.mine, runner, "ORG/docs", lambda: day)("another", "two\nlines")
         self.assertIn("\n    two\n    lines\n", calls[4][1]["body"])
 
     def test_a_ledger_that_cannot_be_written_stops_no_issue(self):
@@ -606,7 +607,7 @@ class RunTests(HostCase):
                 calls.append(a)
                 return Result("done", "", "k")
         with mock.patch.object(self.mine, "append", side_effect=OSError("no clone")):
-            P.escalate(self.mine, Runner(), "ORG/docs", lambda: datetime.now(timezone.utc))("c", "w")
+            P.Teller(self.mine, Runner(), "ORG/docs", lambda: datetime.now(timezone.utc))("c", "w")
         self.assertEqual(len(calls), 1)
 
     def test_an_issue_that_is_not_made_is_an_error_and_is_tried_again(self):
@@ -614,7 +615,7 @@ class RunTests(HostCase):
             def perform(self, *a):
                 return Result("refused", "HALT", "k")
         with self.assertRaises(RuntimeError):
-            P.escalate(self.mine, Runner(), "ORG/docs", lambda: datetime.now(timezone.utc))("c", "w")
+            P.Teller(self.mine, Runner(), "ORG/docs", lambda: datetime.now(timezone.utc))("c", "w")
 
     def test_an_issue_tried_again_is_no_second_record(self):
         states = ["refused", "refused", "done", "done"]
@@ -627,7 +628,7 @@ class RunTests(HostCase):
 
         def whys():
             return [r.body["why"] for r in self.mine.records(HOST) if r.kind == "escalation"]
-        write = P.escalate(self.mine, Runner(), "ORG/docs", lambda: day[0])
+        write = P.Teller(self.mine, Runner(), "ORG/docs", lambda: day[0])
         with mock.patch.object(self.mine, "append", side_effect=OSError("no clone")), self.assertRaises(RuntimeError):
             write("c", "never written")
         with self.assertRaises(RuntimeError):
@@ -639,6 +640,56 @@ class RunTests(HostCase):
         write("c", "it came back")
         self.assertEqual(whys(), ["61 s", "it came back"])
 
+    def test_one_that_lasts_is_one_record_and_one_issue_until_its_end(self):
+        states, keys = ["refused", "done", "done", "done", "done"], []
+
+        class Runner:
+            def perform(self, kind, fields, *a):
+                keys.append(key(kind, fields))
+                return Result(states.pop(0), "HALT", "k")
+
+        def rows():
+            return [(r.body["condition"], r.body.get("state")) for r in self.mine.records(HOST) if r.kind == "escalation"]
+        day = [datetime.now(timezone.utc)]
+
+        def teller():
+            return P.Teller(self.mine, Runner(), "ORG/docs", lambda: day[0])
+        write = teller()
+        with self.assertRaises(RuntimeError):
+            write("snapshots", "the store refuses", True)
+        self.assertEqual((rows(), write.lasting()), ([("snapshots", "set")], {"snapshots"}))
+        day[0] += timedelta(days=2)
+        write("snapshots", "the store refuses", True)
+        write = teller()                                    # a restart finds the same issue
+        self.assertEqual(write.lasting(), {"snapshots"})
+        write("snapshots", "another reason", True)
+        self.assertEqual((rows(), len(set(keys))), ([("snapshots", "set")], 1))
+        write.over("snapshots")
+        self.assertEqual((rows(), write.lasting(), teller().lasting()), ([("snapshots", "set"), ("snapshots", "cleared")], set(), set()))
+        self.assertEqual([r.body.get("state") for r in self.remote_records(HOST) if r.kind == "escalation"], ["set", "cleared"])
+        write("snapshots", "it came back", True)
+        self.assertEqual((rows()[-1], len(set(keys))), (("snapshots", "set"), 2))
+        write("canary-bad", "once")
+        self.assertEqual((rows()[-1], write.lasting()), (("canary-bad", None), {"snapshots"}))
+
+    def test_an_end_is_kept_when_it_cannot_be_pushed_and_tried_again_when_it_cannot_be_written(self):
+        write = P.Teller(self.mine, None, "", lambda: datetime.now(timezone.utc))
+        write("c", "w", True)
+        with mock.patch.object(self.mine, "append", side_effect=OSError("disk")), self.assertRaises(OSError):
+            write.over("c")
+        self.assertEqual(write.lasting(), {"c"})
+        with mock.patch.object(self.mine, "push", side_effect=OSError("offline")):
+            write.over("c")
+        self.assertEqual((write.lasting(), self.mine.records(HOST)[-1].body["state"]), (set(), "cleared"))
+
+    def test_the_end_of_a_session_is_a_record(self):
+        say = P.say_end(self.mine)
+        say(Ending("failed", "x" * 3000), ExitRecord("a" * 32, 7, "y" * 3000, False, 2, None))
+        say(Ending("failed", "it ended early"), None)
+        first, last = [r.body for r in self.mine.records(HOST) if r.kind == "session-end"]
+        self.assertEqual((first["kind"], len(first["why"]), first["code"], len(first["reason"]), first["ticks"]), ("failed", 2000, 7, 2000, 2))
+        self.assertEqual(last, {"kind": "failed", "why": "it ended early", "code": None, "reason": "", "ticks": 0})
+
     def test_the_owner_is_an_account_or_nobody(self):
         for owner, want in (("owner-1", "owner-1"), ("bot_corp", "bot_corp"), ("octo cat", "-"), ("owner-1\n", "-"), ("-x", "-")):
             with mock.patch.object(P, "settings_of", lambda view: {"owner": owner}):
@@ -647,10 +698,10 @@ class RunTests(HostCase):
             self.assertEqual(P.owner_of(None), "-")
 
     def test_with_no_home_repository_it_is_a_record_alone(self):
-        P.escalate(self.mine, None, "", lambda: datetime.now(timezone.utc))("c", "w")
+        P.Teller(self.mine, None, "", lambda: datetime.now(timezone.utc))("c", "w")
         self.assertEqual(len([r for r in self.mine.records(HOST) if r.kind == "escalation"]), 1)
         with mock.patch.object(self.mine, "append", side_effect=OSError("no clone")), self.assertRaises(OSError):
-            P.escalate(self.mine, None, "", lambda: datetime.now(timezone.utc))("c", "w")
+            P.Teller(self.mine, None, "", lambda: datetime.now(timezone.utc))("c", "w")
 
     def test_the_oracle_holds_only_with_the_lease_and_without_halt(self):
         view = LedgerView(self.home / "ledger", control_branch="control")

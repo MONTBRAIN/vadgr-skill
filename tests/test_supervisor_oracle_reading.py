@@ -21,6 +21,7 @@ from oracle.read import Reading
 from oracle import signals as S
 from oracle.signals import Repo
 from supervisor import oracle_reading as R
+from supervisor.cycle import SAME
 from supervisor.oracle_reading import RETRY_S, HostAnswers, Oracle
 
 PULLS = f"repos/{FULL}/commits/{'a' * 40}/pulls"
@@ -379,20 +380,13 @@ class ChoreTests(unittest.TestCase):
         self.assertEqual(self.seen, [{}, {("vadgr", "v0.4.11"): "2027-01-02T00:00:00Z"},
                                      {("vadgr", "v0.4.11"): "2027-01-02T00:00:00Z", ("vadgr", "v0.4.12"): "2027-01-02T01:00:00Z"}])
 
-    def test_a_failing_reading_writes_nothing_and_escalates_once_when_it_fails_twice_in_a_row(self):
+    def test_a_failing_reading_writes_nothing_and_gives_its_reason_until_one_succeeds(self):
         self.reading = ValueError("PLANS.md cannot be read")
-        self.assertIn("PLANS.md cannot be read", self.step())
-        self.assertEqual(self.raised, [])
-        self.step()
-        self.step()
-        self.assertEqual((self.written, self.raised), ([], ["oracle-unreadable"]))
+        for _ in range(3):
+            self.assertIn("PLANS.md cannot be read", self.step())
+        self.assertEqual((self.written, self.raised), ([], []))      # the cycle tells of what lasts
         self.reading = Reading((), (), self.now)
-        self.step()
-        self.reading = ValueError("again")
-        self.step()
-        self.assertEqual(self.raised, ["oracle-unreadable"])
-        self.step()
-        self.assertEqual(self.raised, ["oracle-unreadable", "oracle-unreadable"])
+        self.assertIsNone(self.step())
 
     def test_a_reading_that_ends_while_the_lease_is_away_is_dropped(self):
         from concurrent.futures import Future
@@ -425,14 +419,14 @@ class ChoreTests(unittest.TestCase):
         for exc in (gitcmd.GitTimeout(("fetch",), None, "timed out"), KeyError("vadgr"), TypeError("no")):
             self.reading = exc
             self.assertIsInstance(self.step(), str, exc)
-        self.assertEqual((self.written, self.raised), ([], ["oracle-unreadable"]))
+        self.assertEqual((self.written, self.raised), ([], []))
 
     def test_an_exception_while_recording_stops_the_step_and_is_reported_the_same_way(self):
         self.fail_records = RuntimeError("the ledger is gone")
         self.assertIn("the ledger is gone", self.step())
         self.fail_records, self.fail_record = None, OSError("no disk")
         self.assertIn("no disk", self.step())
-        self.assertEqual((self.written, self.raised), ([], ["oracle-unreadable"]))
+        self.assertEqual((self.written, self.raised), ([], []))
         self.fail_record = None
         self.assertIsNone(self.step())
         self.assertEqual(self.kinds(), ["defect", "brake"])
@@ -442,11 +436,11 @@ class ChoreTests(unittest.TestCase):
         self.assertIsNone(self.step())
         self.assertEqual((self.written, self.raised), ([], []))
 
-    def test_the_reason_is_returned_only_on_the_step_whose_reading_failed(self):
+    def test_between_two_readings_it_did_not_look(self):
         self.reading = ValueError("no plan")
-        self.assertIsNotNone(self.step())
+        self.assertIsNot(self.step(), SAME)
         self.clock[0] += 10
-        self.assertIsNone(self.oracle.step())
+        self.assertIs(self.oracle.step(), SAME)
         self.assertEqual(len(self.seen), 1)
 
     def test_after_a_failed_reading_the_next_is_due_after_the_retry_and_after_a_good_one_after_the_interval(self):
@@ -474,8 +468,8 @@ class ChoreTests(unittest.TestCase):
             return flights[-1][0]
 
         self.run = later
-        self.assertIsNone(self.step())
-        self.assertIsNone(self.step())
+        self.assertIs(self.step(), SAME)
+        self.assertIs(self.step(), SAME)
         self.assertEqual((len(flights), self.written), (1, []))
         future, work = flights[0]
         future.set_result(work())
@@ -535,7 +529,7 @@ class DefaultRunTests(unittest.TestCase):
         oracle = Oracle(record=lambda kind, body: written.append(kind), records=lambda: [], reading=reading,
                         constants=lambda: {"oracle_events_freeze": 2, "evidence_soak_attended_s": SOAK}, holds=lambda: True,
                         raise_it=lambda condition, why: None, monotonic=lambda: 0.0, now=lambda: at(DAY))
-        self.assertIsNone(oracle.step())
+        self.assertIs(oracle.step(), SAME)
         live = [t for t in threading.enumerate() if t.name == "reading"]
         self.assertTrue(live and all(t.daemon for t in live))
         gate.set()

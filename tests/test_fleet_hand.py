@@ -15,6 +15,7 @@ from fleet.verdicts import Verdict
 from ledger import lease as L
 from ledger.control import DEFAULT_CONSTANTS as C
 from obligations import named
+from supervisor.cycle import SAME
 from supervisor.plan import VALUES
 
 MAC, WSL, LINUX, SPARE, LINUX2 = "vadgr-macos-01", "vadgr-wsl-01", "vadgr-linux-01", "vadgr-win-02", "vadgr-linux-02"
@@ -286,19 +287,26 @@ class RetireTests(HandCase):
         self.step(**{MAC: None})
         self.assertEqual(len(self.holders()), 2)
 
-    def test_a_platform_with_no_host_is_told_and_its_cells_stay(self, told=1):
+    def test_a_platform_with_no_host_is_a_line_while_that_lasts_and_its_cells_stay(self):
+        self.assertEqual(self.hand.without, [])
         self.assign()
         self.mine.append("obligation", {"item": "item-1", "epoch": 3, "head": "a" * 40, "qualified": "q", "what": "cells", "host": MAC, "repo": REPO,
                                         "branch": "b", "platform": "macos", "parts": ["A"], "why": "w"})
         self.mine.push()
         L.conductor_record(self.mine, "retirement", {"host": MAC, "reason": "x", "by": "owner"})
-        self.step(**{MAC: None})
-        self.step(**{MAC: None})
-        self.assertEqual([(b["platform"], b["item"]) for b in self.kept("judgement") if b["what"] == "no-host"], [("macos", "item-1")] * told)
+        for _ in range(2):
+            self.step(**{MAC: None})
+            self.assertEqual(self.hand.without, ["no host for macos: item-1"])
+        self.assertEqual(self.kept("judgement"), [])
+        with mock.patch.object(self.hand, "_other", lambda *a: LINUX):
+            self.step(**{MAC: None})
+        self.assertEqual(self.hand.without, [])
 
-    def test_a_platform_with_no_host_is_told_when_what_told_it_cannot_be_read(self):
-        support.unreadable(self.mine, "judgement", {"what": "no-host", "platform": "macos", "item": "item-1"})
-        self.test_a_platform_with_no_host_is_told_and_its_cells_stay(told=2)
+    def test_under_halt_it_did_not_look_and_without_the_role_it_says_nothing(self):
+        with mock.patch.object(hand.LedgerView, "halted", lambda view: "HALT"):
+            self.assertIs(self.step(), SAME)
+        self.holds = False
+        self.assertIsNone(self.step())
 
     def test_the_owners_request_is_done_at_once(self):
         self.of(LINUX).append("retire-request", {"host": MAC, "reason": "sold"})

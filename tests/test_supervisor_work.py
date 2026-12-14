@@ -4,6 +4,7 @@ import json
 import os
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -496,6 +497,21 @@ class SnapshotChoreTests(WorkCase):
     def test_a_store_that_refuses_is_told(self):
         self.storage.rename(self.tmp / "away.git")
         self.assertIsNotNone(self.chore())
+
+    def test_a_store_that_keeps_refusing_is_told_in_each_cycle(self):
+        now = [datetime(2026, 12, 14, tzinfo=timezone.utc)]
+        snaps = Snapshots(self.home, self.mine, self.storage.as_uri(), HOST, scan=scan.Scanner(self.home), holds=lambda e: True,
+                          interval_s=1800, now=lambda: now[0])
+        chore = worktrees.snapshot_chore(self.home, snaps, listed=lambda key: key in self.flagged)
+        self.storage.rename(self.tmp / "away.git")
+        self.assertIn(self.key, chore())
+        self.assertIsNone(chore())
+        now[0] += timedelta(seconds=1800)
+        for _ in range(3):
+            said = chore()
+            self.assertEqual((said.count(self.key), said.startswith(self.key)), (1, True))
+        self.flagged = [self.key]
+        self.assertIsNone(chore())
 
     def test_the_epoch_is_this_hosts_own(self):
         view = self.view()

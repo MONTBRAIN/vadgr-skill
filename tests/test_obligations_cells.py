@@ -12,6 +12,7 @@ from tests.test_obligations_owed import RaiseCase
 from tests.test_verify_parts import BOOK
 
 from gates.items import REQUIRED
+from ledger import lease as L
 from obligations import cells, heads, owed
 from verify.parts import PLATFORMS, parse
 
@@ -231,6 +232,14 @@ class EveryTests(GateCase):
         self.all(skip={("macos", "CU")})
         got = self.gate("every-platform")
         self.assertEqual((got["result"], "macos CU" in got["why"]), ("refused", True))
+
+    def test_a_platform_that_no_host_has_any_more_is_named(self):
+        self.all(skip={("macos", "CU")})
+        self.assertNotIn("no host", self.gate("every-platform")["why"])
+        for lines, want in ((["no host for macos: item-1", "no host for linux: item-2", "no host for wsl: item-1"], "; no host for wsl, macos"),
+                            (["machine m2 is gone"], "CU")):
+            L.conductor_record(self.mine, "judgement", {"what": "needs-you", "lines": lines})
+            self.assertTrue(self.gate("every-platform")["why"].endswith(want), self.gate("every-platform")["why"])
 
     def test_the_obligations_never_replace_it(self):
         q = heads.qualified(self.path, self.head)

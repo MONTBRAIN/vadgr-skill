@@ -182,7 +182,8 @@ class ReaderTests(unittest.TestCase):
         for out in ("", "{}", "[]", json.dumps({"resources": {"core": {"remaining": "1", "reset": 2}}}),
                     json.dumps({"resources": {"core": {"remaining": True, "reset": 2}}})):
             self.assertIsNone(P.read_quota(run(out)), out)
-        self.assertIsNone(P.read_quota(run(good, 1)))
+        with self.assertRaisesRegex(RuntimeError, "the GitHub quota cannot be read: HTTP 401: Bad credentials"):
+            P.read_quota(lambda args, t: Call(1, good, "HTTP 401: Bad credentials"))
 
     def test_the_model_service(self):
         with socket.create_server(("127.0.0.1", 0)) as s:

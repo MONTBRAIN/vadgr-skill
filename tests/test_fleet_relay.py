@@ -16,6 +16,7 @@ from gates import items
 from gates.findings import findings, still_open
 from ledger import lease as L
 from ledger.store import Ledger
+from supervisor.cycle import SAME
 
 OWNER = "TheOwner"
 SETTINGS = {"schema": 1, "owner": OWNER, "docs": DOCS, "store": "ORG/store", "skill": "ORG/skill", "products": [REPO],
@@ -182,7 +183,7 @@ class RelayTests(RelayCase):
         self.owner_writes("HALT", "", "stop")
         self.pull(DOCS, 3, "vadgr/1.14/design")
         self.said(DOCS, 3, "issues/{n}/comments", {"id": 31, "user": {"login": OWNER}, "body": "x"})
-        self.step()
+        self.assertIs(self.step(), SAME)
         self.assertEqual(self.relayed(), [])
 
     def test_no_answer_writes_nothing_and_says_why(self):
@@ -201,7 +202,7 @@ class RelayTests(RelayCase):
     def test_once_an_interval(self):
         self.step()
         asked = len(self.api.asked)
-        self.assertIsNone(self.relay.step())
+        self.assertIs(self.relay.step(), SAME)
         self.assertEqual(len(self.api.asked), asked)
 
 
