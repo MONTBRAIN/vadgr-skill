@@ -106,6 +106,17 @@ class RecordTests(CellCase):
         each = {"result": "pass", "observed": "it is there", "evidence": [str(self.folder / "a.txt"), str(self.folder / "A.txt")]}
         self.assertEqual(self.record(self.results(A1=each))[1]["result"], "error")
 
+    def test_a_machine_of_a_tailnet_is_not_evidence_unless_the_code_under_test_names_it(self):
+        one = "100." + "101.102.103"                     # in parts, so that no check of this repository reads one here
+        for data in (f"left: {one}\n".encode(), f"left: {one}\n".encode("utf-16")):
+            (self.folder / "seen.txt").write_bytes(data)
+            each = {"result": "pass", "observed": "x", "evidence": ["seen.txt"]}
+            got = self.record(self.results(A1=each))[1]
+            self.assertEqual((got["result"], "seen.txt" in got["why"], one in got["why"]), ("error", True, False), got)
+        self.assertEqual(self.kept(), [])
+        self.head = self.write({"tests/pair.rs": one})
+        self.assertEqual(self.record(self.results(A1=each))[1]["result"], "pass")
+
     def test_a_credential_is_not_evidence(self):
         bad = self.file("bad.txt", "token " + "ghp_" + "A1" * 18 + "\n")
         got = self.record(self.results(A1={"result": "pass", "observed": "x", "evidence": [bad]}))[1]

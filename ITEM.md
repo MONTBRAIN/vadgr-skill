@@ -14,7 +14,9 @@ When an item or a cell that you block waits for a hand that only the owner has, 
 `items.py look --item <id> --cell <id> --found <text> --owner <word>`, without `--cell` for the item
 itself. The words are `phone`, a phone or a device to connect; `prompt`, a protected prompt of the
 system; `account`, an account that needs the owner's identity; and `change`, one that only the owner
-may make. The owner reads your `--found` on a telephone, so say in one short line what to do. Give no
+may make. Before `account` and `change`, look for a ruling in the documents, and name each file that you
+read with `--read <path>`: the path in the documents or in the item's worktree. The owner reads your
+`--found` on a telephone, so say in one short line what to do. Give no
 `--owner` for what another host, a service or you can end. A `blocked` item that came to you from
 another host needs `plan` first, and then you can look at it or move it.
 An item is never `blocked` to wait for another host: while it is, no other host runs what you asked for.
@@ -22,10 +24,22 @@ The one exception is a refusal of `every-platform` that ends with `no host for <
 to `blocked` with that `why`, without `--owner`, since the conductor has told the owner already. Each
 look of it is the same `move` back: a new host of that platform ends the block.
 
+While the ceiling is `L0`, a `move` to `implementing`, `gated`, `proving` or `ready` is `refused`. Plan and
+design, and try the `move` again each tick.
+
 An item has limits: `item_attempts_per_state` entries in a state, `cross_platform_fix_rounds` rounds of
 a cell that fails on another platform, and `item_working_clock_s` of work. The scripts count. A `move`
 over one of them is `refused`, and the item is `blocked` for the owner, who alone can raise the
 constant. When it is due, try the same `move` again. So find the cause before you send a fix.
+
+## What you send
+
+No text and no commit that you send may hold a credential, an address or a name of a tailnet, a credit
+to an AI, or a long dash. For an address or a name of a tailnet write the words `<tailnet address>`, also
+in evidence. A long dash that a program printed stays in its evidence. Nothing in a public repository names the documents, a decision or a step of the plan. Before each push of a commit,
+in the documents too, run `PY SKILL/gates/repo.py <gate> --key <worktree>` for `secrets`, `attribution`,
+`style` and `public-text` on it: `do push-branch` is refused without them. A branch is deleted only when
+its tip is merged or kept by an archive. On `refused`, change what its `why` names, and never go round it.
 
 ## `planned`
 
@@ -116,6 +130,8 @@ until it is built, an item stops at `ready`. `merged-upstream` and `released-ups
 `delivery.py` read the merge and the release. No patch is released before its row is on the default
 branch of the documents, so keep its evidence pull request passing until that one merges too. Then
 write the tracker, and remove every branch and worktree of the item: `tracker` and `clean-trees`.
+A branch with commits that no merged pull request holds may not be deleted. `clean-trees` names it,
+the conductor then keeps it in the store, and a later tick can delete it.
 
 ## The iteration branch
 

@@ -96,7 +96,11 @@ class Authority:
             if why is not None:
                 return why
         elif not branch.startswith(f"{self._host}/"):
-            return f"{branch} is not a branch of this host"
+            # What an earlier host of the item pushed there is its holder's to delete, and nothing else.
+            records = self._view.all_records()
+            if kind != "delete-branch" or not pushed_before(records, item, epoch, fields["repo"], branch):
+                return f"{branch} is not a branch of this host"
+            return _waits(records, item, epoch, fields["repo"], branch)
         if fields.get("host", self._host) != self._host:
             return "a review is in the name of its own host"
         return self._reviewed(fields, item) if kind == "submit-review" else None
@@ -122,9 +126,13 @@ class Authority:
             return f"{branch} is not the iteration branch of {item}"
         if kind not in ("push-branch", "delete-branch"):
             return None
-        kept = {r.body.get("ref") for r in records if r.kind == "judgement" and not r.opaque and r.body.get("what") == "archived"}
-        waiting = [ref for ref in pushed_before(records, item, epoch, fields["repo"], branch) if ref not in kept]
-        return None if not waiting else f"{branch} waits for the archive of an earlier epoch's push: {waiting[0]}"
+        return _waits(records, item, epoch, fields["repo"], branch)
+
+
+def _waits(records: list[Record], item: str, epoch: int, repo: str, branch: str) -> str | None:
+    kept = {r.body.get("ref") for r in records if r.kind == "judgement" and not r.opaque and r.body.get("what") == "archived"}
+    waiting = [ref for ref in pushed_before(records, item, epoch, repo, branch) if ref not in kept]
+    return None if not waiting else f"{branch} waits for the archive of an earlier epoch's push: {waiting[0]}"
 
 
 def pushed_before(records: list[Record], item: str, epoch: int, repo: str, branch: str) -> list[str]:

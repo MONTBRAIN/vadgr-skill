@@ -13,6 +13,7 @@ import os
 import re
 import sys
 import tempfile
+from codecs import BOM_UTF16_BE, BOM_UTF16_LE
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,11 +30,14 @@ from commands.probes import run_tool  # noqa: E402
 from commands.view import LedgerView  # noqa: E402
 from gates.desk import Desk, Refused, Unjudged  # noqa: E402
 from ledger import gitcmd  # noqa: E402
+from scripts.check_style import is_captured_artifact  # noqa: E402
+from supervisor.scan import tailnet  # noqa: E402
 from supervisor.snapshot import Worktree  # noqa: E402
 from supervisor.worktrees import Registry  # noqa: E402
 
 _TIMEOUT_S, _SCRIPT_S = 600, 900
 _BASE = "refs/vadgr-work/base"
+_FILES = 100                                     # of one command, whose length Windows limits
 PUBLIC = {"vadgr", "vadgr-computer-use"}
 # The cells of each gate and repository, by the names of the cells, without the platform that some
 # of them end with. This and the registries below are plain literals, which the verifying job reads.
@@ -144,25 +148,35 @@ def changes_its_judge(changed: list[str], judges: set[str]) -> str | None:
     return hit
 
 
-def _own_script(name: str) -> Callable[[Context], str]:
+def _prose(c: Context) -> list[str]:
+    """The changed files that a person wrote. A picture has no words, and a capture stays as it was, in a private repository."""
+    public = c.worktree.repo in PUBLIC
+    return [n for n in c.changed() if (c.tree / n).is_file() and (public or not is_captured_artifact(Path(n))) and b"\0" not in (c.tree / n).read_bytes()]
+
+
+def _passes(c: Context, judge: Path, names: list[str], *first: str) -> None:
+    for at in range(0, len(names) or 1, _FILES):
+        code, said = script(judge, c.tree, *first, *names[at:at + _FILES])
+        if code != 0:
+            raise Refused(said)
+
+
+def _own_script(name: str, files: bool = False) -> Callable[[Context], str]:
     def gate(c: Context) -> str:
         judge = f"scripts/{name}.py"
         hit = changes_its_judge(c.changed(), judged_by(c.tree, judge))
         if hit is not None:
             raise Refused(f"the head changes {hit}, which judges it")
-        code, said = script(c.tree / judge, c.tree, "--git-range", f"{c.base}..{c.head}")
-        if code != 0:
-            raise Refused(said)
+        _passes(c, c.tree / judge, _prose(c) if files else [], "--git-range", f"{c.base}..{c.head}")
         return ""
     return gate
 
 
 def _style(c: Context) -> str:
     judge = c.home / "skill" / "scripts" / "check_style.py"
-    paths = [str(c.tree / n) for n in c.changed() if (c.tree / n).is_file()]
-    code, said = script(judge, c.tree, *paths) if paths else (0, "")
-    if code != 0:
-        raise Refused(said)
+    names = _prose(c)
+    if names:
+        _passes(c, judge, names)
     return ""
 
 
@@ -174,9 +188,31 @@ def _changelog(c: Context) -> str:
     return ""
 
 
+def held(*places: tuple[Path, str]) -> Callable[[str], bool]:
+    """Whether a commit of one of those clones holds that word."""
+    return lambda one: any(gitcmd.run(clone, "grep", "-q", "-w", "-F", "-e", one, commit, timeout=_TIMEOUT_S, check=False).returncode == 0
+                           for clone, commit in places)
+
+
+def _no_machine(c: Context) -> None:
+    """A machine of a tailnet is not named, in a private repository too, unless it was there before.
+    A private one may also quote what a product holds, as the output of its tests does."""
+    places = [(c.tree, c.base)]
+    if c.worktree.repo not in PUBLIC:
+        places += [(clone, _BASE) for clone in (c.home / "repos" / name for name in {name for _, name in CELL_GATES}) if clone.is_dir()]
+    texts = [(n, (c.tree / n).read_bytes()) for n in c.changed() if (c.tree / n).is_file()]
+    for name, data in [("a file name", "\n".join(n for n, _ in texts).encode()), *texts, ("a commit message", c.git("log", "--format=%B", f"{c.base}..{c.head}").encode())]:
+        if tailnet(data, held(*places)) is not None:
+            raise Refused(f"{name} names a machine of a tailnet: write <tailnet address>")
+
+
 def _public_text(c: Context) -> str:
+    _no_machine(c)
     if c.worktree.repo not in PUBLIC:
         return "a private repository"
+    wide = next((n for n in c.changed() if (c.tree / n).is_file() and (c.tree / n).read_bytes()[:2] in (BOM_UTF16_LE, BOM_UTF16_BE)), None)
+    if wide is not None:
+        raise Refused(f"{wide} is UTF-16, which no check reads: write UTF-8")
     name, in_header = "", False
     for line in c.git("diff", "--unified=0", "--no-color", "--no-renames", c.base, c.head).split("\n"):
         # A file's header lines come between "diff --git" and its first "@@"; after that a
@@ -315,7 +351,7 @@ def _negative_proof(c: Context) -> str:
 
 GATES: dict[str, Callable[[Context], str]] = {
     "suites": _cells("suites"), "lint": _cells("lint"), "format": _cells("format"),
-    "secrets": _own_script("check_no_secrets"), "attribution": _own_script("check_no_ai_attribution"),
+    "secrets": _own_script("check_no_secrets"), "attribution": _own_script("check_no_ai_attribution", files=True),
     "readme": _own_script("check_readme_touched"), "style": _style, "commits": _commits, "changelog": _changelog,
     "public-text": _public_text, "negative-proof": _negative_proof}
 

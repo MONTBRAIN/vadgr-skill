@@ -34,7 +34,7 @@ def is_login(name: str) -> bool:
     return bool(_LOGIN.match(name))
 
 
-def _checked(fields: dict) -> None:
+def checked(fields: dict) -> None:
     if not _REPO.match(fields["repo"]):
         raise ValueError(f"{fields['repo']!r} is not a repository")
     if "number" in fields and not _NUMBER.match(fields["number"]):
@@ -65,7 +65,7 @@ def _checked(fields: dict) -> None:
         raise ValueError(f"a host never writes the branch {branch!r}")
 
 
-def _object(tools, path: str, missing: bool = False) -> dict | None:
+def object_at(tools, path: str, missing: bool = False) -> dict | None:
     """None for a 404 that the caller takes for an absence."""
     answer = tools.api.get(path)
     if missing and answer.status == 404:
@@ -75,7 +75,7 @@ def _object(tools, path: str, missing: bool = False) -> dict | None:
     return answer.body
 
 
-def _text(obj: Any, *names: str) -> str:
+def text_of(obj: Any, *names: str) -> str:
     for name in names:
         obj = obj.get(name) if isinstance(obj, dict) else None
     if not isinstance(obj, str):
@@ -83,7 +83,7 @@ def _text(obj: Any, *names: str) -> str:
     return obj
 
 
-def _rows(tools, path: str):
+def rows(tools, path: str):
     """Every row of a list, page after page."""
     for page in range(1, _PAGES + 1):
         answer = tools.api.get(f"{path}{'&' if '?' in path else '?'}per_page={_PAGE}&page={page}")
@@ -131,45 +131,45 @@ def branch_repo(tools, repo: str) -> str:
 
 def _push_look(tools, f: dict) -> Found:
     repo = branch_repo(tools, f["repo"])
-    ref = _object(tools, f"repos/{repo}/git/ref/heads/{f['branch']}", missing=True)
+    ref = object_at(tools, f"repos/{repo}/git/ref/heads/{f['branch']}", missing=True)
     if ref is None:
         return _ABSENT
-    if _text(ref, "object", "sha") == f["commit"]:
+    if text_of(ref, "object", "sha") == f["commit"]:
         return _done(f["commit"])
     # The branch went on from this commit, or never had it.
-    compared = _object(tools, f"repos/{repo}/compare/{f['commit']}...{f['branch']}", missing=True)
+    compared = object_at(tools, f"repos/{repo}/compare/{f['commit']}...{f['branch']}", missing=True)
     if compared is None:
         return _ABSENT
-    return _done("the branch contains it") if _text(compared, "status") in ("ahead", "identical") else _ABSENT
+    return _done("the branch contains it") if text_of(compared, "status") in ("ahead", "identical") else _ABSENT
 
 
 def _delete_look(tools, f: dict) -> Found:
-    ref = _object(tools, f"repos/{branch_repo(tools, f['repo'])}/git/ref/heads/{f['branch']}", missing=True)
+    ref = object_at(tools, f"repos/{branch_repo(tools, f['repo'])}/git/ref/heads/{f['branch']}", missing=True)
     if ref is None:
         return _done("there is no such branch")
-    _text(ref, "object", "sha")
+    text_of(ref, "object", "sha")
     return _ABSENT
 
 
 def _open_look(tools, f: dict) -> Found:
-    for r in _rows(tools, f"repos/{f['repo']}/pulls?head={f['owner']}:{f['branch']}&state=all"):
-        if (_text(r, "base", "ref") == f["base"] and _text(r, "head", "ref") == f["branch"]
-                and _text(r, "head", "user", "login").lower() == f["owner"].lower()):
+    for r in rows(tools, f"repos/{f['repo']}/pulls?head={f['owner']}:{f['branch']}&state=all"):
+        if (text_of(r, "base", "ref") == f["base"] and text_of(r, "head", "ref") == f["branch"]
+                and text_of(r, "head", "user", "login").lower() == f["owner"].lower()):
             return _done(f"#{r.get('number')}")
     return _ABSENT
 
 
 def _edit_look(tools, f: dict) -> Found:
-    pull = _object(tools, f"repos/{f['repo']}/pulls/{f['number']}")
+    pull = object_at(tools, f"repos/{f['repo']}/pulls/{f['number']}")
     body = pull.get("body") or ""
     if not isinstance(body, str):
         raise Unreadable("the body is missing")
-    return _done() if _text(pull, "title") == f["title"] and _same(body, f["body"]) else _ABSENT
+    return _done() if text_of(pull, "title") == f["title"] and _same(body, f["body"]) else _ABSENT
 
 
 def _closed_look(what: str) -> Callable[[Any, dict], Found]:
     def look(tools, f: dict) -> Found:
-        return _done() if _text(_object(tools, f"repos/{f['repo']}/{what}/{f['number']}"), "state") == "closed" else _ABSENT
+        return _done() if text_of(object_at(tools, f"repos/{f['repo']}/{what}/{f['number']}"), "state") == "closed" else _ABSENT
     return look
 
 
@@ -179,8 +179,8 @@ def _said(f: dict) -> str:
 
 
 def _review_look(tools, f: dict) -> Found:
-    for r in _rows(tools, f"repos/{f['repo']}/pulls/{f['number']}/reviews"):
-        state, commit, body = _text(r, "state"), _text(r, "commit_id"), _text(r, "body")
+    for r in rows(tools, f"repos/{f['repo']}/pulls/{f['number']}/reviews"):
+        state, commit, body = text_of(r, "state"), text_of(r, "commit_id"), text_of(r, "body")
         if state == "COMMENTED" and commit == f["head"] and _same(body.rstrip(), _said(f)):
             return _done()
     return _ABSENT
@@ -189,7 +189,7 @@ def _review_look(tools, f: dict) -> Found:
 def _marker_look(name: str, path: Callable[[dict], str]) -> Callable[[Any, dict], Found]:
     def look(tools, f: dict) -> Found:
         wanted = _marker(name, f)
-        for r in _rows(tools, path(f)):
+        for r in rows(tools, path(f)):
             if "body" not in r:
                 raise Unreadable("a body is missing")
             if isinstance(r["body"], str) and r["body"].rstrip().endswith(f"\n{wanted}"):      # a quote of it has "> " before it
@@ -201,13 +201,13 @@ def _marker_look(name: str, path: Callable[[dict], str]) -> Callable[[Any, dict]
 def _kind(name: str, fields: tuple[str, ...], look, command) -> Kind:
     def safe_look(tools, f: dict) -> Found:
         try:
-            _checked(f)
+            checked(f)
             return look(tools, f)
         except (Unreadable, ValueError) as exc:
             return Found(UNKNOWN, str(exc))
 
     def safe_command(tools, f: dict) -> list[str]:
-        _checked(f)
+        checked(f)
         return command(tools, f)
 
     return Kind(name, fields, False, safe_look, safe_command)

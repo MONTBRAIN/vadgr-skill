@@ -14,6 +14,7 @@ import hashlib
 import json
 import sys
 from pathlib import Path
+from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -33,7 +34,7 @@ from obligations.owed import planned  # noqa: E402
 from oracle.plans import patch_named  # noqa: E402
 from oracle.read import PATCH_LOG  # noqa: E402
 from oracle.signals import logged_of  # noqa: E402
-from supervisor.scan import Scanner  # noqa: E402
+from supervisor.scan import Scanner, tailnet  # noqa: E402
 from supervisor.worktrees import Registry  # noqa: E402
 from verify import cells as rules  # noqa: E402
 from verify.cells import CLOSINGS  # noqa: E402,F401  read by callers
@@ -50,7 +51,7 @@ def conducts(desk: Desk) -> bool:
 
 # -- a result --------------------------------------------------------------------------
 
-def _evidence(folder: Path, scanner: Scanner, named: object) -> list[dict]:
+def _evidence(folder: Path, scanner: Scanner, named: object, known: Callable[[str], bool]) -> list[dict]:
     if not isinstance(named, list) or not all(isinstance(n, str) for n in named):
         raise Unjudged("the evidence is a list of files")
     kept, folder = [], folder.resolve()
@@ -65,6 +66,8 @@ def _evidence(folder: Path, scanner: Scanner, named: object) -> list[dict]:
         why = scanner.found(path.name, data)
         if why is not None:
             raise Unjudged(why)
+        if tailnet(data, known) is not None:
+            raise Unjudged(f"{path.name} names a machine of a tailnet: write <tailnet address>")
         kept.append({"name": place.as_posix(), "sha256": hashlib.sha256(data).hexdigest(), "blob": rules.blob(data)})
     same = carry.case_clash([one["name"] for one in kept])
     if same is not None:
@@ -72,7 +75,7 @@ def _evidence(folder: Path, scanner: Scanner, named: object) -> list[dict]:
     return kept
 
 
-def read_results(folder: Path, scanner: Scanner, ids: list[str], text: str) -> tuple[dict, str]:
+def read_results(folder: Path, scanner: Scanner, ids: list[str], text: str, known: Callable[[str], bool]) -> tuple[dict, str]:
     """Each cell of the part, and what the part is."""
     given = json.loads(text)
     if not isinstance(given, dict) or set(given) != set(ids):
@@ -82,7 +85,7 @@ def read_results(folder: Path, scanner: Scanner, ids: list[str], text: str) -> t
         if not isinstance(row, dict) or row.get("result") not in RESULTS or not isinstance(row.get("observed"), str) \
                 or not row["observed"].strip() or len(row["observed"]) > _OBSERVED:
             raise Unjudged(f"{name} does not say its result and what was observed")
-        evidence = _evidence(folder, scanner, row.get("evidence"))
+        evidence = _evidence(folder, scanner, row.get("evidence"), known)
         if row["result"] == "pass" and not evidence:
             raise Unjudged(f"{name} has no captured output, so it is not a pass")
         kept[name] = {"result": row["result"], "observed": row["observed"].strip(), "evidence": evidence}
@@ -115,9 +118,11 @@ class Cells:
             raise Unjudged(f"{platform} owes no Part {part}")
         ids = self.book.parts()[part]
         folder = self.desk.home / "evidence" / self.item.item
-        each, result = read_results(folder, Scanner(self.desk.home), ids, results.read_text(encoding="utf-8"))
+        each, result = read_results(folder, Scanner(self.desk.home), ids, results.read_text(encoding="utf-8"),
+                                    repo.held((self.c.tree, self.c.head)))
         names = [one["name"] for row in each.values() for one in row["evidence"]]
         if self.asked is not None and names:
+            self.desk.halted()
             carry.push(self.desk.config.store_url, self.desk.home / "carry.git", self.item.item, self.desk.host.host_id, part, folder, names)
         self.desk.append(("cell", {"item": self.item.item, "epoch": self.item.epoch, "platform": platform, "head": self.c.head,
                                    "qualified": self.qualified, "part": part, "cells": each, "result": result, "artifact": artifact,

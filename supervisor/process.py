@@ -45,6 +45,7 @@ from fleet.gone import Out  # noqa: E402
 from fleet.hand import Hand  # noqa: E402
 from fleet.judge import Judge  # noqa: E402
 from fleet.relay import Relay  # noqa: E402
+from fleet.sweep import Sweep  # noqa: E402
 from supervisor.oracle_reading import HostAnswers, Oracle  # noqa: E402
 from supervisor.oracle_reading import read as oracle_read  # noqa: E402
 from fleet.watch import Watch  # noqa: E402
@@ -159,7 +160,9 @@ class Teller:
     """A record and an issue of what is wrong. Of a condition that lasts there is one of each until its end, also
     after a restart: the same day finds the same issue again."""
 
-    def __init__(self, ledger: Ledger, runner: Runner | None, home_repo: str, now, owner: Callable[[], str] = lambda: NOBODY):
+    def __init__(self, ledger: Ledger, runner: Runner | None, home_repo: str, now, owner: Callable[[], str] = lambda: NOBODY,
+                 hidden: Callable[[str], str] = str):
+        self.hidden = hidden                             # a report must arrive, so it is not refused
         self._ledger, self._runner, self._home_repo, self._now, self._owner = ledger, runner, home_repo, now, owner
         self._lasting: dict[str, str] | None = None     # each condition with no end yet, and the day of its record
         self._untold: dict[str, str] = {}        # of those of one time: recorded, and no issue yet. A caller tries again
@@ -174,7 +177,7 @@ class Teller:
         return {*self._days(), *self._first}
 
     def __call__(self, condition: str, why: str, lasts: bool = False) -> None:
-        days = self._days() if lasts else self._untold
+        why, days = self.hidden(str(why)), self._days() if lasts else self._untold
         day = days.get(condition) or f"{self._now():%Y-%m-%d}"
         if lasts:
             day = self._first.setdefault(condition, day)
@@ -385,7 +388,7 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
             watch.stale_s, ends.interval_s = values["stale_limit_s"], values["reprobe_interval_s"]
             stuck.stuck_s, stuck.past_stuck_s = values["stuck_threshold_s"], values["supervisor_restart_past_stuck_s"]
             stuck.past_declared_s = values["supervisor_restart_past_declared_s"]
-            for chore in (fleet, relay, pin, result, binder, wake):
+            for chore in (fleet, relay, sweep, pin, result, binder, wake):
                 chore.interval_s = values["lease_renewal_interval_s"]
             result.window_s, alone.window_s = values["canary_window_s"], values["observer_takeover_window_s"]
             children.grace_s, children.longest_s = values["stuck_grace_s"], values["longest_declared_duration_s"]
@@ -404,7 +407,7 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
                 chores={"enabled": out.step, "control": lambda: "; ".join(view.control_problems()) or None,
                         **{f"expiry-{name.replace(' ', '-')}": ends.of(name) for name in expiry.NAMES}, "stuck": stuck.step, "snapshots": snapshots, "lease": led.step, "spend": spend.step, "launcher": marker_chore(home, record, raise_it), "pin": pin.step, "canary": result.step, "alone": alone.step, "binder": binder.step, "children": children.step,
                         "unlock": unlock_chore(home, lambda: machine.git_running(platform)),
-                        "fleet": fleet.step, "relay": relay.step, "oracle": oracle.step, "hosted": hosted.step, "wake": wake.step if config.home_repo else lambda: None, "bridge": bridge.step, "phone": phone, "phone-said": phone_says, "cannot": lambda: cannot.step(stamp.phase, ticked()),
+                        "fleet": fleet.step, "relay": relay.step, "sweep": sweep.step, "oracle": oracle.step, "hosted": hosted.step, "wake": wake.step if config.home_repo else lambda: None, "bridge": bridge.step, "phone": phone, "phone-said": phone_says, "cannot": lambda: cannot.step(stamp.phase, ticked()),
                         "ledger": lambda: _pending(ledger)},
                 failed_limit=values["failed_start_limit"], grace_s=values["stale_limit_s"], now=facts.now,
                 monotonic=time.monotonic, gate=pin.gate, limit=pin.limit, completed=pin.completed,
@@ -488,7 +491,9 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
         relay = Relay(ledger, judging, api, holds=led.holds, home_repo=config.home_repo,
                       interval_s=values["lease_renewal_interval_s"], monotonic=time.monotonic, date=lambda: github_time(api))
 
-        raise_it = Teller(ledger, runner, config.home_repo, facts.now, lambda: owner_of(judging))     # one for every cycle: it knows what it recorded
+        sweep = Sweep(judging, config.store_url, holds=led.holds, interval_s=values["lease_renewal_interval_s"], monotonic=time.monotonic)
+
+        raise_it = Teller(ledger, runner, config.home_repo, facts.now, lambda: owner_of(judging), Scanner(home).hidden)     # one for every cycle: it knows what it recorded
 
         ends = Expiring(ledger, lambda: expiry.read(api, run), now=facts.now, monotonic=time.monotonic,
                         interval_s=values["reprobe_interval_s"])
