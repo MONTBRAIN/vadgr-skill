@@ -73,6 +73,25 @@ class ScreenTests(unittest.TestCase):
         for later in (looked("", age_s=10), item("i1", "proving", age_s=10), rec("retirement", {"host": WIN, "reason": "r", "by": "owner"}, age_s=10)):
             self.assertFalse([l for l in screen(*rows, looked("phone"), later) if "NEEDS" in l], later.kind)
 
+    def test_an_approval_that_the_owner_owes_is_under_needs_you(self):
+        def asked(gate="owner-merge", age_s=50, head=HEAD, epoch=1, host_id=WIN, **more):
+            return rec("gate", {"item": "i1", "epoch": epoch, "gate": gate, "head": head, "result": "refused", "why": "w", **more}, host_id, age_s)
+        ready, waits = (*admitted(), assigned(), item("i1", "ready")), {"waits": ["o/vadgr#7", "o/docs#9"]}
+        out = screen(*ready, asked(**waits))
+        self.assertEqual(out[:2], ["NEEDS YOU: 1", "vadgr 0.4.9: approve vadgr#7, docs#9"])
+        designed = *admitted(), assigned(), item("i1", "designed")
+        self.assertEqual(screen(*designed, asked("owner-design", waits=["o/docs#3"]))[1], "vadgr 0.4.9: approve docs#3")
+        # Its pull request gets new heads, and the item keeps the one that it had when the design was written.
+        moved = asked("owner-design", waits=["o/docs#3"], head="b" * 40)
+        self.assertEqual(screen(*designed, moved)[1], "vadgr 0.4.9: approve docs#3")
+        for later in (asked("owner-design", head="b" * 40, age_s=10), item("i1", "implementing", age_s=10)):
+            self.assertFalse([l for l in screen(*designed, moved, later) if "NEEDS" in l], later.body)
+        self.assertFalse([l for l in screen(*designed, asked("owner-design", waits=["o/docs#3"], epoch=2)) if "NEEDS" in l])
+        for rows in ((asked(),), (asked(**waits), asked(age_s=10)), (asked(**waits, epoch=2),), (asked(**waits, head="b" * 40),),
+                     (asked(**waits, host_id=MAC),), (asked("ci", **waits),), (asked(waits="o/vadgr#7"),), (asked(waits=[5]),), (asked(waits=[]),),
+                     (asked(**waits), item("i1", "merged", age_s=10))):
+            self.assertFalse([l for l in screen(*ready, *rows) if "NEEDS" in l], [r.body for r in rows])
+
     def test_two_things_that_one_host_owes_of_one_item_are_one_line(self):
         out = screen(*admitted(), assigned(), item(), ask(LINUX, ("A",), platform="linux", definitions={"A": {"A1": "d"}}), ask(LINUX, (), "wsl-archive", "linux"))
         self.assertIn("owes: linux-01 1 cell, wsl-archive compu", out)

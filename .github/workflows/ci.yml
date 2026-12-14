@@ -3,7 +3,8 @@ name: ci
 # The skill's suites on Linux, Windows and macOS. Standard runners cost nothing on a
 # public repository; each job's timeout and the cancel below keep a stuck or replaced
 # run short. The slower runners run the suite in shards (tests/shard.py), each module in
-# exactly one shard, so every job ends well inside its timeout.
+# exactly one shard, so every job ends well inside its timeout. Linux has 45 minutes: it
+# needs about 21, and a slow runner was cut off at 30.
 on:
   pull_request:
   push:
@@ -23,7 +24,7 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            minutes: 30
+            minutes: 45
             shard: "1/1"
           - os: macos-latest
             minutes: 60

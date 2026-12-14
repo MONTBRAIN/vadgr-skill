@@ -57,6 +57,10 @@ def fork_of(desk: Desk, repo: str) -> str:
     return branch_repo(tools(desk.home, run_tool), repo)
 
 
+class NotApproved(Refused):
+    """Only the owner's approval is missing."""
+
+
 class Delivery:
     def __init__(self, desk: Desk, item: Item, head: str, number: str | None):
         self.desk, self.item, self.head, self.number, self.api = desk, item, head, number, api_of()
@@ -274,7 +278,8 @@ class Delivery:
         at = approval(listed(self.api, f"repos/{repo}/pulls/{self.number}/reviews?"), settings_of(self.desk.view)["owner"],
                       self.head)
         if at is None:
-            raise Refused(f"the owner has not approved {self.head[:12]} of #{self.number}")
+            self.more.setdefault("waits", []).append(f"{repo}#{self.number}")
+            raise NotApproved(f"the owner has not approved {self.head[:12]} of #{self.number}")
         if pull.get("merged") is True and (not isinstance(merged, str) or at > merged):
             raise Refused(f"#{self.number} merged before the owner approved it")
         return ""
@@ -290,7 +295,29 @@ class Delivery:
         why = self._b_iteration(self.pull() if patch_named(self.item.item) is not None else None)
         if why is not None:
             return why
-        return self._approved(self.item.repo, self.pull(), item_branch(self.item.phase, self.item.iteration, self.item.item))
+        branch, left = item_branch(self.item.phase, self.item.iteration, self.item.item), []
+        try:
+            why = self._approved(self.item.repo, self.pull(), branch)
+        except NotApproved as exc:
+            left.append(str(exc))
+        left += self._evidence(branch)
+        if left:
+            raise Refused("; ".join(left))
+        return why
+
+    def _evidence(self, branch: str) -> list[str]:
+        """The open evidence of the item that the owner has not approved. He sees both requests at once."""
+        rules, left = settings_of(self.desk.view), []
+        docs = rules["docs"]
+        try:
+            pulls = [(p["number"], p["head"]["sha"], p["head"]["ref"]) for p in listed(self.api, f"repos/{docs}/pulls?state=open&")]
+        except (KeyError, TypeError):
+            raise Unjudged(f"the open pull requests of {docs} cannot be read") from None
+        for number, sha, ref in pulls:
+            if ref == branch and approval(listed(self.api, f"repos/{docs}/pulls/{number}/reviews?"), rules["owner"], sha) is None:
+                self.more.setdefault("waits", []).append(f"{docs}#{number}")
+                left.append(f"the owner has not approved {sha[:12]} of #{number} in {docs}")
+        return left
 
     def clean(self) -> str:
         left = [w.key for w in Registry(self.desk.home).read() if w.item == self.item.item]
@@ -317,6 +344,8 @@ GATES: dict[str, Callable[[Delivery], str]] = {
     "clean-trees": Delivery.clean, "owner-design": Delivery.owner_design, "owner-merge": Delivery.owner_merge,
     "review": Delivery.review, "review-docs": Delivery.review_docs}
 
+ASKED_AGAIN = (*reviewed.GATES, "owner-design", "owner-merge")       # once a tick while they wait
+
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="gates/delivery.py")
@@ -338,7 +367,7 @@ def main(argv: list[str]) -> int:
         desk.mine(item.item, item.epoch)
         one = Delivery(desk, item, args.head, args.pr)
         got = desk.judged(item.item, item.epoch, args.gate, args.head, lambda: GATES[args.gate](one), lambda: one.more,
-                          now_text()[:10] if args.gate in reviewed.GATES else "")
+                          now_text()[:10] if args.gate in ASKED_AGAIN else "")
     except (Unjudged, Unreadable, ValueError, gitcmd.GitError, OSError) as exc:
         got = {"result": "error", "why": str(exc)}
     print(json.dumps(got))

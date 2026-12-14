@@ -244,7 +244,8 @@ def main(argv: list[str]) -> int:
         else:
             decide = {"own-cells": cells.own, "every-platform": cells.every, "closing-passes": cells.closing,
                       "evidence": lambda: cells.evidence(args.docs_key)}[args.what]
-            got = desk.judged(cells.item.item, cells.item.epoch, args.what, cells.c.head, decide)
+            got = desk.judged(cells.item.item, cells.item.epoch, args.what, cells.c.head, decide,
+                              lambda: {"qualified": cells.qualified})
     except (Unjudged, ValueError, KeyError, gitcmd.GitError, OSError) as exc:
         got = {"result": "error", "why": str(exc)}
     print(json.dumps(got))

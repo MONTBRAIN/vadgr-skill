@@ -60,10 +60,10 @@ def worker(mode: str, home: Path, branch: str, host: str) -> dict:
             kinds.append(step.kind)
         if r.may_act():
             may.append(time.time())
-        fencing = r.may_claim()
-        if mode == "observer" and fencing is not None:
+        place = r.may_claim()
+        if mode == "observer" and place is not None:
             claimable = time.time()
-            claimed = L.claim(ledger, fencing).value
+            claimed = L.claim(ledger, *place).value
             break
         if mode == "holder" and kinds[-1:] == ["watching"]:
             break

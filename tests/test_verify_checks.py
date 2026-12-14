@@ -4,6 +4,7 @@ import ast
 import hashlib
 import json
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -361,6 +362,19 @@ class ItemTests(unittest.TestCase):
         self.assertEqual(self.spies["evidence"].call_args.args[2], Q1)
         self.assertNotEqual(Q1, cells.qualified(ROWS))
 
+    def test_a_head_that_no_cell_was_run_on_takes_the_hash_that_its_gates_name(self):
+        """A commit that changes only runbooks or evidence has the same qualified tree, so no cell runs again."""
+        p = pull(repo=DOCS, head=OTHER)
+        older = cell_record(Q1, head=OTHER)
+        self.assertEqual(self.gates([item(), older, gate_record(Q1)], p=p, role="docs"), [])
+        self.assertEqual(self.spies["evidence"].call_args.args[2], Q1)
+        for more in (gate_record(Q2, head=OTHER), gate_record(Q2, name="y"), gate_record(None), replace(gate_record(Q2), opaque=True)):
+            self.assertEqual(self.gates([item(), older, gate_record(Q1), more], p=p, role="docs"), [], more.body)
+        for records in ([gate_record(Q1), gate_record(Q2)], [cell_record(Q1), gate_record(Q2)], [gate_record(None)], [gate_record(5)], [gate_record([Q1])],
+                        [cell_record([Q1])]):
+            got = self.gates([item(), *records], p=p, role="docs")
+            self.assertEqual([(g.gate, g.kind) for g in got], [("evidence", "unread")], [r.body for r in records])
+
     def test_no_hash_or_two_on_the_items_head_is_unread(self):
         p = pull(repo=DOCS, head=OTHER)
         for records in ([item()], [item(), cell_record(Q1, head=OTHER)], [item(), cell_record(Q1), cell_record(Q2)]):
@@ -384,6 +398,11 @@ def cell_record(q, head=HEAD, platform="windows", name="x"):
     body = {"item": name, "platform": platform, "head": head, "qualified": q, "part": "A", "result": "pass", "cells": {},
             "definitions": {}}
     return Record(id=f"c{q[:4]}{platform}", host="vadgr-win-01", kind="cell", at="2026-12-08T00:00:00Z", body=body)
+
+
+def gate_record(q, head=HEAD, name="x"):
+    body = {"item": name, "epoch": 1, "gate": "evidence", "head": head, "result": "pass", "why": "", **({} if q is None else {"qualified": q})}
+    return Record(id=f"g{str(q)[:4]}", host="vadgr-win-01", kind="gate", at="2026-12-08T00:00:00Z", body=body)
 
 
 def merged_row(ref="vadgr/4.2/x", sha=HEAD, merged="2026-12-08T03:00:00Z", login="vadgr-bot", state="closed", number=5):

@@ -60,7 +60,7 @@ def protected(context: Context, user_home: Path, connect: Callable[[Path], str |
     reasons += protections.check_agent(context.run)
     context.settings = settings
     if settings is not None:
-        reasons += protections.check_repositories(api, settings, account)
+        reasons += protections.check_repositories(api, settings, account, context.view.constants())
     return found(2, "credentials and protections", REFUSED, *reasons)
 
 

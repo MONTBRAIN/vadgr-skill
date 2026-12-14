@@ -277,7 +277,7 @@ class LeaseTests(TickCase):
     def test_a_silent_lease_is_claimed(self):
         other = self.joined(OTHER)
         L.claim(other, 1)
-        self.lease(claimable=2)
+        self.lease(claimable=[2, 0])
         got = self.call("begin")[1]
         self.assertEqual((got["claimed"], got["conductor"]), ("claimed", False))      # until its first renewal
         self.assertEqual(self.mine.lease().holder, HOST)
@@ -285,8 +285,21 @@ class LeaseTests(TickCase):
     def test_a_lease_that_moved_is_lost(self):
         other = self.joined(OTHER)
         L.claim(other, 1)
-        self.lease(claimable=1)
+        self.lease(claimable=[1, 0])
         self.assertEqual(self.call("begin")[1]["claimed"], "lost")
+
+    def test_a_lease_that_was_renewed_since_the_look_is_lost(self):
+        other = self.joined(OTHER)
+        L.claim(other, 1)
+        self.assertTrue(L.write_renewal(other))
+        other.push()
+        self.lease(claimable=[2, 0])
+        self.assertEqual(self.call("begin")[1]["claimed"], "lost")
+
+    def test_what_is_no_place_of_a_lease_claims_nothing(self):
+        for bad in (2, [2], [2, "0"], [True, 0], [2, 0, 0], "20", {"2": 0}):
+            self.lease(claimable=bad)
+            self.assertNotIn("claimed", self.call("begin")[1], bad)
 
     def test_nothing_is_claimed_without_a_reason(self):
         self.lease()
@@ -630,7 +643,7 @@ class LeadTests(RunCase):
             self.assertIsNone(self.shown()["claimable"])
         for _ in range(2):
             self.step(130)
-        self.assertEqual(self.shown()["claimable"], 2)
+        self.assertEqual(self.shown()["claimable"], [2, 0])
 
     def test_the_facts_are_the_sessions_own(self):
         f = self.lead.facts()

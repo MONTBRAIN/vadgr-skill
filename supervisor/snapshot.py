@@ -143,13 +143,16 @@ class Snapshots:
         if isinstance(last, dict) and last.get("slot") in (0, 1):
             return 1 - last["slot"]
         # With no such file, the store itself says which one is the newest.
-        refs = stored_refs(self._store, worktree, self._host, Path(worktree.path))
-        records = self._ledger.records(self._host)
-        found = newest(records, refs, worktree, self._host)
+        found, refs = self._newest(worktree)
         if found is None:
             return 0
         used = [name for name, commit in refs.items() if commit == found[0]]
         return 1 - int(used[0].rpartition("/")[2])
+
+    def _newest(self, worktree: Worktree) -> tuple[tuple[str, str] | None, dict[str, str]]:
+        """What a resume would take now, and the refs of the store."""
+        refs = stored_refs(self._store, worktree, self._host, Path(worktree.path))
+        return newest(self._ledger.records(self._host), refs, worktree, self._host), refs
 
     # -- what -------------------------------------------------------------------
 
@@ -167,6 +170,16 @@ class Snapshots:
         if taken is None:
             self._no_failure(worktree)
             return Outcome("nothing")
+        last, what = self._entry(worktree), {"parent": taken.parent, "tree": taken.tree}
+        if what.items() <= last.items():            # an item can wait for days
+            try:
+                found, _ = self._newest(worktree)
+            except gitcmd.GitError as exc:
+                self._tried(worktree, f"store {exc}")
+                return Outcome("store", str(exc))
+            if found is not None and found[0] == last["commit"]:        # and a resume would find it
+                self._keep(worktree, {"at": self._now().timestamp(), "slot": last["slot"], "commit": last["commit"], **what})
+                return Outcome("nothing")
         secret = self._scan(Path(worktree.path), taken.parent, taken.commit)
         if secret is not None:
             return Outcome("secret", secret)
@@ -188,7 +201,7 @@ class Snapshots:
             # time of the attempt is kept, so the next one waits for the interval.
             self._tried(worktree, f"{failed.kind} {failed.why}")
             return failed
-        self._keep(worktree, {"at": self._now().timestamp(), "slot": slot, "commit": taken.commit})
+        self._keep(worktree, {"at": self._now().timestamp(), "slot": slot, "commit": taken.commit, **what})
         return Outcome("stored", commit=taken.commit)
 
     def _store_after_record(self, worktree: Worktree, commit: str, name: str) -> Outcome | None:

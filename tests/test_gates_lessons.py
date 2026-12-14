@@ -9,6 +9,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
+from tests.fake_github import RECORDED
 from tests.support import git
 from tests.test_effects_run import REPO
 from tests.test_gates_plan import DOCS, TOKEN, PlanCase
@@ -16,9 +17,7 @@ from tests.test_gates_plan import DOCS, TOKEN, PlanCase
 from gates import lessons
 
 SETTINGS = {"schema": 1, "owner": "TheOwner", "docs": DOCS, "store": "ORG/store", "skill": "ORG/skill", "products": [REPO],
-            "recorded": {k: "2026-12-01" for k in ("bypass_actors", "collaborators", "members_cannot_create",
-                                                    "fork_workflows_read_only", "store_actions_off", "secretless_trusts",
-                                                    "tailnet_copy_rule", "tailnet_host_policy", "agent_login_connectors_off")}}
+            "recorded": {k: "2026-12-01" for k in RECORDED}}
 
 
 class LessonCase(PlanCase):

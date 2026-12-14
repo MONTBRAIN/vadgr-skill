@@ -240,7 +240,7 @@ def begin(s: Session) -> dict:
     if _plan_due(s, got["conductor"]):
         got["plan_due"] = True
     if claimable is not None:
-        got["claimed"] = L.claim(s.host.ledger, claimable).value
+        got["claimed"] = L.claim(s.host.ledger, *claimable).value
     view = LedgerView(s.host.ledger.clone, control_branch=s.config.control_branch)
     got["assignments"], names = _assignments(s, view), _charge(s, view, cut_off=True)
     _limit(s, got["assignments"])

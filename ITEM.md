@@ -157,7 +157,9 @@ but the next tick.
 ## `ready`, `merged`, `released`
 
 `owner-merge` of `delivery.py`, on the pull request and its head, is the owner's approving review
-in an A iteration, as `owner-design` is for the design. The verifying job merges and releases;
+in an A iteration, as `owner-design` is for the design. It also wants that review on the open evidence
+pull request of the item, and `status` shows the owner each one that waits, so run it once a tick. The pull
+request of the tracker needs the same review before it merges. The verifying job merges and releases;
 until it is built, an item stops at `ready`. `merged-upstream` and `released-upstream` of
 `delivery.py` read the merge and the release. No patch is released before its row is on the default
 branch of the documents, so keep its evidence pull request passing until that one merges too. Then

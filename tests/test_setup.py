@@ -9,7 +9,8 @@ from pathlib import Path
 from unittest import mock
 
 from tests.control_support import ControlCase
-from tests.fake_github import CEILING, SETTINGS, FakeGitHub, empty_home
+from tests.fake_github import CEILING, NAMED, SETTINGS, FakeGitHub, empty_home
+from tests.set_one import SET_ONE, full_constants
 
 from commands import identity, setup
 
@@ -28,6 +29,7 @@ class SetupCase(ControlCase):
     def protect(self):
         self.owner_writes("authority/ceiling.json", json.dumps(CEILING), "ceiling")
         self.owner_writes("authority/settings.json", json.dumps(SETTINGS), "settings")
+        self.owner_writes("constants.json", json.dumps(full_constants(repositories={**SET_ONE["repositories"], **NAMED})), "constants")
 
     def run_setup(self, *extra, platform="windows", hostname="M1") -> tuple[int, list[str]]:
         out = io.StringIO()

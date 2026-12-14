@@ -92,6 +92,10 @@ class RenewalCase(RemoteCase):
         return Renewal(ledger, HolderClock(SAFETY, clock), LeaseObserver(TAKEOVER, clock), interval_s=INTERVAL,
                        stuck_s=STUCK, monotonic=clock)
 
+    def now_of(self, host) -> tuple[int, int]:
+        lease = host.ledger.remote_lease()
+        return lease.fencing_number, lease.sequence
+
     def sequence(self) -> int:
         self.mac.ledger.fetch()
         return self.mac.ledger.remote_lease().sequence
@@ -232,15 +236,15 @@ class RoleTests(RenewalCase):
 
     def test_a_proven_host_claims_in_the_first_window_and_the_canary_in_the_second(self):
         self.silence(1, self.canary, self.mac)
-        self.assertEqual((self.canary.silent(), self.mac.may_claim(), self.canary.may_claim()), (1, 1, None))
+        self.assertEqual((self.canary.silent(), self.mac.may_claim(), self.canary.may_claim()), (1, self.now_of(self.mac), None))
         self.silence(1, self.canary)
-        self.assertEqual(self.canary.may_claim(), 1)
+        self.assertEqual(self.canary.may_claim(), self.now_of(self.canary))
 
     def test_alone_it_claims_its_own_again_and_renews_that_one(self):
         self.silence(1, self.win)
         self.assertIsNone(self.win.may_claim())
         self.silence(1, self.win)
-        self.assertEqual(self.win.may_claim(), 1)
+        self.assertEqual(self.win.may_claim(), self.now_of(self.win))
         self.assertIs(L.claim(self.win.ledger, 1), L.ClaimOutcome.CLAIMED)
         self.clock.now += INTERVAL
         self.assertEqual(self.win.step(MOVING).kind, "renewed")
@@ -263,10 +267,20 @@ class HandoverTests(RenewalCase):
             self.mac.step(IDLE)
         self.assertIsNone(self.mac.may_claim())     # 840 of the 900 seconds
         self.clock.now += TAKEOVER % INTERVAL
-        self.assertEqual(self.mac.may_claim(), 1)
+        self.assertEqual(self.mac.may_claim(), self.now_of(self.mac))
         # A look that is too old proves nothing any more.
         self.clock.now += 2 * INTERVAL + 1
         self.assertIsNone(self.mac.may_claim())
+
+    def test_a_renewal_that_another_git_of_this_host_fetched_is_no_silence(self):
+        for _ in range(TAKEOVER // INTERVAL + 2):
+            self.mac.step(IDLE)
+            self.clock.now += INTERVAL
+        seen = self.mac.may_claim()
+        self.win.step(MOVING)
+        self.mac.ledger.fetch()                      # a push of a session fetches, and the observer did not look
+        self.assertEqual((self.mac.may_claim(), self.now_of(self.mac)), (seen, (1, 1)))
+        self.assertIs(L.claim(self.mac.ledger, *seen), L.ClaimOutcome.LOST)
 
     def test_the_holder_itself_never_claims(self):
         # It looks all the time, it renews nothing, and a full window passes.
@@ -299,7 +313,7 @@ class HandoverTests(RenewalCase):
             claimed_from = second if claim is not None and claimed_from is None else claimed_from
         self.assertIsNotNone(claimed_from)
         self.assertGreater(claimed_from - acted_until, 300)
-        self.assertIs(L.claim(self.mac.ledger, self.mac.may_claim()), L.ClaimOutcome.CLAIMED)
+        self.assertIs(L.claim(self.mac.ledger, *self.mac.may_claim()), L.ClaimOutcome.CLAIMED)
 
     def test_an_unreachable_observer_never_counts_its_own_outage_as_silence(self):
         self.mac.step(IDLE)
@@ -316,7 +330,7 @@ class HandoverTests(RenewalCase):
         for _ in range(TAKEOVER // INTERVAL + 1):
             self.clock.now += INTERVAL
             self.mac.step(IDLE)
-        self.assertEqual(self.mac.may_claim(), 1)
+        self.assertEqual(self.mac.may_claim(), self.now_of(self.mac))
 
 
 if __name__ == "__main__":

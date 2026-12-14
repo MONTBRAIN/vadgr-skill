@@ -336,6 +336,11 @@ class EvidenceTests(GateCase):
         self.file_it({"w/a.txt": "windowsA1", "l/a.txt": "linuxA1", "w/b.txt": "windowsAW2", "l/b.txt": "linuxAW2"})
         self.assertEqual(self.evidence()["result"], "pass", self.evidence())
 
+    def test_the_record_of_the_gate_names_the_qualified_tree_of_its_head(self):
+        self.evidence()
+        said = [r.body for r in self.mine.records(HOST) if r.kind == "gate"][-1]
+        self.assertEqual((said["gate"], said["head"], said["qualified"]), ("evidence", self.head, heads.qualified(self.path, self.head)))
+
     def test_the_evidence_of_a_patch_needs_its_row_of_the_log(self):
         self.file_it({"w/a.txt": "windowsA1", "l/a.txt": "linuxA1", "w/b.txt": "windowsAW2", "l/b.txt": "linuxAW2"})
         with mock.patch.object(cells, "patch_named", lambda item: ("vadgr", "0.4.13")):

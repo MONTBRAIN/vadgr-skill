@@ -174,7 +174,10 @@ class CheckTests(CheckCase):
                 held = path.read_bytes()
                 path.unlink() if text is None else path.write_text(text, encoding="utf-8")
                 self.publish()
-                self.only(7, "refused", "constants.json on the control branch is missing or not valid")
+                steps = self.check()[1]
+                self.assertEqual({n: state for n, (state, _) in steps.items() if state != "pass"}, {2: "refused", 7: "refused"})
+                self.assertIn("nobody knows what only the owner may change", steps[2][1][0])
+                self.assertIn("constants.json on the control branch is missing or not valid", steps[7][1][0])
                 path.write_bytes(held)
                 self.publish()
         self.assertEqual(self.check()[0], 0)
