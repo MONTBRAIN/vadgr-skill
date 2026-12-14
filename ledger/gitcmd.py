@@ -48,7 +48,7 @@ def _end_tree(proc: subprocess.Popen) -> None:
     else:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):     # a Mac says the second of a group that has ended
             pass
     proc.kill()
 

@@ -9,6 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests.test_verify_parts import BOOK as PARTS
+
 from verify.cells import blob
 from verify.closure import File
 from verify.compare import compare, lines, main
@@ -188,6 +190,14 @@ class WorkflowLossTests(unittest.TestCase):
         self.assertEqual(self.lost(more), [])
         self.assertEqual([x for x in run({".github/workflows/new.yml": CI_TEXT}).lost if x[0] == "workflow"], [])
 
+    def test_a_workflow_named_in_capitals_is_read_as_one(self):
+        # Whether GitHub runs it is not known, so it keeps the rules of one that does run.
+        wide = CI_TEXT.replace("  contents: read\n", "  contents: write\n")
+        self.assertNotEqual(wide, CI_TEXT)
+        for name in ("new.yml", "NEW.YML", "new.Yaml"):
+            path = f".github/workflows/{name}"
+            self.assertTrue([why for at, why in run({path: wide}).refused if at == path], name)
+
     def test_a_differing_workflow_whose_base_the_subset_refuses_is_the_owners(self):
         base = changed(TREE, **{CI: CI_TEXT + "  bad: [\n"})
         got = run({CI: CI_TEXT}, base=base)
@@ -290,6 +300,22 @@ class RunbookTests(unittest.TestCase):
         self.assertIn(["cell", BOOK, "A1", 1], got.lost)
         got = run({BOOK: RUNBOOK}, base=changed(TREE, **{BOOK: RUNBOOK + "```\n"}))
         self.assertIn([BOOK, "base: a code fence does not close"], got.owner)
+
+    def test_a_cell_of_the_gates_that_is_there_twice_is_refused(self):
+        old = PARTS[PARTS.index("| # | Pre"):PARTS.index("Measured:")]
+        head = PARTS.replace("it is there", "anything at all").replace("## Part A: the install", old + "## Part A: the install")
+        got = run({BOOK: head}, base=changed(TREE, **{BOOK: PARTS}))
+        self.assertIn([BOOK, "cell A1 is there 2 times, and was there 1"], got.refused)
+
+    def test_the_repair_of_a_runbook_that_the_gates_could_not_read_is_the_owners(self):
+        """What its cells owed before is not known, so the change could take any of it away."""
+        broken = PARTS + "\n| a | b |\nno table\n"
+        of = lambda got: [why for path, why in got.owner if path == BOOK]
+        got = of(run({BOOK: PARTS}, base=changed(TREE, **{BOOK: broken})))
+        self.assertEqual((len(got), got[0].startswith("base: ")), (1, True), got)
+        self.assertEqual(of(run({BOOK: broken + "more\n"}, base=changed(TREE, **{BOOK: broken}))), [])
+        self.assertEqual(of(run({BOOK: PARTS + "more\n"}, base=changed(TREE, **{BOOK: PARTS}))), [])
+        self.assertEqual(of(run({BOOK: PARTS}, base={path: text for path, text in TREE.items() if path != BOOK})), [])
 
     def test_a_path_that_is_no_runbook_is_not_read(self):
         self.assertEqual(self.lost({"E2E/notes.md": "x", "E2E/1.0/e2e.md": RUNBOOK}), [])

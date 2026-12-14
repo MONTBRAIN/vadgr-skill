@@ -5,12 +5,10 @@ patterns over the text, the workflow enumerator and the closure over one tree, p
 copies of the real trees, the merged history, and the command over real manifests. Nothing is
 written on GitHub.
 
-    python tests/e2e_compare.py --evidence <dir> --fixture <file> [--cache <dir>] [--skill-at <commit>]
+    python tests/e2e_compare.py --evidence <dir> --constants <file> [--cache <dir>] [--skill-at <commit>]
         [--history <n>]
 
-`--fixture` is a JSON file that states the owner's constants which name documents and file lists:
-`policy_documents`, `decision_register`, `plan` and `workflow_migration`. `--cache` keeps the fetched
-files by their git object id. `--skill-at` reads this repository's tip at a commit of this checkout,
+`--constants` is the owner's `constants.json`. `--cache` keeps the fetched files by their git object id. `--skill-at` reads this repository's tip at a commit of this checkout,
 through git, in place of its default branch on GitHub. `--history` is the number of merged pull
 requests read for each repository, 20 unless given.
 """
@@ -36,7 +34,7 @@ sys.path.insert(0, str(SKILL))
 from commands.clones import remove_tree  # noqa: E402
 from oracle.answers import PAGE, PAGES  # noqa: E402
 from oracle.plans import _IN_PHASE, iterations, rows  # noqa: E402
-from tests.e2e_closure import ACTIONS, EXPRESSIONS, _git_blob  # noqa: E402
+from tests.e2e_closure import _git_blob  # noqa: E402
 from tests.pair_world import head  # noqa: E402
 from verify import runbooks  # noqa: E402
 from verify.cells import blob  # noqa: E402
@@ -54,7 +52,6 @@ NAMES = ["vadgr", "vadgr-computer-use", "vadgr-mobile", "vadgr-docs", "vadgr-ski
 PRODUCTS = ["vadgr", "vadgr-computer-use", "vadgr-mobile"]
 DOCS, SKILL_REPO = "vadgr-docs", "vadgr-skill"
 FOLDER = ".github/workflows/"
-PIN = "3.12"
 LOGIN = "owner"
 # What the real runbooks are known to hold.
 NO_CELL = {("vadgr-computer-use", v) for v in ("0.4.0", "0.4.1", "0.5.0", "0.6.0", "0.6.1", "0.7.0")}
@@ -260,7 +257,7 @@ def _version(tag: str):
     return tuple(int(x) for x in m.groups()) if m else None
 
 
-def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None, history: int) -> int:
+def main(evidence: Path, constants: dict, cache: Path | None, skill_at: str | None, history: int) -> int:
     commit, dirty = head()
     run_id = "compare-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out = evidence / run_id
@@ -418,12 +415,6 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
         return ".".join(map(str, max(found))) if found else None
     budget: dict = {}
     try:
-        pins = {a: gh(f"repos/{a}/commits/HEAD")["sha"] for a in ACTIONS}
-        constants = {"expression_allow": EXPRESSIONS, "action_allow": pins, "set_two_environments": [],
-                     "set_one_workflows": {n: [f"{FOLDER}secret-scan.yml"] for n in NAMES},
-                     "set_one_code": {SKILL_REPO: ["verify/", "oracle/"]}, "python": PIN,
-                     "script_tools": [], "script_modules": [], "script_expressions": [], "script_env": [],
-                     "repositories": repositories, "gate_repository": SKILL_REPO, **fixture}
         plans_path, progress_path = constants["plan"]["plans"], constants["plan"]["progress"]
         rules = Rules.of(constants)
         trees: dict = {}
@@ -950,13 +941,9 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--evidence", type=Path, required=True)
-    parser.add_argument("--fixture", type=Path, required=True, help="the owner's constants that name documents")
+    parser.add_argument("--constants", type=Path, required=True, help="the owner's constants.json")
     parser.add_argument("--cache", type=Path)
     parser.add_argument("--skill-at", help="read this repository's tip at a commit of this checkout")
     parser.add_argument("--history", type=int, default=20)
     args = parser.parse_args()
-    owner = json.loads(args.fixture.read_bytes().decode("utf-8"))
-    missing = {"policy_documents", "decision_register", "plan", "workflow_migration"} - set(owner)
-    if missing:
-        sys.exit(f"the fixture lacks {sorted(missing)}")
-    sys.exit(main(args.evidence, owner, args.cache, args.skill_at, args.history))
+    sys.exit(main(args.evidence, json.loads(args.constants.read_text(encoding="utf-8")), args.cache, args.skill_at, args.history))

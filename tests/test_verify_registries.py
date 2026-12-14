@@ -417,6 +417,13 @@ class RegistryTests(unittest.TestCase):
             with self.subTest(extra=extra):
                 self.refused(ITEMS, ITEMS_TEXT + extra, "REQUIRED.")
 
+    def test_a_read_method_that_is_not_called_at_once_is_refused(self):
+        # A method holds its registry, so what reads it can also reach what changes it.
+        for extra in ("REQUIRED.get.__self__.clear()\n", "held = REQUIRED.get\nheld.__self__.clear()\n", "print(REQUIRED.items)\n"):
+            with self.subTest(extra=extra):
+                self.refused(ITEMS, ITEMS_TEXT + extra, "REQUIRED.")
+        self.assertTrue(derive(ITEMS, ITEMS_TEXT + "x = list(REQUIRED.items())\n"))
+
     def test_a_subscript_of_a_read_of_re_changed_is_refused(self):
         for extra in ("re.Pattern[0] = 1\n", 'del re.Match["x"]\n'):
             with self.subTest(extra=extra):

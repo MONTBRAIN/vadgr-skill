@@ -289,6 +289,7 @@ def main(argv: list[str]) -> int:
     how.add_argument("--readmit", action="store_true")
     how.add_argument("--check", action="store_true", help="verify this host and change nothing")
     args = parser.parse_args(argv)
+    args.home = args.home.expanduser().resolve()        # one path for the units and the hook, that others read from elsewhere
     view = LedgerView(args.clone, control_branch=args.control_branch)
     try:
         view.refresh_control()

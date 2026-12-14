@@ -179,7 +179,15 @@ class SetOneTests(unittest.TestCase, Refusals):
         self.has(job(["- run: x", "  shell: ${{ github.head_ref }}"]), "jobs.j.steps[0].shell", "github.head_ref")
         self.has(job(["- uses: ./act", "  with:", "    script: ${{ github.head_ref }}"]), "jobs.j.steps[0].with.script", "github.head_ref")
 
+    def test_many_open_expressions_are_read_in_a_moment(self):
+        import time
+        start = time.monotonic()
+        self.has(job(["- run: echo " + "${{" * 100_000]), "jobs.j.steps[0].run", "does not close")
+        self.has(job(["- run: echo " + "${{x}}" * 100_000]), "jobs.j.steps[0].run", "expression x")
+        self.assertLess(time.monotonic() - start, 5)
+
     def test_an_expression_that_does_not_close(self):
+        self.has(job(["- run: echo ${{ ${{ github.run_id }}"]), "jobs.j.steps[0].run", "does not close")
         self.has(job(["- run: echo ${{ github.run_id"]), "jobs.j.steps[0].run", "does not close")
 
     def test_two_names_in_one_expression(self):

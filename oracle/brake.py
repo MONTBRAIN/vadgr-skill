@@ -31,16 +31,17 @@ def _iso(seconds: float) -> str:
 
 def brake(defects: list[Defect], now: str, freeze: int, soak_s: float) -> Brake:
     on, tripped, minors, last = False, None, set(), 0.0
-    seen: list[Defect] = []
-    for one in sorted((d for d in defects if d.at <= now), key=lambda d: (d.at, d.key)):
-        t = _seconds(one.at)
+    seen: list[tuple[float, Defect]] = []
+    # A message may name any older commit, so a new revert can join a defect long over: it is an event now.
+    for at, _, one in sorted(((at, d.key, d) for d in defects for at in d.times if at <= now), key=lambda e: e[:2]):
+        t = _seconds(at)
         if on and t - last > soak_s:
             on, tripped, minors = False, None, set()
-        seen.append(one)
-        window = [d for d in seen if t - _seconds(d.at) <= soak_s]
+        seen.append((t, one))
+        window = {d for when, d in seen if t - when <= soak_s}
         if sum(d.weight for d in window) >= freeze:
             if not on:
-                on, tripped = True, one.at
+                on, tripped = True, at
             minors |= {(d.repo, m) for d in window for m in d.minors if m}
         last = t
     if not on or _seconds(now) - last > soak_s:

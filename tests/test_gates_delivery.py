@@ -38,10 +38,12 @@ PROGRESS = """# Progress
 class TableTests(unittest.TestCase):
     def test_what_it_decides(self):
         self.assertEqual(set(delivery.GATES), {"ci", "merged-upstream", "released-upstream", "tracker", "clean-trees",
-                                               "owner-design", "owner-merge", "review", "review-docs"})
+                                               "owner-design", "owner-merge", "review", "review-docs", "decided",
+                                               "decided-docs"})
         every = {n for names in REQUIRED.values() for n in names}
-        # Nothing is reviewed under a low ceiling, so no move may ask for the review check.
-        self.assertEqual(set(delivery.GATES) - every, {"review", "review-docs"})
+        # Nothing is reviewed under a low ceiling, so no move may ask for the review check. And the verifying
+        # job wants the item ready first, so no move may ask for its decision.
+        self.assertEqual(set(delivery.GATES) - every, {"review", "review-docs", "decided", "decided-docs"})
 
 
 class DeliveryCase(PlanCase):

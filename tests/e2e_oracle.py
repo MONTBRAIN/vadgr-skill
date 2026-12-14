@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -350,13 +351,14 @@ def _brake_by_hand(found, now: str) -> dict:
     def t(s):
         return datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
     soak = timedelta(seconds=SOAK)
-    up_to = sorted((d for d in found if d.at <= now), key=lambda d: (d.at, d.key))
+    up_to = sorted((replace(d, at=at, times=()) for d in found for at in d.times if at <= now), key=lambda d: (d.at, d.key))
     off = {"state": "off", "tripped_at": None, "lifts_after": None, "minors": ()}
     if not up_to or t(now) - t(up_to[-1].at) > soak:
         return off
 
     def window(i: int) -> list:
-        return [e for e in up_to[:i + 1] if t(up_to[i].at) - t(e.at) <= soak]
+        near = [e for e in up_to[:i + 1] if t(up_to[i].at) - t(e.at) <= soak]
+        return list({(e.repo, e.key): e for e in near}.values())          # a defect counts once, at any of its signals
 
     def trips(i: int) -> bool:
         return sum(e.weight for e in window(i)) >= FREEZE

@@ -67,9 +67,24 @@ class DefectTests(unittest.TestCase):
         twin = sig("revert", "0.7.8", "2027-01-02T00:00:00Z", {"c1", "r1"}, "revert:c1", repo="vadgr-mobile")
         self.assertEqual(len(defects([REVERT, twin])), 2)
 
+    def test_a_patch_that_a_defect_took_hides_no_patch_of_another_repository(self):
+        twin = sig("patch", "0.7.9", "2027-01-03T00:00:00Z", {"z"}, "patch:v0.7.9", repo="vadgr-mobile")
+        found = defects([REVERT, PATCH, twin])
+        self.assertEqual([(d.repo, d.key) for d in found], [("vadgr", "revert:c1"), ("vadgr-mobile", "patch:v0.7.9")])
+
+    def test_a_new_signal_of_an_old_defect_is_an_event_now(self):
+        # A message may name any older commit, so a new revert could else take the time of a defect long over.
+        late = sig("revert", "0.7.8", "2027-03-01T00:00:00Z", {"r1", "c9"}, "revert:c9")
+        (one,) = defects([FIX, late])
+        self.assertEqual((one.key, one.at, one.times, one.weight), ("quiet-fix:r1", FIX.at, (FIX.at, late.at), 2))
+
+    def test_the_patch_of_a_defect_moves_neither_its_time_nor_its_key(self):
+        (one,) = defects([FIX, REVERT, PATCH])
+        self.assertEqual((one.key, one.at, one.times), ("quiet-fix:r1", FIX.at, (FIX.at, REVERT.at)))
+
     def test_a_lone_patch_is_one_defect_with_its_own_minor(self):
         (one,) = defects([PATCH])
-        self.assertEqual((one.key, one.minors, one.weight, one.at), ("patch:v0.7.9", ("0.7.9",), 1, PATCH.at))
+        self.assertEqual((one.key, one.minors, one.weight, one.at, one.times), ("patch:v0.7.9", ("0.7.9",), 1, PATCH.at, (PATCH.at,)))
 
     def test_a_defect_that_gains_an_earlier_signal_changes_key(self):
         self.assertEqual(defects([REVERT])[0].key, "revert:c1")

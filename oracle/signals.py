@@ -15,7 +15,8 @@ from oracle.plans import RULING, Iteration, patch_named
 
 START = RULING
 _EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-_VERSION = re.compile(r"\Av(\d+)\.(\d+)\.(\d+)\Z")
+_N = r"(0|[1-9][0-9]*)"
+_VERSION = re.compile(rf"\Av{_N}\.{_N}\.{_N}\Z")       # the tags that the job's own requests ask about
 _NUMBER = re.compile(r"\A(\d+)\.(\d+)\.(\d+)\Z")
 _REVERTS = re.compile(r"This reverts commit ([0-9a-f]{7,40})\b")
 _BUTTON = re.compile(r"Reverts ([\w.-]+/[\w.-]+)#(\d+)\b")
@@ -397,17 +398,18 @@ def quiet(repo: Repo, line: Line, times, minors: list[Minor], pulls: Pulls) -> l
 
 
 def failed(repo: Repo, line: Line, all_runs: list[dict], answers: Answers) -> list[Signal]:
-    """The verdict of each line commit is its first run that was not cancelled or skipped, as its
-    first attempt ended; a run not completed is no verdict yet."""
-    first: dict[str, dict] = {}
+    """The verdict of each line commit, on each architecture, is its first run that was not cancelled or
+    skipped, as its first attempt ended; a run not completed is no verdict yet. A run's title says its
+    architecture."""
+    first: dict[tuple[str, str], dict] = {}
     for r in sorted(all_runs, key=lambda r: int(r.get("run_number") or 0)):
         sha = str(r.get("head_sha"))
         if r.get("path") != _CANDIDATE or r.get("conclusion") in ("cancelled", "skipped"):
             continue
-        if sha in line.index and sha not in first:
-            first[sha] = r
+        if sha in line.index:
+            first.setdefault((sha, str(r.get("display_title"))), r)
     found = []
-    for sha, r in first.items():
+    for (sha, _), r in first.items():
         if r.get("status") != "completed":
             continue
         if int(r.get("run_attempt") or 1) > 1:

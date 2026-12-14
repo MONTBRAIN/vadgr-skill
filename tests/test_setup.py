@@ -59,6 +59,19 @@ class SetupTests(SetupCase):
         self.assertEqual(self.log()["host_id"], "vadgr-win-01")
         self.assertIn("1 identity pass", out)
 
+    def test_a_home_given_from_the_folder_it_is_run_in_is_one_path_for_every_step(self):
+        # What setup writes, the units and the hook, is read later from another folder.
+        self.any_clone("skill")
+        back = os.getcwd()
+        os.chdir(self.tmp)
+        try:
+            with mock.patch.object(setup.check, "check", return_value=[]) as asked, mock.patch.object(setup, "_said", return_value=0):
+                self.home = Path("vadgr-home")
+                self.assertEqual(self.run_setup("--check")[0], 0)
+        finally:
+            os.chdir(back)
+        self.assertEqual(asked.call_args.args[0].home, (self.tmp / "vadgr-home").resolve())
+
     def test_it_needs_no_ledger_branch(self):
         self.protect()
         self.assertEqual(self.run_setup()[0], 1)

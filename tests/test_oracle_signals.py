@@ -265,6 +265,14 @@ class LineTests(CloneCase):
             line.resolve(first[:8])
 
 
+class VersionTagTests(CloneCase):
+    def test_only_a_tag_that_the_job_asks_about_too_is_a_version(self):
+        self.c.commit({"src/a.rs": "1"})
+        for name in ("v0.7.8", "v01.2.3", "v1.02.3", "v1.2.03", "v1.2.\u0663"):
+            self.c.tag(name)
+        self.assertEqual([name for _, name, _ in self.line().versions()], ["v0.7.8"])
+
+
 class RevertTests(CloneCase):
     def test_a_full_and_an_abbreviated_id_count_and_the_minor_shipped_the_reverted_commit(self):
         bad = self.c.commit({"src/a.rs": "1"})
@@ -537,6 +545,13 @@ class FailedTests(CloneCase):
         self.api.answers[f"repos/{FULL}/actions/runs/1/attempts/1"] = {"id": 1, "conclusion": "failure", "status": "completed",
                                                                      "created_at": "2026-12-08T00:00:00Z"}
         self.assertEqual(self.found([run(1, self.merge, None, "2026-12-08T00:00:00Z", status="in_progress", attempt=2)]), [])
+
+    def test_each_architecture_has_its_own_first_run(self):
+        x64, arm = ({**run(n, self.merge, said, "2026-12-08T00:00:00Z"), "display_title": f"candidate {self.merge} {on}"}
+                    for n, said, on in ((1, "success", "x64"), (2, "failure", "arm64")))
+        self.assertEqual([s.source for s in self.found([x64, arm])], ["failed-gate:2"])
+        again = {**run(3, self.merge, "success", "2026-12-08T02:00:00Z"), "display_title": arm["display_title"]}
+        self.assertEqual([s.source for s in self.found([x64, arm, again])], ["failed-gate:2"])
 
     def test_the_first_run_is_by_run_number(self):
         self.assertEqual(self.found([run(2, self.merge, "failure", "2026-12-08T01:00:00Z"), run(1, self.merge, "success", "2026-12-08T00:00:00Z")]), [])

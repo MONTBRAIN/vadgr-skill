@@ -18,7 +18,7 @@ SET_TWO_TRIGGERS = frozenset({"push", "pull_request", "schedule", "workflow_disp
 LEVELS = frozenset({"read", "write", "none"})
 ALLS = frozenset({"read-all", "write-all"})
 COMMIT = re.compile(r"[0-9a-f]{40}")
-EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
+FOLDER = ".github/workflows/"
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 JDK_FILE = ("jdkfile", "jdk-file")
@@ -279,9 +279,17 @@ def _set_two(doc: dict, events, jobs: dict, rules: Rules) -> list:
     return out
 
 
+def is_workflow(path: str) -> bool:
+    """Whether a file has the rules of a workflow. Whether GitHub runs one named in capitals is not known, so it has."""
+    return path.startswith(FOLDER) and path.lower().endswith((".yml", ".yaml"))
+
+
 def _expressions(text: str, key: str, rules: Rules) -> list:
-    out = []
-    found = EXPRESSION.findall(text)
+    # No pattern: it would read to the end of the text again for each one that does not close.
+    out, found, at = [], [], 0
+    while (start := text.find("${{", at)) >= 0 and (end := text.find("}}", start + 3)) >= 0:
+        found.append(text[start + 3:end])
+        at = end + 2
     for inner in found:
         if inner.strip() not in rules.expressions:
             out.append(f"{key}: expression {inner.strip()} is not on the allow-list")
@@ -487,7 +495,7 @@ def _folder(root: Path) -> dict:
     folder = root / ".github" / "workflows"
     if not folder.is_dir():
         return {}
-    return {f".github/workflows/{f.name}": f.read_bytes() for f in sorted(folder.iterdir()) if f.is_file() and f.suffix in (".yml", ".yaml")}
+    return {FOLDER + f.name: f.read_bytes() for f in sorted(folder.iterdir()) if f.is_file() and is_workflow(FOLDER + f.name)}
 
 
 def main(argv=None) -> int:

@@ -87,6 +87,15 @@ class TableTests(unittest.TestCase):
         self.assertEqual(self.read("\t| a |", "\t|---|", "\t| x |"), [])
 
 
+class WidthTests(unittest.TestCase):
+    def test_a_header_wider_than_any_real_one_is_refused(self):
+        def wide(n):
+            return ["|" + "a|" * n, "|" + "-|" * n] + ["|"] * 3
+        self.assertEqual(len(tables(wide(64), [False] * 5)[0].header), 64)
+        with self.assertRaisesRegex(Unreadable, "line 1: a table of 65 columns"):
+            tables(wide(65), [False] * 5)
+
+
 class KeptTests(unittest.TestCase):
     def test_lines_added_anywhere_lose_nothing(self):
         self.assertIsNone(kept(["a", "b", "c"], ["new", "a", "b", "more", "c", "end"]))

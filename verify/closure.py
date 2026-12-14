@@ -18,7 +18,7 @@ from verify.cells import blob
 from verify.owners import PLACES, Owners, matches
 from verify.record import NotFetched
 from verify.workflow_yaml import Refused, load
-from verify.workflows import Rules, tree as workflow_tree, with_key
+from verify.workflows import Rules, is_workflow, tree as workflow_tree, with_key
 
 ROOT = "root"
 _LINK, _SUBMODULE, EXECUTABLE = "120000", "160000", "100755"
@@ -444,6 +444,9 @@ class _Walk:
             if "\\" in path:
                 unread.append((path, "a name with a backslash, which a Windows runner reads as a folder"))
                 continue
+            if "__pycache__" in path.lower().split("/"):
+                unread.append((path, "a folder of compiled Python, which Python may run in place of a source"))
+                continue
             if any(len(name.encode("utf-8")) > _LONGEST_FILE_NAME for name in path.split("/")):
                 unread.append((path, f"a name longer than {_LONGEST_FILE_NAME} bytes, which no runner holds"))
                 continue
@@ -597,6 +600,8 @@ class _Walk:
             for key in env:
                 if str(key) not in self.allow.env:
                     self.refuse(path, f"{at}env {key}: a name script_env does not name, dynamic")
+        elif env is not None:
+            self.refuse(path, f"{at}env: not a list of names, dynamic")
 
     def folder(self, path: str, value, at: str = "") -> str | None:
         if value is None:
@@ -1112,7 +1117,9 @@ class _Walk:
         if found and found[0] == "package":
             main = found[1] + "/__main__.py"
             if main in self.files:
-                if self.join(main, label):
+                if self.candidates(found[1], "__main__") != [main]:
+                    self.refuse(label, f"-m {name}: ambiguous, more than one __main__")
+                elif self.join(main, label):
                     self._queue.append(("python", main, places))
             else:
                 self.refuse(label, f"-m {name}: a package with no __main__.py")
@@ -1146,6 +1153,9 @@ class _Walk:
             init = cand + "/__init__.py"
             if init not in self.files:
                 self.refuse(label, f"{name}: a namespace package, refused")
+                return None
+            if self.candidates(cand, "__init__") != [init]:
+                self.refuse(label, f"{name}: ambiguous, more than one __init__")
                 return None
             if self.join(init, label):
                 self._queue.append(("python", init, self._places))
@@ -1520,9 +1530,8 @@ def check(repo: str, head: dict, base: dict, constants: dict, login: str, errors
     """What the command prints, as values: the head's closure and every refusal of either side, the
     base's code owners errors among them. Another command reads a side with exactly these rules."""
     pin, rules, allow, code = _settings(constants, repo)
-    folder = ".github/workflows/"
-    texts = {p: bytes_of(head, p) for p in head if p.startswith(folder) and p.endswith((".yml", ".yaml"))}
-    bases = {p: bytes_of(base, p) for p in base if p.startswith(folder) and p.endswith((".yml", ".yaml"))}
+    texts = {p: bytes_of(head, p) for p in head if is_workflow(p)}
+    bases = {p: bytes_of(base, p) for p in base if is_workflow(p)}
     workflows = workflow_tree(repo, texts, bases, rules)
     docs = {}
     for w in workflows:
