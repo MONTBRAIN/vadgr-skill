@@ -139,19 +139,34 @@ def _own_tables(every: list[str], fence: list[bool]) -> list[tuple[int, list[str
     return out
 
 
-def _headed_by_id(header: list[str]) -> bool:
-    return header[0] == "#" or header[0].lower() == "id"
+def _in_results(every: list[str], fence: list[bool]) -> list[bool]:
+    """Each line that is in a section whose heading says results."""
+    levels = {k: len(m.group(1)) for k, line in enumerate(every) if not fence[k] and (m := _HEADING.match(line))}
+    inside = [False] * len(every)
+    for k, level in levels.items():
+        if "results" in every[k].lower():
+            end = next((j for j in sorted(levels) if j > k and levels[j] <= level), len(every))
+            for j in range(k, end):
+                inside[j] = True
+    return inside
+
+
+def _of_cells(header: list[str], in_results: bool) -> bool:
+    """A table of cells: headed # or id, or headed cell outside the results, where it says how each ended."""
+    first = header[0].replace("*", "").replace("`", "").strip().lower()
+    return first in ("#", "id") or (first == "cell" and not in_results)
 
 
 def own_cells(body: str) -> tuple[list, set]:
     """A runbook's cells by the driver's own patterns, in file order: (id, n, form) for each, n counting
-    earlier cells of the same id; and the keys of the record cells, rows of tables headed # or id with
+    earlier cells of the same id; and the keys of the record cells, rows of tables of cells with
     no expected, oracle or verdict column."""
     every = body.replace("\r\n", "\n").split("\n")
     fence = _fences(every)
+    inside = _in_results(every, fence)
     found, starts, record_rows = [], set(), set()
     for k, header, rows_ in _own_tables(every, fence):
-        if _headed_by_id(header):
+        if _of_cells(header, inside[k]):
             kinds = any(w in h.lower() for h in header for w in ("expected", "oracle", "verdict"))
             for n, row in rows_:
                 found.append((n, row[0], "row"))
@@ -195,20 +210,14 @@ def own_cells(body: str) -> tuple[list, set]:
 
 def own_matrix(body: str) -> set:
     """The platform entries by the driver's own patterns, as (table, row, column): every column after the
-    first of each table in a results section that is not headed # or id, and each platform column of a
-    table headed # or id."""
+    first of each table in a results section that is no table of cells, and each platform column of a
+    table of cells."""
     every = body.replace("\r\n", "\n").split("\n")
     fence = _fences(every)
-    levels = {k: len(m.group(1)) for k, line in enumerate(every) if not fence[k] and (m := _HEADING.match(line))}
-    inside = [False] * len(every)
-    for k, level in levels.items():
-        if "results" in every[k].lower():
-            end = next((j for j in sorted(levels) if j > k and levels[j] <= level), len(every))
-            for j in range(k, end):
-                inside[j] = True
+    inside = _in_results(every, fence)
     out = set()
     for k, header, rows_ in _own_tables(every, fence):
-        if _headed_by_id(header):
+        if _of_cells(header, inside[k]):
             for j, h in enumerate(header):
                 if h.replace("*", "").replace("`", "").strip().lower() in _PLATFORMS:
                     out |= {(header[0], row[0], h) for _, row in rows_}
