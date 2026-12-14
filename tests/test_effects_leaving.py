@@ -63,6 +63,13 @@ class TextTests(LeavingCase):
              "comment": {"number": "5", "body": "what"},
              "issue": {"label": "vadgr-escalation", "title": "a", "of": "d", "assignee": "-", "body": "what"}}
 
+    def setUp(self):
+        super().setUp()
+        self.assign()
+        self.plan()
+        for repo in (REPO, DOCS):
+            self.github.answers[f"repos/{repo}/pulls/5"] = {"head": {"ref": ITEM_BRANCH}}
+
     def test_each_text_of_each_kind(self):
         for kind, fields in self.KINDS.items():
             for repo in (REPO, DOCS):
@@ -158,6 +165,46 @@ class PushTests(LeavingCase):
     def test_a_field_that_is_no_commit_reaches_no_command(self):
         for commit in ("--all", "main", "a" * 39):
             self.assertIsNotNone(self.push(commit), commit)
+
+
+class WhoseTests(LeavingCase):
+    """A wrong number must not close, edit or comment on what is not the item's."""
+    KINDS = {"edit-pull-request": {"title": "fix: a", "body": "what"}, "close-pull-request": {}, "comment": {"body": "what"}, "close-issue": {}}
+
+    def setUp(self):
+        super().setUp()
+        self.assign()
+        self.plan()
+
+    def on(self, kind, repo=REPO):
+        return self.ask(kind, {"repo": repo, "number": "5", **self.KINDS[kind]})
+
+    def test_a_pull_request_of_the_item_or_of_the_design_of_its_iteration(self):
+        for branch, ok in ((ITEM_BRANCH, True), (DESIGN_BRANCH, True), ("vadgr/1.14/item-2", False), ("fix/mine", False), (f"{HOST}/x", False)):
+            self.github.answers[f"repos/{REPO}/pulls/5"] = {"head": {"ref": branch}}
+            for kind in self.KINDS:
+                why = self.on(kind)
+                self.assertEqual(why is None, ok, (branch, kind))
+                self.assertTrue(ok or "#5" in why, why)
+
+    def test_a_place_where_the_owner_asked_may_have_an_answer_and_nothing_more(self):
+        for kind in self.KINDS:
+            self.assertIsNotNone(self.on(kind, DOCS), kind)
+        for record, body in (("owner-request", {"request": "r1", "where": f"{DOCS}#5", "detail": "x", "from": "github"}),
+                             ("finding", {"item": "item-1", "where": f"{DOCS}#5"})):
+            self.mine.append(record, body)
+            self.mine.push()
+            self.assertEqual([k for k in self.KINDS if self.on(k, DOCS) is None], ["comment"], record)
+            self.assertIsNotNone(self.on("comment"), "the same number of another repository")
+
+    def test_no_answer_is_no_reason(self):
+        self.github.down = True
+        for kind in self.KINDS:
+            with self.assertRaises(Exception):
+                self.on(kind)
+
+    def test_an_item_with_no_record(self):
+        self.assertIn("no record", self.ask("close-pull-request", {"repo": REPO, "number": "5"}, work_claim("item-9", 3)))
 
 
 class DeleteTests(LeavingCase):

@@ -91,6 +91,8 @@ class AuthorityTests(HostCase):
 
     def test_only_a_branch_of_this_host(self):
         self.assign()
+        self.mine.append("item", Item("item-1", 3, "implementing", "", "", "", 1, 14, REPO, "0.4.9").body())
+        self.mine.push()
         for kind, more in (("push-branch", {"commit": "c"}), ("delete-branch", {}),
                            ("open-pull-request", {"owner": "bot", "base": "master", "title": "t", "body": "b"})):
             for branch, ok in ((f"{HOST}/x", True), (f"{OTHER}/x", False), ("x", False), (f"{HOST}x", False)):
@@ -176,8 +178,8 @@ class IterationCase(HostCase):
         self.ledgers = {}
         self.owner_writes("authority/settings.json", json.dumps(SETTINGS), "settings")
 
-    def plan(self, item="item-1", epoch=3, phase=1, iteration=14):
-        self.mine.append("item", Item(item, epoch, "planned", "", "", "", phase, iteration, REPO, "0.4.9").body())
+    def plan(self, item="item-1", epoch=3, phase=1, iteration=14, state="implementing", from_=""):
+        self.mine.append("item", Item(item, epoch, state, "", from_, "", phase, iteration, REPO, "0.4.9").body())
         self.mine.push()
 
     def why(self, kind, branch, repo=REPO, item="item-1", epoch=3, host=HOST, home=DOCS):
@@ -210,6 +212,18 @@ class IterationBranchTests(IterationCase):
         for kind in WITH:
             for repo in (REPO, DOCS):
                 self.assertIsNone(self.why(kind, ITEM_BRANCH, repo), (kind, repo))
+
+    def test_the_code_of_a_product_waits_for_the_reviewed_design(self):
+        self.assign()
+        for state, from_, ok in (("planned", "", False), ("designed", "", False), ("blocked", "designed", False), ("blocked", "gated", True),
+                                 ("implementing", "", True), ("released", "", True)):
+            self.plan(state=state, from_=from_)
+            for branch in (ITEM_BRANCH, f"{HOST}/x"):
+                why = self.why("push-branch", branch)
+                self.assertEqual(why is None, ok, (state, from_, branch))
+                self.assertTrue(ok or "design" in why, why)
+                for kind, repo in (("push-branch", DOCS), ("delete-branch", REPO)):
+                    self.assertIsNone(self.why(kind, branch, repo), (state, kind))
 
     def test_another_host_and_a_stale_epoch_are_refused(self):
         self.assign()
@@ -283,6 +297,7 @@ class IterationBranchTests(IterationCase):
 
     def test_a_working_branch_keeps_the_prefix_rule(self):
         self.assign()
+        self.plan()
         for kind in WITH:
             self.assertIsNone(self.why(kind, f"{HOST}/x"))
             for branch in (f"{OTHER}/x", "x", f"{HOST}x", "vadgr/1.14", "vadgr/x.14/item-1"):

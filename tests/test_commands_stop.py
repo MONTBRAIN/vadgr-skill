@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -258,6 +259,46 @@ class HaltTests(HostCase):
     def test_a_terminal_escape_in_the_reason_is_not_printed(self):
         _, out = self.run_it(halt, "x" + chr(27) + "[2J")
         self.assertTrue(all(32 <= ord(c) < 127 for line in out for c in line))
+
+
+class WhoseHostTests(ControlCase):
+    """The owner's commands run beside a host of another account, and never from the account of a host."""
+    ME, HOST = "S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-1002"
+
+    def test_the_account_that_wrote_the_file_of_the_host_is_refused(self):
+        path = self.tmp / "host.json"
+        path.write_text("{}")
+        self.assertFalse(owner_control.of_another(path))
+
+    @unittest.skipUnless(os.name == "nt", "the accounts of Windows")
+    def test_on_windows_both_must_be_people_and_not_the_same(self):
+        for sids, other in (((self.HOST, self.ME), True), ((self.ME, self.ME), False), (("S-1-5-32-544", self.ME), False),
+                            (("S-1-5-18", self.ME), False), ((self.HOST, "S-1-5-18"), False), (("", ""), False), ((self.HOST,), False)):
+            with mock.patch.object(owner_control, "_sids", lambda path: list(sids)):
+                self.assertIs(owner_control.of_another(self.tmp), other, sids)
+
+    @unittest.skipUnless(os.name == "nt", "the accounts of Windows")
+    def test_what_cannot_be_read_is_refused(self):
+        self.assertFalse(owner_control.of_another(self.tmp / "none"))
+
+    @unittest.skipIf(os.name == "nt", "the accounts of POSIX")
+    def test_on_posix_by_the_user_id(self):
+        path = self.tmp / "host.json"
+        path.write_text("{}")
+        with mock.patch("os.getuid", lambda: path.stat().st_uid + 1):
+            self.assertTrue(owner_control.of_another(path))
+        self.assertFalse(owner_control.of_another(self.tmp / "none"))
+
+    def test_the_commands_ask_it_for_each_home_that_has_a_host(self):
+        homes = [self.tmp / name for name in ("a", "b", "c")]
+        for home in homes[:2]:
+            home.mkdir()
+            (home / "host.json").write_text("{}")
+        for mine, code in ((None, 0), (homes[1], 1)):
+            with mock.patch.object(owner_control, "host_homes", lambda: homes), contextlib.redirect_stderr(io.StringIO()) as said, \
+                    mock.patch.object(owner_control, "of_another", lambda path: path.parent != mine):
+                self.assertEqual(owner_control.Control(self.control, "control").open(), code)
+            self.assertEqual("account of a host" in said.getvalue(), code == 1)
 
 
 class OwnerHaltTests(ControlCase):

@@ -32,6 +32,10 @@ EFFECTS = (
     "Invoke-RestMethod -Method Post https://api.github.com/x", "iwr https://api.github.com/x -Method Delete",
     "adb install x.apk", "adb -s S install -r x.apk", "adb shell input text 123456",
     "echo ok\ngit push", "git tag v1 && git push --tags",
+    "timeout 120 git push", "timeout -k 5 -s KILL 2m git push", "gtimeout 9 gh pr create -t x", "stdbuf -oL git push", "winpty git push",
+    "wsl git push", "wsl -d Ubuntu -e git push", "wsl -e bash -c 'cd /r && git push'", "setsid -w git push", "nice -n 5 git push",
+    "ionice -c 2 -n 7 gh pr merge 5", "xargs -n 1 git push", "timeout 9 env A=b git push", "sudo -u bot git push",
+    "timeout 60 adb install x.apk", "python /v/skill/phone/use.py adb install x.apk", "python -B \"/v/s/phone/use.py\" --nonce n adb -s S install -r x.apk",
 )
 ALLOWED = (
     "git status", "git commit -m 'git push later'", "git log --grep push", "git fetch origin", "git stash push -m x",
@@ -44,6 +48,9 @@ ALLOWED = (
     "curl -X POST http://127.0.0.1:8347/api/machine", "adb devices", "adb shell dumpsys window", "adb exec-out screencap -p",
     "python -c \"print('git push')\"", "cargo test", "python scripts/check.py --push", "ls -l push",
     "python /v/skill/effects/run.py push-branch --repo x/y",
+    "timeout 120 cargo test", "timeout 60 git fetch origin", "timeout 9 grep -r 'git push' .", "wsl -e cargo test", "wsl --status",
+    "nice -n 5 cargo build", "python /v/skill/phone/use.py adb shell dumpsys window", "python /v/skill/phone/use.py take --cell install",
+    "python /v/skill/phone/use.py adb shell input text hello", "timeout", "wsl",
 )
 
 

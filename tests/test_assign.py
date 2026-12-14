@@ -587,6 +587,17 @@ class HostTests(AssignCase):
         self.assertIn("host map", self.call("--host", "vadgr-win-09")["why"])
         self.assertEqual(self.bodies("assignment"), [])
 
+    def test_one_that_was_judged_dead_takes_nothing_until_it_is_back(self):
+        self.admit(self.joined(OTHER))
+        for state in ("open", "closed"):
+            L.conductor_record(self.mine, "first-dead", {"host": OTHER, "state": state, "date": "2027-01-09T00:00:00Z", "why": "silent"})
+            got = self.call("--host", OTHER)
+            self.assertEqual("is dead" in got.get("why", ""), state == "open", got)
+
+    def test_this_host_is_not_dead_for_itself(self):
+        L.conductor_record(self.mine, "first-dead", {"host": HOST, "state": "open", "date": "2027-01-09T00:00:00Z", "why": "silent"})
+        self.assertEqual(self.call()["host"], HOST)
+
     def test_this_host_is_judged_too(self):
         self.mine.append("stop", {"stop": "budget", "state": "set"})
         self.mine.push()

@@ -135,6 +135,13 @@ def approved(part="CU", platform="wsl", why=None):
                   body={"what": "not-needed", "item": "item-1", "part": part, "platform": platform, "why": why, "lease": [1, 1]})
 
 
+def lacks(platform, cell, observed="x", definition=None):
+    """The conductor approves that a platform does not have a cell, for the reason that its host gave."""
+    return Record(id=f"l{cell}{platform}", host=HOST, kind="judgement", at="2026-12-01T00:00:00Z",
+                  body={"what": "not-needed", "item": "item-1", "part": "A", "platform": platform, "cell": cell, "why": observed,
+                        "definition": definition or DEFS[cell], "lease": [1, 1]})
+
+
 def everything(skip=()):
     book = parse(BOOK)
     rows = built() + [proved(p, part) for p in PLATFORMS for part in book.owed(p) if (p, part) not in skip]
@@ -161,6 +168,15 @@ class EveryTests(unittest.TestCase):
         rows += [proved(p, "A", ids=["A1"], at="2026-12-01T00:00:02Z") for p in PLATFORMS]
         self.assertEqual(self.every(rows), "run by nobody: AW2")
 
+    def test_a_cell_that_a_platform_does_not_have_is_approved_for_its_reason(self):
+        rows = [r for r in everything() if not (r.kind == "cell" and r.body["part"] == "A" and r.body["platform"] in ("windows", "linux"))]
+        rows += [proved(p, "A", ids=["A1"], at="2026-12-01T00:00:02Z") for p in ("windows", "linux")]
+        self.assertEqual(self.every(rows), "elsewhere and not approved: windows AW2, linux AW2")
+        rows.append(lacks("linux", "AW2"))
+        for wrong in (lacks("macos", "AW2"), lacks("windows", "A1"), lacks("windows", "AW2", "another reason"), lacks("windows", "AW2", definition="d")):
+            self.assertEqual(self.every([*rows, wrong]), "elsewhere and not approved: windows AW2", wrong.body)
+        self.assertEqual(self.every([*rows, lacks("windows", "AW2")]), "")
+
     def test_an_exclusion_is_approved_for_its_reason(self):
         rows = [r for r in everything() if r.kind != "judgement" or r.body["platform"] != "wsl"]
         self.assertEqual(self.every(rows), "excluded and not approved: wsl CU")
@@ -168,9 +184,9 @@ class EveryTests(unittest.TestCase):
         self.assertEqual(self.every(rows + [approved("CU", "wsl")]), "")
 
 
-def closing(host, run, result="pass", q=Q, n=0):
+def closing(host, run, result="pass", q=Q, n=0, ran=("A1", "AW2", "CU-L1", "CU-L2a")):
     return Record(id=f"c{n}", host=host, kind="closing", at="2026-12-01T00:00:00Z",
-                  body={"item": "item-1", "qualified": q, "result": result, "run": run})
+                  body={"item": "item-1", "qualified": q, "result": result, "run": run, "ran": {i: "pass" for i in ran}})
 
 
 class ClosingTests(unittest.TestCase):
@@ -189,6 +205,25 @@ class ClosingTests(unittest.TestCase):
         rows = [closing("vadgr-win-01", "1"), closing("vadgr-win-01", "2"), closing("vadgr-macos-01", "1"),
                 closing("vadgr-linux-01", "1", result="fail")]
         self.assertEqual(self.closing(rows), "a closing pass failed on this head: vadgr-linux-01")
+
+    def test_the_three_together_ran_every_cell_that_their_platforms_owe(self):
+        def rows(*ran):
+            return [closing("vadgr-win-01", "1", ran=ran[0]), closing("vadgr-win-01", "2", ran=ran[1]), closing("vadgr-macos-01", "1", ran=ran[2])]
+        self.assertEqual(self.closing(rows(["A1"], ["A1"], ["A1"])), "no closing pass ran: AW2, CU-L1, CU-L2a")
+        self.assertEqual(self.closing(rows(["A1"], ["AW2"], ["CU-L1", "CU-L2a"])), "")
+        # With no pass of macOS nobody owes its part, and a cell that each of them lacks is owed by none.
+        hosts = host_map()
+        hosts["hosts"] = [h for h in hosts["hosts"] if h["platform"] != "macos"]
+        three = [closing("vadgr-win-01", str(n), ran=["A1"]) for n in (1, 2, 3)]
+        self.assertEqual(self.closing(three, hosts=hosts), "no closing pass ran: AW2")
+        self.assertEqual(self.closing([*three, proved("windows", "A", ids=["A1"]), lacks("windows", "AW2")], hosts=hosts), "")
+        self.assertEqual(self.closing([*three, proved("windows", "A", ids=["A1"])], hosts=hosts), "no closing pass ran: AW2")
+
+    def test_a_pass_that_does_not_say_what_it_ran_ran_nothing(self):
+        rows = [closing("vadgr-win-01", "1"), closing("vadgr-win-01", "2"), closing("vadgr-macos-01", "1")]
+        for r in rows:
+            r.body["ran"] = "all"
+        self.assertTrue(self.closing(rows).startswith("no closing pass ran: A1"))
 
     def test_one_machine_is_not_enough_when_another_can_run_it(self):
         rows = [closing("vadgr-win-01", "1"), closing("vadgr-wsl-01", "1"), closing("vadgr-linux-01", "1")]

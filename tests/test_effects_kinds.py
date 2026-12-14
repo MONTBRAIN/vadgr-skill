@@ -180,11 +180,23 @@ class BranchTests(KindCase):
 class PullRequestTests(KindCase):
     def test_open(self):
         path = f"repos/{REPO}/pulls?head=bot:vadgr-win-01/item&state=all&per_page=100&page=1"
-        row = {"number": 9, "base": {"ref": "master"}, "head": {"ref": "vadgr-win-01/item", "user": {"login": "bot"}}}
+        row = {"number": 9, "state": "open", "base": {"ref": "master"}, "head": {"ref": "vadgr-win-01/item", "user": {"login": "bot"}}}
         self.api.answers[path] = []
         self.assertEqual(self.state("open-pull-request"), "absent")
         self.api.answers[path] = [row]
         self.assertEqual((self.state("open-pull-request"), self.look("open-pull-request").detail), ("done", "#9"))
+        self.api.answers[path] = [dict(row, state="closed", head={**row["head"], "sha": OTHER})]
+        self.assertEqual(self.state("open-pull-request"), "done")                  # its branch is gone, so nothing can be opened
+        ref = f"repos/{REPO}/git/ref/heads/vadgr-win-01/item"
+        self.api.answers[ref] = {"object": {"sha": OTHER}}
+        self.assertEqual(self.look("open-pull-request").detail, "#9")              # and it was of this tip
+        self.api.answers[ref] = {"object": {"sha": SHA}}
+        self.assertEqual(self.state("open-pull-request"), "absent")                # an earlier one of a branch that went on
+        self.api.answers[path] = [dict(row, number=8, state="closed", head={**row["head"], "sha": OTHER}), dict(row, state="open")]
+        self.assertEqual(self.look("open-pull-request").detail, "#9")
+        self.api.answers[ref] = None
+        self.api.answers[path] = [dict(row, state="closed", head={**row["head"], "sha": OTHER})]
+        self.assertEqual(self.state("open-pull-request"), "unknown")
         self.api.answers[path] = [dict(row, base={"ref": "other"})]
         self.assertEqual(self.state("open-pull-request"), "absent")
         self.api.answers[path] = [dict(row, head={"ref": "vadgr-win-01/item", "user": {"login": "stranger"}})]

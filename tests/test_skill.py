@@ -74,6 +74,47 @@ class SkillFileTests(unittest.TestCase):
         self.assertLess(len(self.text), 6000)
 
 
+_SPAN = re.compile(r"`([^`]+)`")
+_GIVEN = {"--nonce", "--token"}             # SKILL.md says once that every script takes them
+
+
+def required(script: str, word: str) -> list[set[str]]:
+    """What that call cannot do without, each as the options of which one is enough."""
+    r = subprocess.run([sys.executable, "-B", str(SKILL / script), *([word] if word else []), "--help"], capture_output=True, text=True, timeout=60)
+    usage = " ".join(r.stdout.partition("\n\n")[0].split())
+    while re.search(r"\[[^\[\]]*\]", usage):
+        usage = re.sub(r"\[[^\[\]]*\]", "", usage)
+    groups = [set(re.findall(r"--[a-z-]+", group)) for group in re.findall(r"\(([^()]*)\)", usage)]
+    alone = re.findall(r"--[a-z-]+", re.sub(r"\([^()]*\)", "", usage))
+    return [g for g in [*groups, *({name} for name in alone)] if not g <= _GIVEN]
+
+
+class RequiredTests(unittest.TestCase):
+    """A session that copies a call from these two files is refused by no parser."""
+
+    def test_each_call_is_shown_once_with_all_that_it_needs(self):
+        spans = _SPAN.findall(" ".join((SKILL / name).read_text(encoding="utf-8") for name in ("SKILL.md", "ITEM.md")))
+        spans = [" ".join(span.split()) for span in spans]
+        calls = {**ItemFileTests.SCRIPTS, "supervisor/ask.py": ("child", "findings", "effect", "effects", "effect-done", "effect-answer"),
+                 "supervisor/work.py": ("list", "open", "close", "resume", "abandon", "inherit"), "supervisor/tick.py": ("declare", "wait")}
+        for script, words in calls.items():
+            for word in words or ("",):
+                base, needs = script.rpartition("/")[2], required(script, word)
+                whole = [s for s in spans if re.search(rf"(^|/){re.escape(base)}( {re.escape(word)}( |$)|$)" if word else rf"(^|/){re.escape(base)}", s)
+                         and all(any(re.search(rf"{option}( |$)", s) for option in group) for group in needs)]
+                self.assertTrue(whole, (script, word, needs))
+
+    def test_the_commands_of_a_person_need_nothing_more_on_a_host(self):
+        for command in ("status", "network", "stop", "halt", "level", "retry", "auto_implement"):
+            self.assertEqual(required(f"commands/{command}.py", ""), [], command)
+
+    def test_the_kinds_and_states_that_an_item_goes_through_are_named(self):
+        text = " ".join((SKILL / "ITEM.md").read_text(encoding="utf-8").split())
+        for word in ("`open-pull-request`", "`close-pull-request`", "`delete-branch`", "`push-branch`", "`closed`", "--field <name>=<value>",
+                     "cells.py approve --key <worktree> --part <X> --platform <p> --cell <id>", '"result": "blocked"', "`result`"):
+            self.assertIn(word, text)
+
+
 class ItemFileTests(unittest.TestCase):
     """The same for the file that a session reads before it works on an item."""
 

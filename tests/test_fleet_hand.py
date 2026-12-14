@@ -212,6 +212,36 @@ class AskedTests(HandCase):
         self.hand.tell([])
         self.assertEqual([b["lines"] for b in self.kept("judgement") if b["what"] == "needs-you"], [["machine m2 is gone"], []])
 
+    def test_each_new_line_is_raised_once_and_again_when_it_comes_back(self):
+        raised = []
+        self.hand.raise_it = lambda condition, why: raised.append(condition)
+        for lines in (["a"], ["a"], ["a", "b"], ["b"], ["a", "b"]):
+            self.hand.tell(lines)
+        self.assertEqual(raised, ["a", "b", "a"])
+
+    def test_a_line_that_could_not_be_raised_is_tried_again_while_it_stands(self):
+        raised, broken = [], [True]
+
+        def raise_it(condition, why):
+            if broken[0]:
+                raise RuntimeError("offline")
+            raised.append(condition)
+        self.hand.raise_it = raise_it
+        self.hand.tell(["a", "b"])
+        self.assertEqual([b["lines"] for b in self.kept("judgement") if b["what"] == "needs-you"], [["a", "b"]])
+        broken[0] = False
+        self.hand.tell(["b"])
+        self.hand.tell(["b"])
+        self.assertEqual(raised, ["b"])
+
+    def test_another_conductor_raises_nothing_that_was_told(self):
+        self.hand.tell(["a"])
+        raised = []
+        new = hand.Hand(self.mine, self.view(), constants=lambda: C, holds=lambda: True, date=lambda: self.when,
+                        raise_it=lambda condition, why: raised.append(condition))
+        new.tell(["a"])
+        self.assertEqual(raised, [])
+
     def test_what_a_host_out_of_the_map_said_is_not_what_the_owner_sees(self):
         # status reads the hosts of the map only, and so does the hand.
         from ledger.records import Record
@@ -316,8 +346,16 @@ class RetireTests(HandCase):
         (asked,) = [r.id for r in self.of(LINUX).records(LINUX) if r.kind == "retire-request"]
         self.assertEqual(self.kept("retirement"), [{"host": MAC, "reason": "sold", "by": "owner", "request": asked, "lease": [1, 1]}])
 
-    def test_a_request_for_the_conductor_itself_or_for_no_host_does_nothing(self):
-        for name in (HOST, "vadgr-none-01", 5):
+    def test_the_conductor_retires_itself_when_the_owner_asks(self):
+        # What it owed goes to another host by the hand of the next conductor.
+        self.of(LINUX).append("retire-request", {"host": HOST, "reason": "sold"})
+        self.of(LINUX).push()
+        self.step()
+        self.step()
+        self.assertEqual([(b["host"], b["by"]) for b in self.kept("retirement")], [(HOST, "owner")])
+
+    def test_a_request_for_no_host_does_nothing(self):
+        for name in ("vadgr-none-01", 5):
             self.of(LINUX).append("retire-request", {"host": name, "reason": "x"})
         self.of(LINUX).push()
         self.step()

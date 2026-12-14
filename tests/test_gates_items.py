@@ -330,6 +330,24 @@ class MoveTests(ItemCase):
         self.move("blocked", why="x")
         self.assertEqual(self.move("implementing", why="a finding")[0], 0)
 
+    def test_a_block_is_no_way_round_the_review_of_the_design(self):
+        self.gates("planned", "designed")
+        self.move("designed")
+        self.move("blocked", why="x")
+        code, got = self.move("implementing", why="a finding")
+        self.assertEqual((code, got["result"], self.state()["state"]), (1, "refused", "blocked"))
+        self.assertEqual(self.move("designed")[0], 0)
+        self.assertEqual(self.move("implementing")[1]["missing"], ["design-review", "owner-design"])
+
+    def test_the_whole_text_of_what_is_open_is_shown(self):
+        for name, title in (("f1", "wrong"), ("f2", "worse")):
+            self.mine.append("finding", {"item": "item-1", "epoch": 3, "finding": name, "gate": "owner-request", "head": HEAD, "kind": "owner",
+                                         "title": title, "where": "a.rs:1", "detail": "why it is " + title, "observed": 0, "on_demand": False})
+        self.mine.append("closure", {"item": "item-1", "epoch": 3, "finding": "f1", "fix": NEXT, "reply": ""})
+        self.mine.push()
+        self.assertEqual(self.call("show", "--item", "item-1")[1]["findings"],
+                         [{"finding": "f2", "gate": "owner-request", "title": "worse", "where": "a.rs:1", "detail": "why it is worse"}])
+
     def test_a_closed_item_stays_closed(self):
         self.mine.append("item", {**{k: v for k, v in self.state().items()}, "state": "closed"})
         self.mine.push()

@@ -28,7 +28,7 @@ class ClosingCase(HandoffCase):
         state = State(home or self.home)
         state.write(f"{children.ANSWERS}/{rid}", {"schema": 1, "state": "started", "why": "", "token": child})
         body = {"schema": 1, "head": self.head, "answers": {n: f"I did {n}." for n in review.questions("closing")}, "findings": [],
-                "result": result, "ran": {"A1": "pass"} if ran is None else ran}
+                "result": result, "ran": {i: "pass" for i in state.read(f"reviews/{rid}")["cells"]} if ran is None else ran}
         state.write_text(f"{children.FINDINGS}/{child}", json.dumps({**body, **kw}))
         state.write(f"{children.OUTCOMES}/{child}", {"schema": 1, "state": "ended"})
 
@@ -80,7 +80,7 @@ class PassTests(ClosingCase):
         self.assertEqual(self.passed()[1]["result"], "pass")
         (one,) = self.closings()
         self.assertEqual((one["item"], one["head"], one["qualified"], one["result"], one["ran"]),
-                         ("item-1", self.head, heads.qualified(self.path, self.head), "pass", {"A1": "pass"}))
+                         ("item-1", self.head, heads.qualified(self.path, self.head), "pass", {"A1": "pass", "AW2": "pass"}))
         self.assertEqual([r for r in self.mine.records(HOST) if r.kind == "gate"], [])
 
     def test_a_failed_one_is_recorded_as_failed(self):
@@ -120,6 +120,19 @@ class GateTests(ClosingCase):
             self.assertEqual(self.gate()["result"], "refused", n)
         self.assertEqual(self.by_mac(1)[1]["result"], "pass")
         self.assertEqual(self.gate()["result"], "pass", self.gate())
+
+    def test_the_brief_names_every_cell_and_three_passes_of_one_cell_are_not_enough(self):
+        brief = State(self.home).read(f"{children.REQUESTS}/{self.ask()[1]['review']}")["brief"]
+        self.assertIn("A1, AW2", brief)
+        for n in (1, 2):
+            self.passed(n, ran={"A1": "pass"})
+        self.by_mac(1)
+        self.assertEqual(self.gate()["result"], "pass", self.gate())          # the third one ran what they left
+        self.head = self.write({"src/a.rs": "b"})
+        for n in (1, 2):
+            self.passed(n)
+        self.by_mac(1, ran={"A1": "pass"})
+        self.assertIn("no closing pass ran: CU-L1", self.gate()["why"])
 
     def test_two_are_not_enough(self):
         self.passed(1)

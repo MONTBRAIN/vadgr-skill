@@ -11,7 +11,7 @@ from supervisor import exits
 from supervisor.alive import Phase, Stamp
 from supervisor.cycle import SAME, Cycle, Parts, say_enabled
 from supervisor.machine import Process
-from supervisor.preflight import HALTED, WAIT, Verdict, held_stop
+from supervisor.preflight import BUDGET, HALTED, WAIT, Verdict, held_stop
 from supervisor.starts import Backoff, Starts
 from supervisor.state import State
 
@@ -46,7 +46,7 @@ class CycleCase(SessionsCase):
         self.mono, self.asked, self.beats = 0.0, 0, 0
         self.told: list[tuple[str, str]] = []
         self.lasts, self.cleared, self.endings = set(), [], []
-        self.refuse_to_tell = False
+        self.refuse_to_tell, self.stop = False, None
         self.ticks, self.logs = {}, {}
         self.chores = {}
         self.recovery = FakeRecovery()
@@ -61,7 +61,7 @@ class CycleCase(SessionsCase):
             state=self.state, sessions=self.s, stamp=self.stamp, recovery=self.recovery, preflight=self.preflight,
             starts=self.starts, backoff=Backoff(60, 3600), ticks=lambda token: self.ticks.get(token, 0),
             log=lambda entry: self.logs.get(entry.token, ""), boot=lambda: self.boot, beat=self.beat,
-            escalate=self.escalate, over=self.over, lasting=lambda: set(self.lasts), ended=self.say_end, chores=self.chores, failed_limit=3, grace_s=STALE,
+            escalate=self.escalate, over=self.over, lasting=lambda: set(self.lasts), ended=self.say_end, stopped=self.stopped, chores=self.chores, failed_limit=3, grace_s=STALE,
             now=lambda: NOW + timedelta(seconds=self.mono), monotonic=lambda: self.mono))
 
     def preflight(self):
@@ -69,6 +69,11 @@ class CycleCase(SessionsCase):
         if isinstance(self.verdict, Exception):
             raise self.verdict
         return self.verdict
+
+    def stopped(self):
+        if isinstance(self.stop, Exception):
+            raise self.stop
+        return self.stop
 
     def beat(self):
         self.beats += 1
@@ -197,6 +202,109 @@ class StartTests(CycleCase):
         self.assertEqual(self.once(), Phase("running"))
         self.assertEqual(self.starts.failed, 0)
         self.assertEqual(len([s for s in self.fake.sessions if s.running]), 1)
+
+
+class StopTests(CycleCase):
+    def stop_it(self):
+        self.stop, self.verdict = "50 USD", Verdict(BUDGET, "50 USD", None, True)
+
+    def test_a_stop_ends_the_live_session_at_once_and_counts_nothing(self):
+        main = self.running()
+        self.stop_it()
+        self.assertEqual(self.once(), Phase("waiting", "50 USD", None, True))
+        self.assertFalse(self.fake.sessions[-1].running)
+        self.assertTrue(next(e for e in self.s.mains() if e.token == main.token).over)
+        self.assertEqual((self.starts.failed, self.endings, self.told), (0, [], []))
+        # With the stop gone the next one starts, and waits for no backoff.
+        self.stop, self.verdict = None, GO
+        self.assertEqual(self.once(1), Phase("running"))
+        self.assertEqual(len(self.fake.sessions), 2)
+
+    def test_one_that_will_not_end_is_told_and_still_runs(self):
+        self.running()
+        self.stop_it()
+        with mock.patch.object(type(self.s), "end", lambda sessions, entry: False), \
+                mock.patch.object(type(self.s), "ended", lambda sessions, entry: False):
+            self.assertEqual(self.once(), Phase("running"))
+            self.once(STALE)
+        self.assertEqual(self.conditions(), ["sessions"])
+
+    def test_a_stop_that_cannot_be_read_ends_nothing(self):
+        self.running()
+        self.stop = OSError("torn")
+        self.assertEqual(self.once(), Phase("running"))
+        self.assertTrue(self.fake.sessions[-1].running)
+
+
+class CannotStartTests(CycleCase):
+    """A host whose sessions cannot start says so, once it lasts."""
+
+    def test_a_refusal_that_is_this_hosts_own_is_told_after_the_grace_and_ends_with_a_tick(self):
+        self.verdict = Verdict(WAIT, "the agent login ended", None, stop="cannot-start")
+        self.once()
+        self.once(STALE - 1)
+        self.assertEqual(self.told, [])
+        self.once(1)
+        self.once(STALE)
+        self.assertEqual(self.told, [("start", "the agent login ended")])
+        self.verdict = GO
+        main = self.running()
+        self.assertEqual(self.cleared, [])                   # a start is no proof
+        self.ticks[main.token] = 1
+        self.once()
+        self.assertEqual(self.cleared, ["start"])
+
+    def test_what_is_outside_this_host_is_another_record_and_begins_the_time_anew(self):
+        self.verdict = Verdict(WAIT, "the disk is full", None)
+        self.once()
+        self.verdict = Verdict(HALTED, "HALT", None, True)
+        self.once(STALE * 3)
+        self.verdict = Verdict(WAIT, "the disk is full", None)
+        self.once(60)
+        self.once(STALE - 1)
+        self.assertEqual(self.told, [])
+        self.once(1)
+        self.assertEqual(self.conditions(), ["start"])
+
+    def test_a_start_that_fails_is_told_too(self):
+        with mock.patch.object(type(self.s), "start_main", lambda sessions: "the agent does not start"):
+            self.once()
+            self.once(STALE)
+        self.assertEqual(self.told, [("start", "the agent does not start")])
+
+    def test_a_cycle_that_fails_is_told_too(self):
+        self.verdict = OSError("boom")
+        self.once()
+        self.once(STALE)
+        self.assertEqual([c for c, _ in self.told], ["start"])
+        self.assertIn("boom", self.told[0][1])
+
+    def test_a_proven_copy_whose_sessions_end_before_a_tick(self):
+        self.starts.completed_tick()
+        for n in range(3):
+            self.ends(self.running())
+            self.once()
+            self.once(STALE)
+        self.assertEqual((self.conditions(), self.starts.failed), (["start"], 0))
+        self.assertIn("before its first tick", self.told[0][1])
+        main = self.s.live_main() or self.running()
+        self.ticks[main.token] = 1
+        self.once()
+        self.assertEqual(self.cleared, ["start"])
+
+    def test_one_that_ended_after_a_tick_is_no_such_host(self):
+        self.starts.completed_tick()
+        for n in range(3):
+            self.ends(self.running(), ticks=2)
+            self.once()
+            self.once(STALE)
+        self.assertEqual(self.told, [])
+
+    def test_it_is_no_chore_and_a_cycle_does_not_end_it(self):
+        self.lasts = {"start"}
+        self.verdict = Verdict(WAIT, "x", None)
+        self.once()
+        self.assertEqual(self.cleared, [])
 
 
 class EndTests(CycleCase):

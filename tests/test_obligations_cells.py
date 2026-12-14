@@ -291,6 +291,21 @@ class EveryTests(GateCase):
         self.assertEqual(self.approve("CU", "wsl")["result"], "done")
         self.assertEqual(self.gate("every-platform")["result"], "pass")
 
+    def test_a_cell_that_a_platform_does_not_have_is_approved_by_the_conductor_for_the_reason_of_its_host(self):
+        self.all(skip={("windows", "A")})
+        def lack(cell):
+            return self.ask_cells("approve", "--key", self.key, "--part", "A", "--platform", "windows", "--cell", cell)[1]
+        self.assertEqual(lack("AW2")["result"], "error")                     # nobody said so yet
+        self.prove("windows", "A", ids=["A1"])
+        got = self.gate("every-platform")
+        self.assertEqual((got["result"], "elsewhere and not approved: windows AW2" in got["why"]), ("refused", True), got)
+        for cell in ("A1", "Z9", "CU-L1"):
+            self.assertEqual(lack(cell)["result"], "error", cell)
+        with mock.patch.object(cells, "conducts", lambda desk: False):
+            self.assertEqual(lack("AW2")["result"], "error")
+        self.assertEqual(lack("AW2"), {"result": "done", "why": "x"})
+        self.assertEqual(self.gate("every-platform")["result"], "pass", self.gate("every-platform"))
+
     def test_only_the_conductor_approves_and_only_what_is_excluded(self):
         self.assertEqual(self.approve("A", "wsl")["result"], "error")
         with mock.patch.object(cells, "conducts", lambda desk: False):
