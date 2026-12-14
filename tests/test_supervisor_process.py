@@ -721,7 +721,7 @@ class RunTests(HostCase):
         write = P.Teller(self.mine, Runner(), "ORG/docs", lambda: day[0])
         with mock.patch.object(self.mine, "append", side_effect=OSError("disk")), self.assertRaises(OSError):
             write("snapshots", "w", True)
-        self.assertEqual((len(keys), write.lasting()), (1, set()))          # the owner knows, and status does not
+        self.assertEqual(len(keys), 1)                                     # the owner knows, and status does not
         day[0] += timedelta(days=1)
         write("snapshots", "w", True)
         self.assertEqual((len(set(keys)), write.lasting()), (1, {"snapshots"}))
@@ -732,6 +732,25 @@ class RunTests(HostCase):
         write.over("snapshots")
         write("snapshots", "again", True)
         self.assertNotEqual(keys[-1], keys[0])
+
+    def test_one_that_ends_before_it_is_recorded_leaves_no_day_for_the_next(self):
+        keys = []
+
+        class Runner:
+            def perform(self, kind, fields, *a):
+                keys.append(key(kind, fields))
+                return Result("done", "", "k")
+        day = [datetime.now(timezone.utc)]
+        write = P.Teller(self.mine, Runner(), "ORG/docs", lambda: day[0])
+        with mock.patch.object(self.mine, "append", side_effect=OSError("disk")), self.assertRaises(OSError):
+            write("snapshots", "w", True)
+        self.assertEqual(write.lasting(), {"snapshots"})                    # so a cycle says that it is over
+        before = len(self.mine.records(HOST))
+        write.over("snapshots")
+        self.assertEqual((write.lasting(), len(self.mine.records(HOST))), (set(), before))
+        day[0] += timedelta(days=3)
+        write("snapshots", "again", True)
+        self.assertEqual(len(set(keys)), 2)
 
     def test_an_end_is_kept_when_it_cannot_be_pushed_and_tried_again_when_it_cannot_be_written(self):
         write = P.Teller(self.mine, None, "", lambda: datetime.now(timezone.utc))
