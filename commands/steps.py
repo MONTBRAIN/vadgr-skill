@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from commands import clones, probes, protections, toolchain
+from commands import awake, clones, probes, protections, shelf, toolchain
 from commands.view import LedgerView
 from ledger.control import validate_constants
 from ledger.store import Ledger
@@ -32,7 +32,6 @@ class Context:
     host_map: dict
     view: LedgerView
     platform: str
-    host_id: str | None        # --host-id, for WSL
     run: probes.Run
     base_url: str
     skill: Path                # <home>/skill, the clone the skill runs from
@@ -78,13 +77,32 @@ TOOL_STEPS = ((4, "common toolchain"), (5, "profile toolchain"), (6, "device too
 
 
 def tools(step: int, name: str, left: list[toolchain.Missing], home: Path) -> Result:
+    return found(step, name, BLOCKED, *said(left, home))
+
+
+def said(left: list[toolchain.Missing], home: Path) -> list[str]:
+    """Each thing that is missing, and the commands that a person can run for it."""
     def fetched(item: toolchain.Fetch) -> str:
         path = item.path.replace("{home}", home.as_posix())
         return f"download {item.url} to {path} and check that its sha256 is {item.sha256}"
 
-    return found(step, name, BLOCKED, *(
-        f"{m.why}; run: {'; '.join(fetched(f) for f in m.fetch)}"
-        f"{'; ' if m.fetch else ''}{'; '.join(subprocess.list2cmdline(c) for c in m.commands)}" for m in left))
+    def run(m: toolchain.Missing) -> str:
+        steps = [*(fetched(f) for f in m.fetch), *(subprocess.list2cmdline(c) for c in m.commands)]
+        return f"{m.why}; run: {'; '.join(steps)}" if steps else m.why
+
+    return [run(m) for m in left]
+
+
+def waits_for_login(view: LedgerView, host_id: str) -> bool:
+    """Whether the owner accepts that this host waits for a person after a power cut."""
+    hosts = (protections.check_records(view)[0] or {}).get("login_by_hand")
+    return isinstance(hosts, list) and host_id in hosts
+
+
+def machine(context: Context) -> list[toolchain.Missing]:
+    """What step 8 needs of the machine itself, before anything is installed there."""
+    return [*awake.needs(context.run, context.platform, waits_for_login(context.view, context.row["host_id"])),
+            *shelf.needs(context.run, context.platform, (Path.home(), context.home))]
 
 
 def constants(view: LedgerView) -> tuple[dict | None, str | None]:

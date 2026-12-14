@@ -57,7 +57,7 @@ def _revival(context: Context) -> Result:
         else "the hook of the agent's folder is not the one that setup writes"
     unit = Unit(context.platform, context.row["host_id"], context.home, context.run,
                 cadence_s=context.view.constants()["revival_cadence_s"], user_home=user_home())
-    return found(8, "supervisor and revival", BLOCKED, pair, hook, *left_out(context.home, context.skill), unit.problem())
+    return found(8, "supervisor and revival", BLOCKED, *steps.said(steps.machine(context), context.home), pair, hook, *left_out(context.home, context.skill), unit.problem())
 
 
 def _registered(context: Context) -> Result:
@@ -82,7 +82,7 @@ def _registered(context: Context) -> Result:
 
 def check(context: Context) -> list[Result]:
     """Every step, since none acts on what another one found."""
-    row, why = identity.identify(context.host_map, context.platform, os_hostname(context.platform), context.host_id)
+    row, why = identity.identify(context.host_map, context.platform, os_hostname(context.platform))
     if row is None:
         return [Result(1, "identity", REFUSED, [why], 5)]
     context.row = row

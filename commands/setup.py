@@ -23,7 +23,7 @@ from commands.machine_lock import host_platform  # noqa: E402
 from commands.probes import run_tool  # noqa: E402
 from commands.screen import ascii_only  # noqa: E402
 from commands.steps import (BLOCKED, PASS, REFUSED, TOOL_STEPS, Context, Result, config_of, constants,  # noqa: E402
-                            forked, found, on_tailnet, protected, tools)
+                            forked, found, machine, on_tailnet, protected, said, tools)
 from commands.view import LedgerView  # noqa: E402
 from ledger.control import write_durably  # noqa: E402
 from ledger.records import Lease, Record  # noqa: E402
@@ -53,7 +53,7 @@ def is_elevated(run: probes.Run, platform: str) -> bool:
 
 
 def _identity(context: Context) -> Result:
-    row, why = identity.identify(context.host_map, context.platform, os_hostname(context.platform), context.host_id)
+    row, why = identity.identify(context.host_map, context.platform, os_hostname(context.platform))
     if row is None:
         return Result(1, "identity", REFUSED, [why], 5)
     kept = identity.keep(context.home, row)
@@ -140,8 +140,9 @@ def _revival(context: Context) -> Result:
 
     steps = (pair, lambda: copy_app(store.folder(store.read().installed), context.home), hook, lambda: link_skill(context.home, context.skill),
              lambda: keep_path(context.home), unit.install)
+    left = said(toolchain.repaired(lambda: machine(context), context.run, lambda: is_elevated(context.run, context.platform)), context.home)
     why = next((why for step in steps for why in [step()] if why is not None), None)
-    return Result(8, "supervisor and revival", PASS if why is None else BLOCKED, [] if why is None else [why])
+    return found(8, "supervisor and revival", BLOCKED, *left, why)
 
 
 def _written(write: Callable[[], str | None]) -> str | None:
@@ -285,7 +286,6 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="/vadgr setup")
     parser.add_argument("--home", required=True, type=Path)
     parser.add_argument("--clone", required=True, type=Path)      # the documents' clone, with the control branch
-    parser.add_argument("--host-id")
     parser.add_argument("--control-branch", default="control")
     parser.add_argument("--github-url", default="https://github.com")
     how = parser.add_mutually_exclusive_group()
@@ -304,29 +304,27 @@ def main(argv: list[str]) -> int:
         print("the control branch has no valid host map")
         return 7
     platform = host_platform()
-    context = Context(args.home, host_map, view, platform, args.host_id, run_tool, args.github_url, args.home / "skill")
+    context = Context(args.home, host_map, view, platform, run_tool, args.github_url, args.home / "skill")
     if args.check:
         return _said(check.check(context))          # no heavy work, so no machine lock
-    lock = None
-    if platform != "wsl":
-        # Setup installs and builds, a heavy cell's work, and two setups on one
-        # home would race. The setup of a WSL host runs inside that of its Windows
-        # machine, which holds the lock. A held lock is a reason to run again later,
-        # never a wait without end.
-        row, _ = identity.identify(host_map, platform, os_hostname(platform), args.host_id)
-        lock = machine_lock.MachineLock(args.home, machine_lock.Holder(
-            host_id=row["host_id"] if row else "", session="setup", cell="setup",
-            started_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), pid=os.getpid()))
-        try:
-            taken = lock.acquire(timeout_s=0)
-        except OSError as exc:
-            print(ascii_only(f"the machine lock cannot be taken: {exc}"))
-            return 1
-        if not taken:
-            holder = machine_lock.read_holder(args.home)
-            named = f": {holder.cell}" + (f" of {holder.host_id}" if holder.host_id else "") if holder else ""
-            print(ascii_only(f"another heavy cell holds the machine lock{named}; run setup again later"))
-            return 1
+    # Setup installs and builds, a heavy cell's work, and two setups on one home would race.
+    # The lock of a WSL host is that of its Windows machine. A held lock is a reason to run
+    # again later, never a wait without end.
+    row, _ = identity.identify(host_map, platform, os_hostname(platform))
+    lock = machine_lock.MachineLock(args.home, machine_lock.Holder(
+        host_id=row["host_id"] if row else "", session="setup", cell="setup",
+        started_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), pid=os.getpid()))
+    try:
+        taken = lock.acquire(timeout_s=0)
+    except OSError as exc:
+        first = "; run setup of the Windows host of this machine first" if platform == "wsl" else ""
+        print(ascii_only(f"the machine lock cannot be taken: {exc}{first}"))
+        return 1
+    if not taken:
+        holder = machine_lock.read_holder(args.home)
+        named = f": {holder.cell}" + (f" of {holder.host_id}" if holder.host_id else "") if holder else ""
+        print(ascii_only(f"another heavy cell holds the machine lock{named}; run setup again later"))
+        return 1
     try:
         if args.readmit:
             # Only now: a run that stops before any step leaves the host as the
@@ -334,8 +332,7 @@ def main(argv: list[str]) -> int:
             (args.home / ENABLED_FILE).unlink(missing_ok=True)
         results = run(context)
     finally:
-        if lock is not None:
-            lock.release()
+        lock.release()
     return _said(results)
 
 

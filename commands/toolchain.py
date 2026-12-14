@@ -299,8 +299,14 @@ def download(item: Fetch, home: Path | None) -> bool:
 
 def ensure(run: Run, platform: str, step: int, is_elevated: Callable[[], bool],
            home: Path | None = None, *, fetch: Callable[[Fetch, Path | None], bool] = download) -> list[Missing]:
+    return repaired(lambda: missing(run, platform, step, home), run, is_elevated, home, fetch=fetch)
+
+
+def repaired(look: Callable[[], list[Missing]], run: Run, is_elevated: Callable[[], bool], home: Path | None = None, *,
+             fetch: Callable[[Fetch, Path | None], bool] = download) -> list[Missing]:
+    """What is left after each need that may be put right without a person was."""
     elevated: bool | None = None
-    found = missing(run, platform, step, home)
+    found = look()
     for item in found:
         if item.by_hand:
             continue
@@ -319,5 +325,5 @@ def ensure(run: Run, platform: str, step: int, is_elevated: Callable[[], bool],
         for command in item.commands:
             if run(command, _INSTALL_TIMEOUT_S).code != 0:
                 break
-    # What an install says is not believed: every tool is looked at again.
-    return missing(run, platform, step, home) if found else []
+    # What a command says is not believed: everything is looked at again.
+    return look() if found else []
