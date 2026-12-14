@@ -2,6 +2,8 @@ import contextlib
 import hashlib
 import io
 import json
+import os
+import unittest
 import warnings
 import zipfile
 from pathlib import Path
@@ -40,7 +42,8 @@ class TakeTests(GateCase):
         return {"id": number, "head_sha": self.head, "status": "completed", "conclusion": "success", **kw}
 
     def artifact(self, number, **kw):
-        return {"id": number, "name": "goldens", "expired": False, "digest": "sha256:" + hashlib.sha256(self.zip).hexdigest(), **kw}
+        return {"id": number, "name": "goldens", "expired": False, "digest": "sha256:" + hashlib.sha256(self.zip).hexdigest(),
+                "size_in_bytes": len(self.zip), **kw}
 
     def get(self, path):
         self.asked.append(path)
@@ -79,7 +82,7 @@ class TakeTests(GateCase):
         self.assertEqual((code, got["result"], got["head"]), (0, "taken", self.head), got)
         self.assertEqual((self.image("old.png"), self.image("new.png"), self.image("gone.png")), (PNG + b"1", PNG + b"2", b"gone"))
         self.assertEqual((self.path / "test" / "golden" / "screens_test.dart").read_text(), "code")
-        self.assertEqual(sorted(line.split()[-1] for line in got["changed"]), ["test/golden/goldens/new.png", "test/golden/goldens/old.png"])
+        self.assertEqual(got["changed"], ["goldens/new.png", "goldens/old.png"])
         self.assertEqual(got["not_in_the_artifact"], ["goldens/gone.png"])
         self.assertEqual((git(self.path, "rev-parse", "HEAD").stdout.strip(), list(self.home.glob("goldens-*"))), (self.head, []))
 
@@ -123,13 +126,60 @@ class TakeTests(GateCase):
         self.made = [self.artifact(70)]
         self.refused("zip")
 
+    def test_one_that_is_encrypted(self):
+        self.zip = bytearray(packed(("goldens/old.png", PNG)))
+        for mark, at in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+            self.zip[self.zip.index(mark) + at] |= 1
+        self.zip = bytes(self.zip)
+        self.made = [self.artifact(70)]
+        self.refused("encrypted")
+
+    def test_a_folder_that_is_a_link_is_not_written_through(self):
+        away, here = self.tmp / "away", self.path / "test" / "golden" / "goldens"
+        here.rename(away)
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(away), str(here))          # git reads its files as if they were here
+        else:
+            here.symlink_to(away)
+            git(self.path, "add", "-A")
+            git(self.path, "commit", "-q", "-m", "feat: a link")
+            self.head = git(self.path, "rev-parse", "HEAD").stdout.strip()
+            self.runs = [self.run_row(7)]
+        held = {p.name: p.read_bytes() for p in away.iterdir()}
+        self.refused("is a link")
+        self.assertEqual({p.name: p.read_bytes() for p in away.iterdir()}, held)
+        if os.name == "nt":
+            here.rmdir()
+
     def test_a_name_that_is_not_plain_is_left_alone(self):
-        names = ("../out.png", "goldens/../../out.png", "/out.png", "C:/out.png", "goldens/bout.png", "goldens/in/out.png", "goldens/.hidden.png", "goldens/OLD.png")
+        names = ("../out.png", "goldens/../../out.png", "/out.png", "C:/out.png", "goldens/bout.png", "goldens/in/out.png", "goldens/.hidden.png", "goldens/OLD.png", "goldens/a.png.txt")
         self.zipped(("goldens/old.png", PNG + b"1"), *((name, PNG) for name in names))
         self.zip = self.zip.replace(b"goldens/bout.png", b"goldens\\bout.png")       # no zip writer of Windows makes one
         self.made = [self.artifact(70)]
         code, got = self.take()
-        self.assertEqual((code, [line.split()[-1] for line in got["changed"]]), (0, ["test/golden/goldens/old.png"]), got)
+        self.assertEqual((code, got["changed"]), (0, ["goldens/old.png"]), got)
+
+    def test_bytes_that_no_reader_unpacks_are_an_answer(self):
+        with zipfile.ZipFile(made := io.BytesIO(), "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("goldens/old.png", PNG * 50)
+        good = made.getvalue()
+        at = good.index(b"old.png") + len("old.png")
+        for bad in (good[:at] + b"\xff" * 8 + good[at + 8:], good.replace(b"\x08\x00", b"\x63\x00")):
+            self.zip, self.made = bad, []
+            self.made = [self.artifact(70)]
+            self.refused("")
+
+    def test_a_worktree_with_a_change_is_left_alone(self):
+        (self.path / "test" / "golden" / "goldens" / "old.png").write_bytes(b"mine")
+        code, got = self.take()
+        self.assertEqual((code, got["result"], self.image("old.png"), self.asked), (1, "error", b"mine", []), got)
+
+    def test_one_larger_than_any_set_is_not_downloaded(self):
+        for size in (goldens._BYTES + 1, None):
+            self.made = [self.artifact(70, size_in_bytes=size)]
+            self.refused("larger")
+        self.assertFalse(any(path.endswith("/zip") for path in self.asked))
 
     def test_too_many_or_too_large(self):
         with mock.patch.object(goldens, "_MOST", 1):

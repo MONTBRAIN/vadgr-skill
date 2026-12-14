@@ -64,8 +64,8 @@ class WindowsTests(AwakeCase):
                                         ({"STANDBYIDLE": None}, "cannot be read", []),
                                         ({"saver": "a.scr"}, "screen saver", [["reg.exe", "delete", r"HKCU\Control Panel\Desktop", "/v", "SCRNSAVE.EXE", "/f"]]),
                                         ({"saver": "a.scr", "rule": "a.scr"}, "a policy", []), ({"limit": "600"}, "600 s", []),
-                                        ({"auto": "0"}, "log on", []), ({"auto": None}, "log on", []), ({"mine": False}, "log on", []),
-                                        ({"counted": True}, "log on", []), ({"notice": True}, "a click", []), ({"ruled": True}, "a policy", []), ({"clear": True}, "in clear", [])):
+                                        ({"auto": "0"}, "AutoAdminLogon", []), ({"auto": None}, "AutoAdminLogon", []), ({"mine": False}, "another account", []),
+                                        ({"counted": True}, "AutoLogonCount", []), ({"notice": True}, "LegalNotice", []), ({"ruled": True}, "a policy", []), ({"clear": True}, "in clear", [])):
             with self.subTest(changed=changed):
                 found = self.seen(**changed)
                 self.assertEqual(len(found), 1, found)
@@ -73,7 +73,7 @@ class WindowsTests(AwakeCase):
                 self.assertEqual((found[0].commands, found[0].by_hand, found[0].elevated), (commands, not commands, False))
 
     def test_the_owner_accepts_a_login_by_hand_and_never_a_password_in_clear(self):
-        self.assertEqual(self.seen(login_by_hand=True, auto="0", mine=False), [])
+        self.assertEqual(self.seen(login_by_hand=True, auto="0", mine=False, notice=True), [])
         self.assertEqual(len(self.seen(login_by_hand=True, clear=True)), 1)
 
     def test_wsl_puts_nothing_right_and_names_the_host_that_does(self):
@@ -82,7 +82,7 @@ class WindowsTests(AwakeCase):
         self.assertIn("setup of the Windows host", found[0].why)
 
     def test_no_answer_or_another_form_is_a_need_and_never_a_pass(self):
-        for answer in (None, "", "[]", "{}", json.dumps({k: v for k, v in GOOD.items() if k != "clear"})):
+        for answer in (None, "", "[]", "{}", *(json.dumps({k: v for k, v in GOOD.items() if k != gone}) for gone in ("clear", "STANDBYIDLE"))):
             with self.subTest(answer=answer):
                 found = self.needs("windows", powershell=answer)
                 self.assertEqual([(m.by_hand, "cannot be read" in m.why) for m in found], [(True, True)])
@@ -109,6 +109,9 @@ class LinuxTests(AwakeCase):
                 self.assertIn(word, found[0].why)
                 self.assertEqual((found[0].commands, found[0].by_hand, found[0].elevated), (commands, not commands, elevated))
 
+    def test_a_section_that_comes_twice_is_read(self):
+        self.assertEqual(self.needs("linux", **{**self.RIGHT, "cat": f"[daemon]\nAutomaticLoginEnable=true\n[chooser]\n[daemon]\nAutomaticLogin={ME}\n"}), [])
+
     def test_only_the_targets_that_can_start_are_masked(self):
         found = self.needs("linux", **{"enabled suspend.target": "static\n", **self.RIGHT})
         self.assertEqual(found[0].commands, [["sudo", "-n", "systemctl", "mask", "suspend.target"]])
@@ -119,6 +122,9 @@ class MacosTests(AwakeCase):
 
     def test_a_machine_that_is_right_needs_nothing_and_its_battery_is_not_read(self):
         self.assertEqual(self.needs("macos", **self.RIGHT), [])
+        battery, _, mains = self.RIGHT["pmset"].partition("AC Power:")
+        self.assertEqual(self.needs("macos", **{**self.RIGHT, "pmset": f"AC Power:{mains}{battery}"}), [])
+        self.assertEqual(self.needs("macos", **{**self.RIGHT, "pmset": self.RIGHT["pmset"] + "UPS Power:\n sleep 5\n"}), [])
         laptop = self.RIGHT["pmset"].replace(" autorestart          1\n", "")
         self.assertEqual(self.needs("macos", **{**self.RIGHT, "pmset": laptop}), [])
 
@@ -148,3 +154,9 @@ class RealReadTests(unittest.TestCase):
     def test_the_real_commands_are_read(self):
         found = awake.needs(run_tool, host_platform())
         self.assertEqual([m.why for m in found if "cannot be read" in m.why], [])
+
+    @unittest.skipUnless(sys.platform == "win32", "the reader of Windows")
+    def test_a_notice_of_blanks_is_no_notice(self):
+        for text, want in (("[string][char]0", False), ("' '", False), ("'Only for work'", True)):
+            script = awake._WINDOWS.replace("$w = ", f"function Read-Value($path, $name) {{ if ($name -like 'Legal*') {{ {text} }} }}\n$w = ", 1)
+            self.assertIs(json.loads(run_tool(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], 60).out)["notice"], want, text)

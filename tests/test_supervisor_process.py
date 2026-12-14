@@ -393,14 +393,14 @@ class RunTests(HostCase):
 
     def read_plan(self, conducts):
         asked = []
+        # The records of the control branch have no settings here, and the other dates are read all the same.
         with mock.patch.object(P.expiry, "read", lambda api, run, *more: asked.append(more) or []), \
-                mock.patch.object(P.expiry, "plan", lambda settings: "the plan"), mock.patch.object(P, "settings_of", lambda view: {}), \
                 mock.patch.object(P.Lead, "holds", lambda lead: conducts):
             self.run_it(lambda: bool(asked))
         return asked[0]
 
     def test_the_conductor_reads_the_renewal_of_the_plan(self):
-        self.assertEqual(self.read_plan(True), ("the plan",))
+        self.assertEqual(self.read_plan(True), (P.expiry.Expiry("plan period", "unknown", None),))
 
     def test_no_other_host_reads_it(self):
         self.assertEqual(self.read_plan(False), ())

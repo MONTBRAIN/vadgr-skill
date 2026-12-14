@@ -44,7 +44,7 @@ sys.path.insert(0, sys.argv[1])
 from commands import awake
 from commands.machine_lock import host_platform
 from commands.probes import run_tool
-print(json.dumps({word: [[n.reason, len(n.commands), n.by_hand] for n in awake.needs(run_tool, host_platform(), word == "by hand")]
+print(json.dumps({word: [[n.why, len(n.commands), n.by_hand] for n in awake.needs(run_tool, host_platform(), word == "by hand")]
                   for word in ("by itself", "by hand")}))
 """
 ENVIRONMENT = """
@@ -230,7 +230,7 @@ class Checks(Run):
             def take(digest: str, of: str) -> dict:
                 (w.bin / "runs.json").write_text(json.dumps({
                     "runs": [{"id": 7, "head_sha": of, "status": "completed", "conclusion": "success"}],
-                    "artifacts": [{"id": 70, "name": "goldens", "expired": False, "digest": digest}]}))
+                    "artifacts": [{"id": 70, "name": "goldens", "expired": False, "digest": digest, "size_in_bytes": packed.tell()}]}))
                 return ran("gates/goldens.py", "take", "--key", key)
 
             other, torn = take(real, "0" * 40), take("sha256:" + "0" * 64, head)

@@ -7,6 +7,7 @@ from unittest import mock
 
 from tests.fake_github import BOT, DOCS, STORE
 from tests.support import git, retirement
+from tests.test_awake import GOOD as SET
 from tests.test_setup_steps import LOCK_PLATFORM, StepsCase
 from tests.test_toolchain import Machine
 
@@ -246,6 +247,10 @@ class CheckTests(CheckCase):
                 path.write_text(text, encoding="utf-8")
                 self.only(8, "blocked", why)
                 path.write_bytes(held)
+        self.machine.is_set["powershell"] = json.dumps({**SET, "STANDBYIDLE": 1800})
+        self.only(8, "blocked", "this machine sleeps after 1800 s")
+        self.assertEqual(self.machine.repaired, [])          # it reads, and setup repairs
+        self.machine.is_set["powershell"] = json.dumps(SET)
         self.read_back = "the revival unit is not there: gone"
         self.only(8, "blocked", "the revival unit is not there: gone")
 

@@ -17,7 +17,7 @@ from tests.test_toolchain import Machine
 from commands import setup
 from commands.admission import Outcome
 from commands.probes import Call
-from commands.toolchain import TOOLS
+from commands.toolchain import TOOLS, Missing
 from ledger.store import Ledger, LedgerUnreachable
 from supervisor.pairs import PairStore, SkillClone
 from supervisor.process import read_config
@@ -195,6 +195,12 @@ class FullRunTests(StepsCase):
         self.machine.is_set["powershell"] = json.dumps({**SET, "STANDBYIDLE": 1800})
         self.run_setup()
         self.assertEqual((self.states()[8], self.machine.repaired), ("pass", [["powercfg.exe", "/change", "standby-timeout-ac", "0"]]))
+
+    def test_the_folders_of_this_host_are_looked_at(self):
+        asked = []
+        with mock.patch("commands.steps.shelf.needs", lambda run, platform, homes: asked.append(homes) or [Missing("shelf", "shelf: none", [], False, True)]):
+            self.run_setup()
+        self.assertEqual((self.states()[8], asked[0]), ("blocked", (Path.home(), self.home)))
 
     def test_what_only_a_person_can_set_blocks_step_8_and_stops_nothing_else_of_it(self):
         self.machine.is_set["powershell"] = json.dumps({**SET, "auto": "0"})
