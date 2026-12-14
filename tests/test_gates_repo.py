@@ -332,6 +332,45 @@ class ScriptTests(GateCase):
             "import sys\nsys.exit(1 if any(a.endswith('code.txt') for a in sys.argv[1:]) else 0)\n", newline="\n")
         self.assertEqual(self.gate("style")[1]["result"], "refused")
 
+    def test_what_a_machine_wrote_is_no_prose(self):
+        self.real_judges("check_no_ai_attribution")
+        text = "one " + chr(0x2014) + " two\nGenerated " + "with Claude\n"
+        self.commit("docs: a run", {"e2e_evidence/run/host.log": text, "pictures/a.bin": "\0" + text})
+        for gate in ("style", "attribution"):
+            self.assertEqual(self.gate(gate)[1], {"result": "pass", "why": "", "head": git(self.path, "rev-parse", "HEAD").stdout.strip()})
+        self.commit("docs: its page", {"e2e_evidence/run/README.md": text})
+        for gate in ("style", "attribution"):
+            self.assertIn("README.md", self.gate(gate)[1]["why"], gate)
+
+    def test_an_attribution_in_a_changed_file(self):
+        self.real_judges("check_no_ai_attribution")
+        self.commit("feat: x", {"src/head.txt": "Generated " + "with Claude\n"})
+        self.assertIn("src/head.txt", self.gate("attribution")[1]["why"])
+
+    def test_more_files_than_one_command_takes(self):
+        self.real_judges("check_no_ai_attribution")
+        self.commit("feat: x", {f"src/{'a' * 60}/{'b' * 60}/{n:04}.txt": "fine\n" for n in range(300)})
+        for gate in ("style", "attribution"):
+            self.assertEqual(self.gate(gate)[1]["result"], "pass", gate)
+        self.commit("feat: x", {f"src/{'a' * 60}/{'b' * 60}/{299:04}.txt": chr(0x2014) + "\nGenerated " + "with Claude\n"})
+        for gate in ("style", "attribution"):
+            self.assertIn("0299.txt", self.gate(gate)[1]["why"], gate)
+
+    def real_judges(self, *of_the_repository):
+        """The scripts themselves, in the base of the worktree and in the skill."""
+        here = Path(__file__).resolve().parents[1] / "scripts"
+        (self.home / "skill" / "scripts" / "check_style.py").write_bytes((here / "check_style.py").read_bytes())
+        for name in of_the_repository:
+            (self.seed / "scripts" / f"{name}.py").write_bytes((here / f"{name}.py").read_bytes())
+        self.upstream_gets("chore: the scripts")
+
+    def upstream_gets(self, subject):
+        git(self.seed, "add", "-A")
+        git(self.seed, "commit", "-q", "-m", subject)
+        git(self.seed, "push", "-q", self.upstream.as_uri(), "main")
+        git(self.path, "fetch", "-q", "upstream", "main")
+        git(self.path, "reset", "-q", "--hard", "FETCH_HEAD")
+
 
 class ChangelogTests(GateCase):
     def test_a_change_of_the_product_has_an_entry(self):
@@ -380,6 +419,44 @@ class PublicTextTests(GateCase):
         git(self.path, "reset", "-q", "--hard", "FETCH_HEAD")
         self.commit("feat: x", {"old.txt": "vadgr-docs\nmore\n", "src/a.txt": "phase one"})
         self.assertEqual(self.gate("public-text")[1]["result"], "pass")
+
+    # In parts, so that no check of this repository reads one here.
+    ADDRESS, OTHER = "100." + "101.102.103", "100." + "101.102.104"
+
+    def test_a_machine_of_a_tailnet_in_any_repository(self):
+        for public in ({"vadgr"}, set()):
+            with mock.patch.object(repo, "PUBLIC", public):
+                for name, data in (("src/code.txt", f"at {self.ADDRESS}"), ("notes/two.txt", f"at {self.ADDRESS}".encode("utf-16"))):
+                    self.commit("feat: x", {name: ""})
+                    (self.path / name).write_bytes(data if isinstance(data, bytes) else data.encode())
+                    git(self.path, "commit", "-q", "-am", "feat: y")
+                    got = self.gate("public-text")[1]
+                    self.assertEqual((got["result"], name in got["why"], self.ADDRESS in got["why"]), ("refused", True, False), got)
+                    git(self.path, "reset", "-q", "--hard", "HEAD~2")
+                self.commit(f"feat: x\n\nSeen at {self.ADDRESS}.", {"src/code.txt": "fine"})
+                self.assertIn("commit message", self.gate("public-text")[1]["why"])
+                git(self.path, "reset", "-q", "--hard", "HEAD~1")
+
+    def test_one_that_the_base_holds_is_not_new(self):
+        (self.seed / "tests.txt").write_text(f"{self.ADDRESS}\n", newline="\n")
+        ScriptTests.upstream_gets(self, "test: an address")
+        self.commit("test: moved", {"tests.txt": "", "tests/new.txt": f"again {self.ADDRESS}"})
+        self.assertEqual(self.gate("public-text")[1]["result"], "pass")
+        self.commit("test: more", {"tests/new.txt": f"{self.ADDRESS} {self.OTHER}"})
+        self.assertEqual(self.gate("public-text")[1]["result"], "refused")
+
+    def test_a_private_repository_may_quote_one_that_a_product_holds(self):
+        # Evidence shows what the tests of the product print. A public one quotes nothing of the others.
+        there = self.home / "repos" / "other"
+        git(self.tmp, "init", "-q", "-b", "main", str(there))
+        (there / "t.txt").write_text(self.ADDRESS)
+        git(there, "add", "-A")
+        git(there, "-c", "user.name=w", "-c", "user.email=w@vadgr.invalid", "commit", "-q", "-m", "x")
+        git(there, "update-ref", "refs/vadgr-work/base", "HEAD")
+        self.commit("docs: a run", {"e2e_evidence/run/host.log": f"left: {self.ADDRESS}"})
+        self.assertEqual(self.gate("public-text")[1]["result"], "refused")
+        with mock.patch.object(repo, "PUBLIC", set()):
+            self.assertEqual(self.gate("public-text")[1]["result"], "pass")
 
     def test_a_private_repository_may_name_its_documents(self):
         self.commit("feat: x", {"src/code.txt": "see vadgr-docs"})
