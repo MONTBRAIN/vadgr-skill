@@ -23,7 +23,7 @@ def host_homes() -> list[Path]:
 
 
 _PERSON = re.compile(r"\AS-1-5-21(-[0-9]+)+\Z")
-_ASK_SIDS = ("(Get-Acl -LiteralPath '%s').GetOwner([Security.Principal.SecurityIdentifier]).Value;"
+_ASK_SIDS = ("[IO.File]::GetAccessControl('%s').GetOwner([Security.Principal.SecurityIdentifier]).Value;"
              "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value")
 
 
