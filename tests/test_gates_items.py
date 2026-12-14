@@ -2,14 +2,17 @@ import contextlib
 import io
 import json
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from tests import support
-from tests.test_effects_run import HOST, OTHER, REPO, TokenCase
+from tests.test_effects_run import DOCS, HOST, OTHER, REPO, TokenCase
 
 from gates import items, mode
-from ledger.control import MODE
+from ledger.control import CEILING, MODE
 from supervisor.blocked import OWNER
+from supervisor.snapshot import Worktree
+from supervisor.worktrees import Registry
 from gates.items import REQUIRED, STATES, TRANSITIONS
 
 TOKEN, HEAD, NEXT = "a" * 32, "1" * 40, "2" * 40
@@ -72,6 +75,11 @@ class LookTests(ItemCase):
         super().setUp()
         self.plan()
         self.assertEqual(self.move("blocked", head=None, why="no phone")[0], 0)
+        self.documents = self.home / "repos" / DOCS.partition("/")[2]
+        (self.documents / "general").mkdir(parents=True)
+        (self.documents / "general" / "PLANS.md").write_text("plans")
+
+    READ = ("--read", "general/PLANS.md")
 
     def look(self, *more, found="no phone yet", item="item-1"):
         return self.call("look", "--item", item, "--found", found, *more)
@@ -82,15 +90,37 @@ class LookTests(ItemCase):
     def test_what_a_look_found_is_recorded(self):
         self.assertEqual(self.look()[:1], (0,))
         self.assertEqual(self.look("--owner", "phone")[0], 0)
-        self.assertEqual(self.looks(), [{"item": "item-1", "epoch": 3, "cell": "", "found": "no phone yet", "owner": owner} for owner in ("", "phone")])
+        self.assertEqual(self.looks(), [{"item": "item-1", "epoch": 3, "cell": "", "found": "no phone yet", "owner": owner, "read": []}
+                                        for owner in ("", "phone")])
         self.assertEqual(self.state()["state"], "blocked")
 
     def test_the_four_words_and_no_fifth(self):
         for owner in OWNER:
-            self.assertEqual(self.look("--owner", owner)[0], 0, owner)
+            self.assertEqual(self.look("--owner", owner, *self.READ)[0], 0, owner)
         with self.assertRaises(SystemExit):
             self.look("--owner", "nobody")
         self.assertEqual(len(self.looks()), 4)
+
+    def test_a_question_to_the_owner_names_what_was_read(self):
+        for owner in ("account", "change"):
+            got = self.look("--owner", owner)[1]
+            self.assertEqual((got["result"], "--read" in got["why"]), ("refused", True), owner)
+        tree = self.home / "worktrees" / "vadgr" / "fix"
+        tree.mkdir(parents=True)
+        (tree / "README.md").write_text("x")
+        Registry(self.home).add(Worktree(tree, "vadgr", "item-1", f"{HOST}/fix", 3))
+        self.assertEqual(self.look("--owner", "change", *self.READ, "--read", "README.md")[0], 0)
+        self.assertEqual(self.looks()[-1]["read"], ["general/PLANS.md", "README.md"])
+
+    def test_what_was_read_is_a_file_of_the_documents_or_of_the_items_worktree(self):
+        tree = self.home / "worktrees" / "vadgr" / "other"
+        tree.mkdir(parents=True)
+        (tree / "README.md").write_text("x")
+        Registry(self.home).add(Worktree(tree, "vadgr", "item-2", f"{HOST}/other", 3))
+        for name in ("general/NONE.md", "general", "", "README.md", "../../host.json", str(Path(self.documents / "general" / "PLANS.md"))):
+            got = self.look("--owner", "change", *self.READ, "--read", name)[1]
+            self.assertEqual(got["result"], "refused", name)
+        self.assertEqual(self.looks(), [])
 
     def test_what_is_no_row_of_this_host_is_refused(self):
         self.assertEqual(self.look("--cell", "A1")[1]["result"], "refused")
@@ -338,6 +368,49 @@ class MoveTests(ItemCase):
             self.assertEqual(self.move("designed")[1]["result"], "refused")
 
 
+class CeilingTests(ItemCase):
+    """At L0 the system reads, plans, designs and reports, and nothing more."""
+
+    def level(self, text):
+        self.owner_writes(CEILING, text, "a ceiling")
+
+    def to(self, a, b):
+        self.gates(a, b)
+        return self.move(b)
+
+    def test_each_move_of_the_work_waits_at_the_lowest_level(self):
+        self.plan()
+        self.level(json.dumps({"schema": 1, "ceiling": "L0", "frozen": False}))
+        self.assertEqual(self.to("planned", "designed")[0], 0)
+        way = [("designed", "implementing"), ("implementing", "gated"), ("gated", "proving"), ("proving", "ready")]
+        for a, b in way:
+            self.gates(a, b)
+            if b == "ready":
+                self.gate("code-review", host="vadgr-macos-01")                  # of another machine
+            got = self.move(b)[1]
+            self.assertEqual((got["result"], "L0" in got["why"], self.state()["state"]), ("refused", True, a), b)
+            self.level(json.dumps({"schema": 1, "ceiling": "L1", "frozen": False}))
+            self.assertEqual(self.move(b)[0], 0, b)
+            self.level(json.dumps({"schema": 1, "ceiling": "L0", "frozen": False}))
+
+    def test_a_ceiling_that_cannot_be_read_is_the_lowest_and_none_is_no_limit(self):
+        self.plan()
+        self.to("planned", "designed")
+        self.level("{")
+        self.assertIn("ceiling", self.to("designed", "implementing")[1]["why"])
+        self.level(None)
+        self.assertEqual(self.move("implementing")[0], 0)
+
+    def test_a_block_and_a_way_back(self):
+        self.plan()
+        self.to("planned", "designed")
+        self.to("designed", "implementing")
+        self.level(json.dumps({"schema": 1, "ceiling": "L0", "frozen": False}))
+        self.assertEqual(self.move("blocked", head=None, why="no phone")[0], 0)
+        self.assertEqual(self.move("implementing", head=None)[1]["result"], "refused")
+        self.assertEqual(self.state()["state"], "blocked")
+
+
 class LimitTests(ItemCase):
     def setUp(self):
         super().setUp()
@@ -360,7 +433,7 @@ class LimitTests(ItemCase):
         now = self.state()
         self.assertEqual((now["state"], now["from"], now["head"], now["why"]), ("blocked", "implementing", HEAD, got["why"]))
         self.assertEqual(self.looks(), ["change"])
-        self.assertIn("look", {r.kind for r in self.remote_records(HOST)})
+        self.assertEqual([r.body["read"] for r in self.remote_records(HOST) if r.kind == "look"], [["constants.json"]])
 
     def test_the_way_back_is_closed_until_the_owner_raises_the_constant(self):
         self.move("implementing", why="a test is red")
