@@ -8,8 +8,8 @@ from pathlib import Path
 from unittest import mock
 
 from tests.control_support import VERSION_ONE
-from tests.fake_github import (BOT, CEILING, DOCS, LOCKED, OWNER, PR_RULE, PRODUCTS, READ, RECORDED, SETTINGS,
-                               SKILL, STORE, WRITE, FakeGitHub, FakeView, content, empty_home, rules, tag_ruleset)
+from tests.fake_github import (BOT, CEILING, DOCS, ENVIRONMENTS, LOCKED, OWNER, PR_RULE, PRODUCTS, READ, RECORDED,
+                               SETTINGS, SKILL, STORE, WRITE, FakeGitHub, FakeView, content, empty_home, rules, tag_ruleset)
 
 from commands import protections as P
 from commands.probes import Call
@@ -188,6 +188,24 @@ class MissingProtectionTests(unittest.TestCase):
         github = FakeGitHub()
         github.status[f"repos/{DOCS}/contents/.github/workflows"] = 404
         self.assertEqual(repositories(github), [])
+
+
+    def test_an_environment_gives_its_secret_to_the_default_branch_alone(self):
+        for name, secret in ENVIRONMENTS.items():
+            at = f"repos/{DOCS}/environments/{name}"
+            for limit in (None, {"protected_branches": True, "custom_branch_policies": False}):
+                self.one_reason(at, lambda r, x=limit: dict(r, deployment_branch_policy=x), DOCS, f"environment {name} ", "main")
+            main = {"name": "main", "type": "branch"}
+            for allowed in ([], [main, {"name": "x/*", "type": "branch"}], [{"name": "*", "type": "branch"}],
+                            [{"name": "main", "type": "tag"}], [{"name": "other", "type": "branch"}]):
+                self.one_reason(f"{at}/deployment-branch-policies?per_page=100",
+                                lambda r, x=allowed: {"total_count": len(x), "branch_policies": x},
+                                DOCS, f"environment {name} ", "main")
+            for held in ([], [{"name": "ANOTHER"}]):
+                self.one_reason(f"{at}/secrets?per_page=100", lambda r, x=held: {"total_count": len(x), "secrets": x},
+                                DOCS, f"environment {name} ", secret)
+            more = [{"name": secret}, {"name": "ANOTHER"}]
+            self.assertEqual(self.broken(f"{at}/secrets?per_page=100", lambda r, x=more: {"secrets": x}), [])
 
 
 class UnreadableTests(unittest.TestCase):

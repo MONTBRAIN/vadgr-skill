@@ -21,6 +21,8 @@ SETTINGS = {"schema": 1, "owner": OWNER, "docs": DOCS, "store": STORE, "skill": 
 CEILING = {"schema": 1, "ceiling": "L2", "frozen": False}
 
 READ = {"admin": False, "maintain": False, "push": False, "triage": False, "pull": True}
+ENVIRONMENTS = {"read": "READER_APP_KEY", "merge": "RELEASE_APP_KEY", "review": "CLAUDE_CODE_OAUTH_TOKEN",
+                "review-post": "REVIEW_APP_KEY"}
 WRITE = dict(READ, push=True, triage=True)
 PR_RULE = {"type": "pull_request", "parameters": {"require_code_owner_review": True,
                                                   "dismiss_stale_reviews_on_push": True,
@@ -75,6 +77,12 @@ class FakeGitHub:
             "id": 9, "target": "push", "enforcement": "active",
             "rules": [{"type": "file_path_restriction",
                        "parameters": {"restricted_file_paths": [".github/workflows/**/*"]}}]}
+        for name, secret in ENVIRONMENTS.items():
+            at = f"repos/{DOCS}/environments/{name}"
+            a[at] = {"name": name, "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}
+            a[f"{at}/deployment-branch-policies?per_page=100"] = {
+                "total_count": 1, "branch_policies": [{"id": 1, "name": "main", "type": "branch"}]}
+            a[f"{at}/secrets?per_page=100"] = {"total_count": 1, "secrets": [{"name": secret}]}
         self.answers = copy.deepcopy(a)
         self.status: dict[str, int | None] = {}
         self.good_body_on_errors = False
