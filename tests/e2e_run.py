@@ -25,6 +25,7 @@ sys.path.insert(0, str(SKILL))
 from commands.clones import remove_tree  # noqa: E402
 from commands.machine_lock import host_platform  # noqa: E402
 from effects.kinds import key  # noqa: E402
+from effects.leaving import GATES  # noqa: E402
 from ledger import lease as L  # noqa: E402
 from ledger.records import Lease  # noqa: E402
 from ledger.store import Ledger  # noqa: E402
@@ -132,6 +133,12 @@ def main(evidence: Path) -> int:
 
         def state(answer: dict) -> str:
             return (answer["answer"] or {}).get("state", "none")
+
+        # What a session has by then: the gates of that commit, and an archive that keeps it. The other driver
+        # of this check, e2e_leaving.py, has the refusals.
+        for gate in GATES:
+            ledger.append("gate", {"item": "item-1", "epoch": 3, "gate": gate, "head": commit, "result": "pass", "why": "e2e"})
+        L.conductor_record(ledger, "judgement", {"what": "archived", "item": "item-1", "host": host, "ref": "refs/vadgr/archive/e2e", "commit": commit})
 
         assign(host, 3)
         one, two, there = run(*push()), run(*push()), on_github(branch)
