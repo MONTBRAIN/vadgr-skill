@@ -68,13 +68,13 @@ time.sleep(600)
 GH = '''
 import json, os, sys
 here, args = os.path.dirname(os.path.abspath(__file__)), sys.argv[1:]
-state = json.load(open(os.path.join(here, "runs.json")))
 path = args[-1]
 if args[:2] == ["api", "rate_limit"]:
     print(json.dumps({"resources": {"core": {"remaining": 5000, "reset": 9}}}))
 elif path.endswith("/zip"):
     sys.stdout.buffer.write(open(os.path.join(here, "made.zip"), "rb").read())
 else:
+    state = json.load(open(os.path.join(here, "runs.json")))
     rows = {"workflow_runs": state["runs"]} if "/workflows/goldens.yml/runs?" in path else {"artifacts": state["artifacts"]} if "/artifacts?" in path else None
     print(f"HTTP/2.0 {200 if rows else 404} x\\nX-A: b\\n\\n" + json.dumps(rows or {}))
     sys.exit(0 if rows else 1)
@@ -219,7 +219,9 @@ class Checks(Run):
             L.conductor_record(w.ledger, "assignment", {"item": "item-1", "host": HOST, "epoch": 1, "repos": ["ORG/vadgr-mobile"], "phase": 0, "iteration": 14,
                                                         "repo": "ORG/vadgr-mobile", "minor": "0.9.9"})
             w.run(str(SKILL / "commands" / "resume.py"), "--home", str(w.home))
-            up = w.until(lambda: w.running(w.one) and bool(state.read_text("main-token")), 120)
+            up = w.until(lambda: bool(state.read_text("main-token")) and Sessions(w.home, w.platform, state.read_text("nonce"), None).live_main() is not None, 300)
+            if not up:
+                raise SystemExit("no session started: " + w.hidden(w.alive()))
             sessions = Sessions(w.home, w.platform, state.read_text("nonce"), None)
             sessions._put(replace(sessions.live_main(), process=machine.Process.me(w.platform)))
             ran("gates/items.py", "plan", "--item", "item-1", "--epoch", "1")
