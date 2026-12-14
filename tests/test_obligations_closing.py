@@ -130,6 +130,7 @@ class GateTests(ClosingCase):
         self.by_mac(1)
         self.assertEqual(self.gate()["result"], "pass", self.gate())          # the third one ran what they left
         self.head = self.write({"src/a.rs": "b"})
+        self.publish()
         for n in (1, 2):
             self.passed(n)
         self.by_mac(1, ran={"A1": "pass"})
