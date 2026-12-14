@@ -106,9 +106,11 @@ class SweepTests(HostCase):
         self.assertEqual(self.refs(), self.there("item-2", "item-10"))
 
     def test_more_than_one_command_takes(self):
-        many = [f"refs/vadgr/wip/vadgr/item-1/{HOST}/{'b' * 120}{n}/3/{HOST}/0" for n in range(230)]
-        git(self.seed, "push", "-q", self.store.as_uri(), *(f"HEAD:{r}" for r in many[:115]))
-        git(self.seed, "push", "-q", self.store.as_uri(), *(f"HEAD:{r}" for r in many[115:]))
+        # More names than one command line of Windows holds, each short enough for a path.
+        many = [f"refs/vadgr/wip/vadgr/item-1/{HOST}/{'b' * 80}{n}/3/{HOST}/0" for n in range(260)]
+        self.assertGreater(len(" :".join(many)), 32767)
+        git(self.seed, "push", "-q", self.store.as_uri(), *(f"HEAD:{r}" for r in many[:130]))
+        git(self.seed, "push", "-q", self.store.as_uri(), *(f"HEAD:{r}" for r in many[130:]))
         self.item("item-1", "closed")
         self.step()
         self.assertEqual(self.refs(), self.there("item-2", "item-10"))
