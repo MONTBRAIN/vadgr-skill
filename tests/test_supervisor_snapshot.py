@@ -492,7 +492,7 @@ class DueTests(RunCase):
         self.write("changed.txt", "v1")
         self.refuse(True)
         s.run(self.wt)
-        (Path(self.wt.path) / "changed.txt").unlink()
+        git(self.path, "checkout", "-q", "--", "changed.txt")
         self.now = self.NOW + timedelta(seconds=1800)
         self.assertEqual(s.run(self.wt).kind, "nothing")
         self.assertEqual(s.failing([self.wt]), [])

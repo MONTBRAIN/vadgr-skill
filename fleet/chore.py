@@ -6,6 +6,7 @@ from typing import Callable
 
 from fleet.hand import Hand
 from fleet.judge import Judge
+from supervisor.cycle import SAME
 
 
 class Fleet:
@@ -16,7 +17,7 @@ class Fleet:
     def step(self) -> str | None:
         now = self._monotonic()
         if self._last is not None and now - self._last < self.interval_s:
-            return None
+            return SAME
         self._last = now
         said = self._judge.step() or self._hand.step(self._judge.verdicts)
         # While a host is not known, what the owner needs is not known either.
@@ -27,4 +28,5 @@ class Fleet:
     def needs_you(self) -> list[str]:
         return [*(f"{host} does not count its time past the retirement window" for host in self._judge.hiding),
                 *(f"machine {machine} is gone" for machine in self._judge.lost_machines),
-                *(f"a record of {host} cannot be read" for host in self._judge.unreadable)]
+                *(f"a record of {host} cannot be read" for host in self._judge.unreadable),
+                *self._hand.without]

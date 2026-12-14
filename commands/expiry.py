@@ -14,6 +14,7 @@ from ledger.store import Ledger
 _TIMEOUT_S = 30
 _FORM = "%Y-%m-%dT%H:%M:%SZ"
 NONE, UNKNOWN = "none", "unknown"
+NAMES = ("GitHub token", "tailnet key", "agent login")
 
 
 @dataclass(frozen=True)
@@ -34,7 +35,7 @@ def _dated(name: str, value: Any) -> Expiry:
 
 
 def _github(api) -> Expiry:
-    name, answer = "GitHub token", api.get("user")
+    name, answer = NAMES[0], api.get("user")
     if answer.status != 200:
         return Expiry(name, UNKNOWN, None)
     header = answer.headers.get("github-authentication-token-expiration")
@@ -59,7 +60,7 @@ def _answer(run: probes.Run, *args: str) -> dict:
 
 
 def _tailnet(run: probes.Run) -> Expiry:
-    name, obj = "tailnet key", _answer(run, "tailscale", "status", "--json")
+    name, obj = NAMES[1], _answer(run, "tailscale", "status", "--json")
     here = obj.get("Self")
     if obj.get("BackendState") != "Running" or not isinstance(here, dict):
         return Expiry(name, UNKNOWN, None)
@@ -69,18 +70,30 @@ def _tailnet(run: probes.Run) -> Expiry:
 
 def _agent(run: probes.Run) -> Expiry:
     obj = _answer(run, "claude", "auth", "status", "--json")
-    return _dated("agent login", obj.get("loginExpiresAt") if obj.get("loggedIn") is True else None)
+    return _dated(NAMES[2], obj.get("loginExpiresAt") if obj.get("loggedIn") is True else None)
 
 
 def read(api, run: probes.Run) -> list[Expiry]:
     return [_github(api), _tailnet(run), _agent(run)]
 
 
+def newest(ledger: Ledger) -> dict:
+    """The dates that this host recorded last."""
+    latest = [r.body.get("dates") for r in ledger.records(ledger.host_id) if r.kind == "expiry" and not r.opaque]
+    return latest[-1] if latest and isinstance(latest[-1], dict) else {}
+
+
 def record(ledger: Ledger, expiries: list[Expiry]) -> None:
-    body = {"dates": {e.name: e.at.strftime(_FORM) if e.at is not None else e.state for e in expiries}}
-    latest = [r for r in ledger.records(ledger.host_id) if r.kind == "expiry" and not r.opaque]
-    if not latest or latest[-1].body != body:
-        ledger.append("expiry", body)
+    dates = {e.name: e.at.strftime(_FORM) if e.at is not None else e.state for e in expiries}
+    if newest(ledger) != dates:
+        ledger.append("expiry", {"dates": dates})
+
+
+def date_of(value: Any) -> datetime | None:
+    try:
+        return datetime.strptime(value, _FORM).replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
 
 
 def due(body: dict, lead_s: int, now: datetime) -> list[tuple[str, int | None]]:
@@ -93,9 +106,8 @@ def due(body: dict, lead_s: int, now: datetime) -> list[tuple[str, int | None]]:
     for name, value in dates.items():
         if value == NONE:
             continue
-        try:
-            at = datetime.strptime(value, _FORM).replace(tzinfo=timezone.utc)
-        except (TypeError, ValueError):
+        at = date_of(value)
+        if at is None:
             out.append((name, None))
             continue
         left = (at - now).total_seconds()

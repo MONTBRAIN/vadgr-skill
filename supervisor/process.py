@@ -7,6 +7,7 @@ is stopped.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import signal
@@ -22,7 +23,7 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from commands import host as H  # noqa: E402
+from commands import expiry, host as H, told  # noqa: E402
 from commands.clones import ensure_clone  # noqa: E402
 from commands.machine_lock import host_platform  # noqa: E402
 from commands.probes import Probe, run_tool  # noqa: E402
@@ -65,6 +66,8 @@ from supervisor.canary import Alone, Flag, Result  # noqa: E402
 from supervisor.children import Children  # noqa: E402
 from supervisor.config import CONFIG, Clone, Config, read_config, write_config  # noqa: E402,F401
 from supervisor.cycle import Cycle, Parts  # noqa: E402
+from supervisor.exits import ExitRecord  # noqa: E402
+from supervisor.expiring import Expiring  # noqa: E402
 from supervisor.facts import inputs  # noqa: E402
 from supervisor.handover import ACK, REQUEST, Handover, Pin  # noqa: E402
 from supervisor.hosted import Hosted  # noqa: E402
@@ -80,7 +83,7 @@ from supervisor.renewal import Renewal  # noqa: E402
 from supervisor.sessions import MAIN_TOKEN, Sessions  # noqa: E402
 from supervisor.snapshot import Snapshots  # noqa: E402
 from supervisor.spend import Spend, github_day, github_time  # noqa: E402
-from supervisor.starts import Backoff, Starts  # noqa: E402
+from supervisor.starts import Backoff, Ending, Starts  # noqa: E402
 from supervisor.state import State  # noqa: E402
 from supervisor.stuck import Stuck  # noqa: E402
 from supervisor.wake import Wake  # noqa: E402
@@ -152,23 +155,51 @@ def issue(runner: Runner, host_id: str, home_repo: str, owner: str, condition: s
         raise RuntimeError(result.why)
 
 
-def escalate(ledger: Ledger, runner: Runner | None, home_repo: str, now, owner: Callable[[], str] = lambda: NOBODY) -> Callable[[str, str], None]:
-    untold: dict[str, str] = {}        # the day of each that is recorded and has no issue yet: a caller tries again each minute
+class Teller:
+    """A record and an issue of what is wrong. Of a condition that lasts there is one of each until its end, also
+    after a restart: the same day finds the same issue again."""
 
-    def write(condition: str, why: str) -> None:
-        day = untold.get(condition) or f"{now():%Y-%m-%d}"
+    def __init__(self, ledger: Ledger, runner: Runner | None, home_repo: str, now, owner: Callable[[], str] = lambda: NOBODY):
+        self._ledger, self._runner, self._home_repo, self._now, self._owner = ledger, runner, home_repo, now, owner
+        self._lasting: dict[str, str] | None = None     # each condition with no end yet, and the day of its record
+        self._untold: dict[str, str] = {}        # of those of one time: recorded, and no issue yet. A caller tries again
+
+    def _days(self) -> dict[str, str]:
+        if self._lasting is None:
+            self._lasting = {c: r.at[:10] for c, r in told.lasting(self._ledger.records(self._ledger.host_id)).items()}
+        return self._lasting
+
+    def lasting(self) -> set[str]:
+        return set(self._days())
+
+    def __call__(self, condition: str, why: str, lasts: bool = False) -> None:
+        days = self._days() if lasts else self._untold
+        day = days.get(condition) or f"{self._now():%Y-%m-%d}"
         try:
-            if condition not in untold:
-                ledger.append("escalation", {"condition": condition, "why": why})
-                untold[condition] = day
-                ledger.push()
+            if condition not in days:
+                self._ledger.append(told.KIND, {"condition": condition, "why": why, **({"state": told.SET} if lasts else {})})
+                days[condition] = day
+                self._ledger.push()
         except (gitcmd.GitError, OSError):
-            if runner is None:
+            if self._runner is None:
                 raise
-        if runner is not None:
-            issue(runner, ledger.host_id, home_repo, owner(), condition, why, day)
-        untold.pop(condition, None)
-    return write
+        if self._runner is not None:
+            issue(self._runner, self._ledger.host_id, self._home_repo, self._owner(), condition, why, day)
+        self._untold.pop(condition, None)
+
+    def over(self, condition: str) -> None:
+        self._ledger.append(told.KIND, {"condition": condition, "why": "", "state": told.CLEARED})
+        self._days().pop(condition, None)
+        with contextlib.suppress(gitcmd.GitError, OSError):      # a chore pushes what is pending
+            self._ledger.push()
+
+
+def say_end(ledger: Ledger) -> Callable[[Ending, ExitRecord | None], None]:
+    """Why a session ended is in its log, which dies with the machine. The chore `ledger` pushes it."""
+    def say(ending: Ending, record: ExitRecord | None) -> None:
+        ledger.append("session-end", {"kind": ending.kind, "why": ending.why[:_REASON], "code": record.code if record else None,
+                                      "reason": record.reason[:_REASON] if record else "", "ticks": record.ticks if record else 0})
+    return say
 
 
 def _recorder(ledger: Ledger) -> Callable[[str, dict], None]:
@@ -357,8 +388,9 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
                 backoff=Backoff(values["backoff_initial_s"], values["backoff_max_s"]),
                 ticks=lambda token: ticks.read(supervisor.state, token).completed, log=lambda entry: cli.log(entry.id) if entry.id else "",
                 boot=lambda: machine.boot_id(platform), beat=beats.beat_now,
-                escalate=raise_it,
-                chores={"enabled": out.step, "stuck": stuck.step, "snapshots": snapshots, "lease": led.step, "spend": spend.step, "launcher": marker_chore(home, record, raise_it), "pin": pin.step, "canary": result.step, "alone": alone.step, "binder": binder.step, "children": children.step,
+                escalate=raise_it, over=raise_it.over, lasting=raise_it.lasting, ended=say_end(ledger),
+                chores={"enabled": out.step, "control": lambda: "; ".join(view.control_problems()) or None,
+                        **{f"expiry-{name.replace(' ', '-')}": ends.of(name) for name in expiry.NAMES}, "stuck": stuck.step, "snapshots": snapshots, "lease": led.step, "spend": spend.step, "launcher": marker_chore(home, record, raise_it), "pin": pin.step, "canary": result.step, "alone": alone.step, "binder": binder.step, "children": children.step,
                         "unlock": unlock_chore(home, lambda: machine.git_running(platform)),
                         "fleet": fleet.step, "relay": relay.step, "oracle": oracle.step, "hosted": hosted.step, "wake": wake.step if config.home_repo else lambda: None, "bridge": bridge.step, "phone": phone, "phone-said": phone_says, "cannot": lambda: cannot.step(stamp.phase, ticked()),
                         "ledger": lambda: _pending(ledger)},
@@ -444,7 +476,10 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
         relay = Relay(ledger, judging, api, holds=led.holds, home_repo=config.home_repo,
                       interval_s=values["lease_renewal_interval_s"], monotonic=time.monotonic, date=lambda: github_time(api))
 
-        raise_it = escalate(ledger, runner, config.home_repo, facts.now, lambda: owner_of(judging))     # one for every cycle: it knows what it recorded
+        raise_it = Teller(ledger, runner, config.home_repo, facts.now, lambda: owner_of(judging))     # one for every cycle: it knows what it recorded
+
+        ends = Expiring(ledger, lambda: expiry.read(api, run), now=facts.now, monotonic=time.monotonic,
+                        interval_s=values["reprobe_interval_s"])
 
         def prove() -> None:
             starts.completed_tick()

@@ -37,6 +37,7 @@ from ledger import lease as L  # noqa: E402
 from ledger.records import Record  # noqa: E402
 from ledger.store import Ledger, LedgerUnreachable  # noqa: E402
 from supervisor.config import read_config  # noqa: E402
+from supervisor.cycle import SAME  # noqa: E402
 from supervisor.tokens import main_problem  # noqa: E402
 
 FINDING, REQUEST, ANSWER = "owner-finding", "owner-request", "owner-answer"
@@ -96,12 +97,12 @@ class Relay:
             return None
         now = self._monotonic()
         if self._last is not None and now - self._last < self.interval_s:
-            return None
+            return SAME
         self._last = now
         try:
             self._view.refresh()
             if self._view.halted() is not None:
-                return None
+                return SAME
             found, read = self.found()
             for kind, body in found:
                 L.conductor_record(self._ledger, kind, body)

@@ -410,7 +410,7 @@ class CommandTests(ControlCase):
         self.owner_writes("hosts.json", "{", "bad")
         self.owner_writes("HALT", "", "stop all")
         code, out = self.run_main(self.any_clone())
-        self.assertEqual((code, out), (1, ["HALT by The Owner: stop all", "no valid host map"]))
+        self.assertEqual((code, out), (1, ["HALT by The Owner: stop all", "NEEDS YOU: 1", "hosts.json: not valid JSON: Expecting pr", "no valid host map"]))
 
 
 if __name__ == "__main__":

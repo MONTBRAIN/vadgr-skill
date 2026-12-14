@@ -17,7 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from commands import host as H  # noqa: E402
+from commands import host as H, told  # noqa: E402
 from commands.machine_lock import host_platform  # noqa: E402
 from gates import repo  # noqa: E402
 from gates.desk import Desk, Refused, Unjudged  # noqa: E402
@@ -153,7 +153,9 @@ class Cells:
     def every(self) -> str:
         why = rules.every(self.book, self.records, self.item.item, self.qualified)
         if why:
-            raise Refused(why)
+            said = told.for_owner(self.records, [h["host_id"] for h in (self.desk.view.host_map() or {"hosts": []})["hosts"]])
+            nobody = [p for p in PLATFORMS if told.no_host(p, self.item.item) in said]
+            raise Refused(why + (f"; no host for {', '.join(nobody)}" if nobody else ""))
         return ""
 
     def closing(self) -> str:

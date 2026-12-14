@@ -57,15 +57,25 @@ def owed_rows(owed: list[work.Owed]) -> list[list[work.Owed]]:
     return list(rows.values())
 
 
+def told_head(t: dict) -> str:
+    return f"{t['condition']} {screen.ago(t['age_s']) if t['age_s'] is not None else '?'}"
+
+
+def _told_line(t: dict) -> str:
+    return f"{told_head(t)}: {' '.join(t['why'].split())}"
+
+
 def _host(status, h) -> Answer:
     holds, owed = [w for w in status.works if w.host == h.host_id], [o for o in status.owed if o.host == h.host_id]
     stops, spent = status.stops_of.get(h.host_id, []), status.spent_of.get(h.host_id)
-    lines = [h.line(), *stops]
+    reports, end = status.told_of.get(h.host_id, []), status.end_of.get(h.host_id)
+    lines = [h.line(), *stops, *map(_told_line, reports)]
+    lines += [_told_line({**end, "condition": "last end"})] if end else []
     lines += [f"spend ${spent[1]:.0f}/${spent[2]:.0f} on {spent[0]}"] if spent else []
     lines += [f"holds {w.item}: {item_line(w)}" for w in holds]
     lines += [f"{owed_line(rows)} ({rows[0].item})" for rows in owed_rows(owed)]
     return _answer(status, lines, {"host": asdict(h), "stops": stops, "spend": spent, "holds": [asdict(w) for w in holds],
-                                   "owed": [asdict(o) for o in owed]})
+                                   "owed": [asdict(o) for o in owed], "told": reports, "last_end": end})
 
 
 def _gates(records, w: work.Work) -> list[dict]:

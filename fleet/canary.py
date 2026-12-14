@@ -14,6 +14,7 @@ from ledger import lease as L
 from ledger.records import Record
 from ledger.store import Ledger, LedgerUnreachable
 from supervisor.canary import KIND, bad, bound, failed, newest_bound, passed
+from supervisor.cycle import SAME
 from supervisor.pairs import SkillClone
 from supervisor.preflight import held_stop
 
@@ -55,12 +56,14 @@ class Binder:
 
     def step(self) -> str | None:
         now = self._monotonic()
-        if not self._holds() or (self._last is not None and now - self._last < self.interval_s):
+        if not self._holds():
             return None
+        if self._last is not None and now - self._last < self.interval_s:
+            return SAME
         self._last = now
         try:
             self._view.refresh()
-            return None if self._view.halted() is not None else self._bind()
+            return SAME if self._view.halted() is not None else self._bind()
         except (LedgerUnreachable, gitcmd.GitError, OSError) as exc:
             return f"no host is bound to the newest skill commit: {exc}"
         except L.NotHolder:

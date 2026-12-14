@@ -32,7 +32,7 @@ class ExpiringTests(RemoteCase):
         return out
 
     def dates(self):
-        return [r.body["dates"] for r in self.remote_records(HOST) if r.kind == "expiry"]
+        return [r.body["dates"] for r in self.mine.records(HOST) if r.kind == "expiry"]
 
     def step(self, after=3600) -> dict[str, str]:
         self.mono += after

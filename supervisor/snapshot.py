@@ -132,9 +132,7 @@ class Snapshots:
         for w in worktrees:
             last = kept.get(w.key)
             # A refused store push counts as an attempt: due again only after the interval.
-            at = (last.get("tried") or last.get("at")) if isinstance(last, dict) else None
-            # A time in the future, as after a clock step, is due at once.
-            if type(at) not in (int, float) or not 0 <= now - at < self.interval_s:
+            if not self._within((last.get("tried") or last.get("at")) if isinstance(last, dict) else None, now):
                 out.append(w)
         return out
 
@@ -162,9 +160,11 @@ class Snapshots:
 
     def _run(self, worktree: Worktree) -> Outcome:
         if not self._holds(worktree):
+            self._no_failure(worktree)
             return Outcome("epoch", f"this host does not hold epoch {worktree.epoch}")
         taken = take(worktree, self._host)
         if taken is None:
+            self._no_failure(worktree)
             return Outcome("nothing")
         secret = self._scan(Path(worktree.path), taken.parent, taken.commit)
         if secret is not None:
@@ -179,16 +179,15 @@ class Snapshots:
                                          "parent": taken.parent, "left_out": taken.left_out})
         try:
             failed = self._store_after_record(worktree, taken.commit, name)
-        except Exception:
-            self._tried(worktree)           # a time-out of either push is an attempt too
+        except Exception as exc:
+            self._tried(worktree, str(exc))           # a time-out of either push is an attempt too
             raise
         if failed is not None:
             # The last stored snapshot and its slot stay as they were; only the
             # time of the attempt is kept, so the next one waits for the interval.
-            self._tried(worktree)
+            self._tried(worktree, f"{failed.kind} {failed.why}")
             return failed
-        self._state.write(STATE_FILE, {"keys": {**self._kept(), worktree.key: {
-            "at": self._now().timestamp(), "slot": slot, "commit": taken.commit}}})
+        self._keep(worktree, {"at": self._now().timestamp(), "slot": slot, "commit": taken.commit})
         return Outcome("stored", commit=taken.commit)
 
     def _store_after_record(self, worktree: Worktree, commit: str, name: str) -> Outcome | None:
@@ -203,9 +202,33 @@ class Snapshots:
                             timeout=_TIMEOUT_S, check=False)
         return None if stored.returncode == 0 else Outcome("store", stored.stderr.strip())
 
-    def _tried(self, worktree: Worktree) -> None:
-        self._state.write(STATE_FILE, {"keys": {**self._kept(), worktree.key: {
-            **(self._kept().get(worktree.key) or {}), "tried": self._now().timestamp()}}})
+    def _entry(self, worktree: Worktree) -> dict:
+        last = self._kept().get(worktree.key)
+        return last if isinstance(last, dict) else {}
+
+    def _keep(self, worktree: Worktree, entry: dict) -> None:
+        if entry != self._entry(worktree):
+            self._state.write(STATE_FILE, {"keys": {**self._kept(), worktree.key: entry}})
+
+    def _tried(self, worktree: Worktree, why: str) -> None:
+        now, last = self._now().timestamp(), self._entry(worktree)
+        self._keep(worktree, {**last, "tried": now, "failing": last.get("failing", now), "why": why})
+
+    def _no_failure(self, worktree: Worktree) -> None:
+        self._keep(worktree, {k: v for k, v in self._entry(worktree).items() if k not in ("failing", "why")})
+
+    def failing(self, worktrees: list[Worktree]) -> list[tuple[str, str]]:
+        """What has not been stored for an interval or longer since an attempt of it failed, and why the last one did."""
+        now, out = self._now().timestamp(), []
+        for w in worktrees:
+            last = self._entry(w)
+            if "failing" in last and not self._within(last["failing"], now):
+                out.append((w.key, str(last.get("why"))))
+        return out
+
+    def _within(self, at: object, now: float) -> bool:
+        """A time in the future, as after a clock step, is not."""
+        return type(at) in (int, float) and 0 <= now - at < self.interval_s
 
 
 def stored_refs(store_url: str, worktree: Worktree, host_id: str, cwd: Path) -> dict[str, str]:

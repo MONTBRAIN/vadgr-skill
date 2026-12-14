@@ -147,7 +147,7 @@ class HostMapTests(ViewCase):
 
 
 class ControlProblemTests(ViewCase):
-    GOOD = {"hosts.json": json.dumps(VERSION_ONE, indent=1), "constants.json": json.dumps(DEFAULT_CONSTANTS)}
+    GOOD = {"hosts.json": json.dumps(VERSION_ONE, indent=1), "constants.json": json.dumps(full_constants())}
 
     def setUp(self):
         super().setUp()
@@ -165,17 +165,17 @@ class ControlProblemTests(ViewCase):
 
     def test_what_is_wrong_with_a_file_is_one_line_of_it(self):
         self.problems(self.GOOD)
-        bad = {**DEFAULT_CONSTANTS, "surprise": 1}
+        bad = full_constants(surprise=1)
         bad.pop("daily_spend_usd_per_host")
         (line,) = self.problems({"constants.json": json.dumps(bad)})
         self.assertTrue(line.startswith("constants.json: "), line)
         self.assertIn("surprise", line)
         self.assertIn("daily_spend_usd_per_host", line)
-        self.assertEqual(self.seen.constants(), DEFAULT_CONSTANTS)
+        self.assertEqual(self.seen.constants(), full_constants())
         self.assertEqual([line.partition(":")[0] for line in self.problems({"hosts.json": "{"})], ["hosts.json", "constants.json"])
 
     def test_one_that_was_never_there_is_no_fault_and_one_that_is_gone_is(self):
-        self.assertEqual(self.problems({"hosts.json": self.GOOD["hosts.json"]}), [])
+        self.assertEqual(self.problems({}), [])
         self.problems({**self.GOOD, "authority/settings.json": SETTINGS, "authority/ceiling.json": "{", "authority/mode.json": "{"})
         names = ("hosts.json", "constants.json", "authority/settings.json")
         self.assertEqual(self.problems(dict.fromkeys((*names, "authority/ceiling.json", "authority/mode.json"))),

@@ -503,13 +503,15 @@ class SnapshotChoreTests(WorkCase):
         snaps = Snapshots(self.home, self.mine, self.storage.as_uri(), HOST, scan=scan.Scanner(self.home), holds=lambda e: True,
                           interval_s=1800, now=lambda: now[0])
         chore = worktrees.snapshot_chore(self.home, snaps, listed=lambda key: key in self.flagged)
-        self.storage.rename(self.tmp / "away.git")
+        hook = self.storage / "hooks" / "pre-receive"         # it answers, and takes nothing
+        hook.write_bytes(b"#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
         self.assertIn(self.key, chore())
         self.assertIsNone(chore())
         now[0] += timedelta(seconds=1800)
         for _ in range(3):
             said = chore()
-            self.assertEqual((said.count(self.key), said.startswith(self.key)), (1, True))
+            self.assertEqual((said.count(f"{self.key}: "), said.startswith(self.key)), (1, True))
         self.flagged = [self.key]
         self.assertIsNone(chore())
 

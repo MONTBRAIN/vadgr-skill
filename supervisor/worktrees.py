@@ -66,15 +66,18 @@ def snapshot_chore(home: Path, snapshots: Snapshots, listed: Callable[[str], boo
     registry = Registry(home)
 
     def chore() -> str | None:
-        said = []
+        said: dict[str, str] = {}
+        mine = [w for w in registry.read() if not listed(w.key)]
         # Each git call of a snapshot has its own time limit; many of them can
         # still outlast the hang limit.
         with alive_during(touch, sign_s):
-            for w in snapshots.due([w for w in registry.read() if not listed(w.key)]):
+            for w in snapshots.due(mine):
                 got = snapshots.run(w)
                 if got.kind not in ("stored", "nothing"):
-                    said.append(f"{w.key}: {got.kind} {got.why}".strip())
-        return "; ".join(said) or None
+                    said[w.key] = f"{got.kind} {got.why}".strip()
+        for key, why in snapshots.failing(mine):      # between two attempts too
+            said.setdefault(key, why)
+        return "; ".join(f"{key}: {why}" for key, why in said.items()) or None
     return chore
 
 

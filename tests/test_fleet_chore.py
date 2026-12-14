@@ -17,11 +17,11 @@ class ChoreTests(unittest.TestCase):
         self.fleet = Fleet(self.judge, self.hand, interval_s=120, monotonic=lambda: self.now)
 
     def test_at_the_cadence_and_the_hand_after_the_judge(self):
+        said = []
         for _ in range(5):
-            self.fleet.step()
+            said.append(self.fleet.step())
             self.now += 60
-        self.assertEqual(self.judged, [100.0, 220.0, 340.0])
-        self.assertEqual([self.fleet.step() for _ in range(2)], [None, SAME])
+        self.assertEqual((self.judged, said), ([100.0, 220.0, 340.0], [None, SAME, None, SAME, None]))
         self.assertEqual(self.handed, [{"h": "v"}] * 3)
 
     def test_what_could_not_be_read_hands_nothing_on(self):
