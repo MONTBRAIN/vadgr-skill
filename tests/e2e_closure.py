@@ -4,10 +4,10 @@ Each cell has a reference of its own: a search of every path of the tree in ever
 Python's own finder over the tree written to a folder, git's own pattern engine, and the command
 over a real manifest. Nothing is written on GitHub; the trees are in a folder the driver removes.
 
-    python tests/e2e_closure.py --evidence <dir> [--cache <dir>] [--skill-at <commit>]
+    python tests/e2e_closure.py --evidence <dir> --constants <file> [--cache <dir>] [--skill-at <commit>]
 
-`--cache` keeps the fetched files by their git object id, which names their content, so a later run
-reads them again without asking GitHub. `--skill-at` reads this repository's tree at a commit of this
+`--constants` is the owner's `constants.json`. `--cache` keeps the fetched files by their git object id,
+which names their content, so a later run reads them again without asking GitHub. `--skill-at` reads this repository's tree at a commit of this
 checkout, through git, in place of its default branch on GitHub: a branch not yet pushed or merged
 is checked that way.
 """
@@ -46,11 +46,6 @@ REPOS = ["MONTBRAIN/vadgr", "MONTBRAIN/vadgr-computer-use", "MONTBRAIN/vadgr-mob
          "MONTBRAIN/vadgr-skill"]
 WHOLE = {"vadgr", "vadgr-computer-use", "vadgr-mobile", "vadgr-skill"}    # the documents: too many files
 FOLDER = ".github/workflows/"
-EXPRESSIONS = ["github.repository", "github.run_id", "github.run_attempt", "runner.temp", "runner.os"]
-ACTIONS = ["actions/checkout", "actions/setup-python", "actions/upload-artifact", "actions/download-artifact",
-           "actions/create-github-app-token"]
-CODE = {"vadgr-skill": ["verify/", "oracle/"]}
-PIN = "3.12"
 LOGIN = "owner"
 _SCRIPT = re.compile(r"""[^\s'"();|&<>=,{}`]+\.(?:py|sh|bash|zsh|ps1|psm1|psd1|js|mjs|cjs|ts|bat|cmd|dart|rb|pl)\b""", re.I)
 
@@ -93,7 +88,7 @@ class Lazy(dict):
         return value
 
 
-def main(evidence: Path, cache: Path | None = None, skill_at: str | None = None) -> int:
+def main(evidence: Path, constants: dict, cache: Path | None = None, skill_at: str | None = None) -> int:
     commit, dirty = head()
     run_id = "closure-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out = evidence / run_id
@@ -147,14 +142,6 @@ def main(evidence: Path, cache: Path | None = None, skill_at: str | None = None)
         return fetch
 
     try:
-        pins = {a: gh(f"repos/{a}/commits/HEAD")["sha"] for a in ACTIONS}
-        constants = {"expression_allow": EXPRESSIONS, "action_allow": pins, "set_two_environments": [],
-                     "set_one_workflows": {f.split("/")[1]: [f"{FOLDER}secret-scan.yml"] for f in REPOS},
-                     "set_one_code": CODE, "python": PIN,
-                     # The values the control branch's constants will hold: the scan scripts run git, and
-                     # the documents' branch gate runs gh with the token GitHub gives the job.
-                     "script_tools": ["gh", "git"], "script_modules": [], "script_expressions": [],
-                     "script_env": ["GH_TOKEN"]}
         rules = Rules.of(constants)
         tips, trees, results = {}, {}, {}
         for full in REPOS:
@@ -186,8 +173,8 @@ def main(evidence: Path, cache: Path | None = None, skill_at: str | None = None)
                         docs[w.path] = load(texts[w.path].decode("utf-8"))
                     except (Refused, UnicodeDecodeError):
                         pass
-            found_roots, root_refusals = roots(files, workflows, CODE.get(repo, []))
-            found = closure(files, found_roots, docs, PIN, Allow.of(constants))
+            found_roots, root_refusals = roots(files, workflows, constants["set_one_code"].get(repo, []))
+            found = closure(files, found_roots, docs, constants["python"], Allow.of(constants))
             results[repo] = {"workflows": workflows, "docs": docs, "roots": found_roots, "root_refusals": root_refusals,
                              "found": found}
 
@@ -330,8 +317,8 @@ def main(evidence: Path, cache: Path | None = None, skill_at: str | None = None)
                         docs[w.path] = load(texts[w.path].decode("utf-8"))
                     except (Refused, UnicodeDecodeError):
                         pass
-            rts, rrefused = roots(sub, wfs, CODE.get(repo, []))
-            lib = closure(sub, rts, docs, PIN, Allow.of(constants))
+            rts, rrefused = roots(sub, wfs, constants["set_one_code"].get(repo, []))
+            lib = closure(sub, rts, docs, constants["python"], Allow.of(constants))
             paths = [*lib.files, *(w.path for w in wfs if w.set == 1)]
             own = Owners.read({p: f.data for p, f in sub.items() if p in PLACES})
             refusals = rrefused + covered(paths, own, None, LOGIN, "base") + covered(paths, own, None, LOGIN, "head")
@@ -368,7 +355,7 @@ def main(evidence: Path, cache: Path | None = None, skill_at: str | None = None)
              "standard names, names the walk treats as shadows, or __main__",
              {"python": sys.version.split()[0], "files": scanned, "names": len(names), "outside": outside_names,
               "unreadable": unreadable},
-             sys.version_info[:2] == tuple(int(x) for x in PIN.split(".")) and scanned > 500 and not outside_names)
+             sys.version_info[:2] == tuple(int(x) for x in constants["python"].split(".")) and scanned > 500 and not outside_names)
     finally:
         remove_tree(work)
         removed = not work.exists()
@@ -565,7 +552,8 @@ def _git_lines(repo: Path, patterns: tuple, paths: list, env: dict) -> dict:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--evidence", type=Path, required=True)
+    parser.add_argument("--constants", type=Path, required=True, help="the owner's constants.json")
     parser.add_argument("--cache", type=Path)
     parser.add_argument("--skill-at", help="read this repository's tree at a commit of this checkout")
     args = parser.parse_args()
-    sys.exit(main(args.evidence, args.cache, args.skill_at))
+    sys.exit(main(args.evidence, json.loads(args.constants.read_text(encoding="utf-8")), args.cache, args.skill_at))

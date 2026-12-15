@@ -3,15 +3,16 @@ matrix, read from `E2E/<version>/e2e.md`, and what a change of a runbook loses."
 
 import re
 from bisect import bisect_right
+from collections import Counter
 from dataclasses import dataclass, field
 
+from verify import documents
 from verify.documents import Table, fenced, kept, lines, tables
 from verify import parts
 
 PATH = re.compile(r"E2E/\d+\.\d+\.\d+/e2e\.md")
 PLATFORMS = frozenset({"wsl", "linux", "windows", "macos", "android", "ios", "windows native", "native windows",
                        "native linux"})
-_HEADING = re.compile(r"(#{1,6}) (.*)")
 _BLOCK = re.compile(r"\*\*Cell ([A-Za-z0-9][A-Za-z0-9._-]*) - ")
 _TITLE = re.compile(r"([A-Za-z][A-Za-z0-9._-]*): ")
 _LABEL = re.compile(r" *(\*\*)?([A-Za-z][A-Za-z0-9]*(?: [A-Za-z0-9]+){0,5})(:\*\*|\*\*:|:)")
@@ -28,7 +29,7 @@ class Runbook:
 @dataclass
 class _Parsed:
     book: Runbook
-    record: set         # the keys of the record cells: rows of tables headed # or id with no kind column
+    record: set         # the keys of the record cells: rows of tables of cells with no kind column
     signs: list         # why each sign of a cell that no cell of a known form holds is one
 
 
@@ -91,8 +92,23 @@ def _owed(text: str) -> set[tuple[str, str]]:
     return {(cell.id, platform) for platform in parts.PLATFORMS for cell in book.cells_of(platform)}
 
 
-def _cells_table(t: Table) -> bool:
-    return bool(t.header) and (t.header[0] == "#" or t.header[0].lower() == "id")
+def for_gates(text: str) -> str | None:
+    """Why the gates of an item cannot read it, or None."""
+    try:
+        parts.parse(text)
+    except parts.Unreadable as e:
+        return str(e)
+    return None
+
+
+def doubled(base: str | None, head: str) -> list[str]:
+    """Why nobody can say which row of the head is a cell of the gates: its id is there more often than
+    it was. The comparison counts the rows of one id in their order, so a copy of the old row in front
+    would stand for the reworded one that the gates read. Any cell may be one when they cannot read the head."""
+    was, now = (Counter(ident for ident, _ in read(text or "").cells) for text in (base, head))
+    of_gates = now if for_gates(head) else {cell.id for cell in parts.parse(head).cells}
+    return [f"cell {ident} is there {now[ident]} times, and was there {was[ident]}" for ident in sorted(of_gates)
+            if now[ident] > max(1, was[ident])]
 
 
 def _column_kind(header: str) -> str | None:
@@ -153,41 +169,32 @@ def _runs(every: list[str], fence: list[bool], breaks: set, start: int, end: int
     return {kind: _flat(texts) for kind, texts in parts.items()}
 
 
-def _section_ends(headings: dict, size: int) -> dict[int, int]:
-    """For each heading, the next heading of its level or a higher one, or the end of the file."""
-    ends, later = {}, []        # later: the headings after this one that may still end an earlier one
-    for k in sorted(headings, reverse=True):
-        level = headings[k][0]
-        while later and later[-1][1] > level:
-            later.pop()
-        ends[k] = later[-1][0] if later else size
-        later.append((k, level))
-    return ends
-
-
 def _parse(text: str) -> _Parsed:
     every = lines(text)
     fence = fenced(every)
     found = tables(every, fence)
-    headings = {k: (len(m.group(1)), m.group(2)) for k, line in enumerate(every)
-                if not fence[k] and (m := _HEADING.fullmatch(line))}
+    headings = documents.headings(every, fence)
+    in_results = documents.results(headings, len(every))
+    of_cells = documents.cell_tables(found, in_results)
+    starts = {t.start for t in of_cells}
+    others = [t for t in found if t.start not in starts]
     breaks = _breaks(every, fence, headings, found)
     cells = []      # (line, form, id, texts), in any order until sorted
-    for t in (t for t in found if _cells_table(t)):
+    for t in of_cells:
         kinds = [_column_kind(h) for h in t.header]
         for n, row in t.rows:
             texts = {kind: _flat([c for c, k in zip(row, kinds) if k == kind])
                      for kind in ("expected", "oracle") if kind in kinds}
-            cells.append((n, "row", row[0], texts))
+            cells.append((n, "row", documents.plain(row[0]), texts))
     blocks = [(k, m.group(1)) for k, line in enumerate(every) if not fence[k] and (m := _BLOCK.match(line))]
     titled = {k: m.group(1) for k, (_, title) in headings.items()
               if (m := _TITLE.match(title)) is not None and any(c.isdigit() for c in m.group(1))}
-    # A start of a cell is a line of a table headed # or id, its header included, a block's first line,
+    # A start of a cell is a line of a table of cells, its header included, a block's first line,
     # and every heading that starts with an id, cell or not: where a cell ends never depends on what follows.
-    starts = sorted([k for t in found if _cells_table(t) for k in (t.start, *(n for n, _ in t.rows))]
+    starts = sorted([k for t in of_cells for k in (t.start, *(n for n, _ in t.rows))]
                     + [k for k, _ in blocks] + list(titled))
     heading_lines = sorted(headings)
-    section_end = _section_ends(headings, len(every))
+    section_end = documents.section_ends(headings, len(every))
 
     def after(sorted_lines: list[int], k: int) -> int:
         at = bisect_right(sorted_lines, k)
@@ -212,36 +219,29 @@ def _parse(text: str) -> _Parsed:
         numbered[line] = seen[ident]
         if form == "row" and not texts:
             record.add((ident, seen[ident]))
-    _matrix(book, len(every), found, headings, section_end, numbered)
-    return _Parsed(book, record, _signs(every, fence, found, breaks, blocks, sorted(held)))
+    _matrix(book, of_cells, [t for t in others if in_results[t.start]], numbered)
+    return _Parsed(book, record, _signs(every, fence, found, others, breaks, blocks, sorted(held)))
 
 
-def _matrix(book: Runbook, size: int, found: list[Table], headings: dict, section_end: dict, numbered: dict) -> None:
-    inside = [0] * (size + 1)   # how many results sections hold each line, by a difference array
-    for k, (_, title) in headings.items():
-        if "results" in title.lower():
-            inside[k + 1] += 1
-            inside[section_end[k]] -= 1
-    for k in range(1, size + 1):
-        inside[k] += inside[k - 1]
+def _matrix(book: Runbook, of_cells: list[Table], of_results: list[Table], numbered: dict) -> None:
     seen: dict[tuple[str, str], int] = {}
-    for t in (t for t in found if inside[t.start] and not _cells_table(t)):
+    for t in of_results:
         for _, row in t.rows:
             key = (t.header[0], row[0])
             seen[key] = seen.get(key, 0) + 1
             for column in range(1, len(t.header)):
                 book.matrix[(t.header[0], row[0], seen[key], t.names[column])] = row[column]
-    for t in (t for t in found if _cells_table(t)):
+    for t in of_cells:
         platforms = [c for c, h in enumerate(t.header) if h.replace("*", "").replace("`", "").strip(" ").lower() in PLATFORMS]
         for n, row in t.rows:
             for c in platforms:
                 book.matrix[(t.header[0], row[0], numbered[n], t.names[c])] = row[c]
 
 
-def _signs(every, fence, found: list[Table], breaks: set, blocks, held: list) -> list[str]:
+def _signs(every, fence, found: list[Table], others: list[Table], breaks: set, blocks, held: list) -> list[str]:
     out = []
-    for t in found:
-        if not _cells_table(t) and any(_column_kind(h) for h in t.header):
+    for t in others:
+        if any(_column_kind(h) for h in t.header):
             out.append((t.start, f"line {t.start + 1}: a table of {t.header[0] or 'no first header'} holds an "
                                  "expected or oracle column, and is not a table of cells"))
     firsts = [a for a, _ in held]
@@ -256,9 +256,5 @@ def _signs(every, fence, found: list[Table], breaks: set, blocks, held: list) ->
     starts = {k for k, _ in blocks}
     out += [(k, f"line {k + 1}: a line that starts **Cell and is not the start of a cell")
             for k, line in enumerate(every) if not fence[k] and line.startswith("**Cell ") and k not in starts]
-    # tables() reads a whole run of pipe lines as one table or as none, so these lines are whole runs.
-    in_a_table = {k for t in found for k in range(t.start, t.end)}
-    piped = [not fence[k] and line.lstrip(" ").startswith("|") and k not in in_a_table for k, line in enumerate(every)]
-    out += [(k, f"line {k + 1}: a run of lines that start with | and make no table")
-            for k in range(len(every)) if piped[k] and not (k and piped[k - 1])]
+    out += documents.loose(every, fence, found)
     return [why for _, why in sorted(out)]

@@ -901,6 +901,22 @@ class ImportTests(unittest.TestCase):
             with self.subTest(extra=extra):
                 self.assertIn("ambiguous", py({"m.py": "import a\n", "a.py": "", extra: ""})[1]["m.py"])
 
+    def test_a_file_that_python_loads_before_the_source_of_a_package(self):
+        for extra in ("a/__init__.pyd", "a/__init__.cpython-312-x86_64-linux-gnu.so", "a/__init__.pyc"):
+            with self.subTest(extra=extra):
+                self.assertIn("ambiguous", py({"m.py": "import a\n", "a/__init__.py": "", extra: ""})[1]["m.py"])
+        files = {"a/__init__.py": "", "a/__main__.py": ""}
+        self.assertEqual(flow(step("python -m a"), files)[1], {})
+        for extra in ("a/__init__.pyd", "a/__main__.pyc"):
+            with self.subTest(main=extra):
+                self.assertIn("ambiguous", " ".join(flow(step("python -m a"), {**files, extra: ""})[1].values()))
+
+    def test_a_tree_with_a_folder_of_compiled_python_is_refused(self):
+        for extra in ("__pycache__/a.cpython-312.pyc", "s/__PyCache__/x.txt"):
+            with self.subTest(extra=extra):
+                refused = py({"m.py": "import a\n", "a.py": "", extra: ""})[1]
+                self.assertIn("compiled Python", refused.get(extra, ""))
+
     def test_not_source_and_namespace(self):
         self.assertIn("not source", py({"m.py": "import a\n", "a.pyc": ""})[1]["m.py"])
         self.assertIn("namespace", py({"m.py": "import a.b\n", "a/b.py": ""})[1]["m.py"])
@@ -1813,6 +1829,16 @@ class PieceTests(Text):
                 refused = flow(step(text, working_directory="scripts"), {"scripts/deploy.sh": "echo ok\n"},
                                allow=TOOLS)[1]
                 self.assertIn("line 1:", refused.get(WF, ""))
+
+    def test_an_env_that_is_no_list_of_names_is_refused(self):
+        plain = ("on: workflow_dispatch\npermissions:\n  contents: write\njobs:\n  a:\n    runs-on: ubuntu-latest\n"
+                 "    steps:\n" + SETUP + step("tool ok"))
+        self.assertEqual(flow(plain, {}, allow=TOOLS)[1], {})
+        for at, old in (("", "jobs:\n"), ("job", "    steps:\n")):
+            text = plain.replace(old, ("    " if at else "") + "env: ${{ fromJSON(inputs.env) }}\n" + old, 1)
+            self.assertNotEqual(text, plain)
+            with self.subTest(at=at):
+                self.assertIn("env: not a list of names", flow(text, {}, allow=TOOLS)[1].get(WF, ""))
 
     def test_a_tree_name_with_a_backslash_is_refused(self):
         refused = flow(step("tool ok"), {"t\\x.sh": "x", "t/y.sh": "x"}, allow=TOOLS)[1]

@@ -110,8 +110,8 @@ def _registry(module: ast.Module, bound: dict[str, list[ast.AST]], parents: dict
         if isinstance(n, ast.Subscript) and isinstance(n.ctx, (ast.Store, ast.Del)) and _is(n.value, name):
             raise Unreadable(f"{name} is changed through a subscript")
         if (shape != "pattern" and isinstance(n, ast.Attribute) and _is(n.value, name)
-                and not (n.attr in READS and isinstance(n.ctx, ast.Load))):
-            raise Unreadable(f"{name}.{n.attr}: only a read of {', '.join(sorted(READS))} may use it")
+                and not (n.attr in READS and isinstance(call := parents.get(n), ast.Call) and call.func is n)):
+            raise Unreadable(f"{name}.{n.attr}: only a call of {', '.join(sorted(READS))} may use it")
     if shape == "value":
         if not _plain(node, top=True):
             raise Unreadable(f"{name} is not a plain literal")

@@ -19,9 +19,8 @@ from verify.documents import Unreadable, compare_plan, compare_progress, kept, l
 from verify.facts import Facts, Stored
 from verify.owners import PLACES
 from verify.registries import TABLE, derive
-from verify.workflows import Rules, _canon, tree
+from verify.workflows import Rules, _canon, is_workflow, tree
 
-_FOLDER = ".github/workflows/"
 
 
 @dataclass
@@ -36,7 +35,7 @@ def side(repo: str, files: dict, base: dict, constants: dict, login: str, errors
     """One tree read with the workflow enumerator and the closure, the sets of its workflows read
     from `base`, and the base's code owners errors."""
     def flows(of: dict) -> dict:
-        return {p: bytes_of(of, p) for p in of if p.startswith(_FOLDER) and p.endswith((".yml", ".yaml"))}
+        return {p: bytes_of(of, p) for p in of if is_workflow(p)}
 
     workflows = tree(repo, flows(files), flows(base), Rules.of(constants))
     found, refused = check(repo, files, base, constants, login, errors)
@@ -180,7 +179,10 @@ def compare(repo: str, base: dict, head: dict, facts, branch: str, head_sha: str
         try:
             now = _text(head, path)
             if now is not None and now != was:
-                refused |= {(path, why) for why in runbooks.complete(runbooks.read(now), now)}
+                refused |= {(path, why) for why in [*runbooks.complete(runbooks.read(now), now), *runbooks.doubled(was, now)]}
+                # What its cells owed before is not known, so nothing says what a repair takes away.
+                if was is not None and (why := runbooks.for_gates(was)) is not None and runbooks.for_gates(now) is None:
+                    base_cannot(path, why)
         except Unreadable as e:
             refused.add((path, str(e)))
             now = None

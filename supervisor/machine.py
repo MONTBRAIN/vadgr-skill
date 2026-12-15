@@ -77,7 +77,8 @@ def _linux_started(pid: int) -> str | None:
 
 
 def _macos_started(pid: int) -> str | None:
-    call = probes.run_tool(["ps", "-o", "stat=,lstart=", "-p", str(pid)], _TIMEOUT_S)
+    # ps writes the time in the language and the time zone of who asks, and launchd has others than a terminal.
+    call = probes.run_tool(["/usr/bin/env", "LC_ALL=C", "TZ=UTC", "ps", "-o", "stat=,lstart=", "-p", str(pid)], _TIMEOUT_S)
     if call.code is None:
         raise OSError(call.why)
     state, _, started = call.out.strip().partition(" ")

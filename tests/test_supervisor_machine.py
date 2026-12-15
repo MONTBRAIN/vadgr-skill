@@ -44,6 +44,14 @@ class BootTests(unittest.TestCase):
             M.boot_id("plan9")
 
 
+class MacTimeTests(unittest.TestCase):
+    def test_the_time_is_one_text_whoever_asks(self):
+        # ps writes it in the language and the time zone of who asks, and the launcher has others than a terminal.
+        with mock.patch.object(M.probes, "run_tool", return_value=Call(0, "S    Mon Dec 14 20:00:00 2026\n", "")) as asked:
+            self.assertEqual(M.started(7, "macos"), "Mon Dec 14 20:00:00 2026")
+        self.assertEqual(asked.call_args.args[0][:4], ["/usr/bin/env", "LC_ALL=C", "TZ=UTC", "ps"])
+
+
 class ProcessTests(unittest.TestCase):
     def child(self) -> subprocess.Popen:
         p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])

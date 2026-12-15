@@ -270,18 +270,18 @@ class Oracle:
         # An untimed tag counts from the first reading of this process that saw it.
         self._first_seen = {key: self._first_seen.get(key, reading.now) for key in reading.untimed}
         records = self._records()
-        recorded: dict[str, dict] = {}
+        recorded: dict[tuple[str, str], dict] = {}
         for r in records:
             if r.kind == "defect" and not r.opaque and isinstance(r.body.get("key"), str):
-                recorded[r.body["key"]] = r.body
+                recorded[str(r.body.get("repo")), r.body["key"]] = r.body
         for d in reading.defects:
             body = {"key": d.key, "repo": d.repo, "minors": list(d.minors), "at": d.at, "weight": d.weight,
                     "kinds": list(d.kinds), "sources": list(d.sources)}
-            old = recorded.get(d.key)
+            old = recorded.get((d.repo, d.key))
             if old is None or any(old.get(k) != body[k] for k in ("weight", "minors", "at", "kinds", "sources")):
                 self._record("defect", body)
                 if old is None:
-                    self._report(f"defect {d.key}", f"{d.repo} {', '.join(d.minors) or '-'}: {', '.join(d.kinds)} at {d.at}, weight {d.weight}")
+                    self._report(f"defect {d.repo} {d.key}", f"{', '.join(d.minors) or '-'}: {', '.join(d.kinds)} at {d.at}, weight {d.weight}")
         for repo, tag in reading.untimed:
             if (repo, tag) not in self._untimed:
                 self._untimed.add((repo, tag))

@@ -5,12 +5,10 @@ patterns over the text, the workflow enumerator and the closure over one tree, p
 copies of the real trees, the merged history, and the command over real manifests. Nothing is
 written on GitHub.
 
-    python tests/e2e_compare.py --evidence <dir> --fixture <file> [--cache <dir>] [--skill-at <commit>]
+    python tests/e2e_compare.py --evidence <dir> --constants <file> [--cache <dir>] [--skill-at <commit>]
         [--history <n>]
 
-`--fixture` is a JSON file that states the owner's constants which name documents and file lists:
-`policy_documents`, `decision_register`, `plan` and `workflow_migration`. `--cache` keeps the fetched
-files by their git object id. `--skill-at` reads this repository's tip at a commit of this checkout,
+`--constants` is the owner's `constants.json`. `--cache` keeps the fetched files by their git object id. `--skill-at` reads this repository's tip at a commit of this checkout,
 through git, in place of its default branch on GitHub. `--history` is the number of merged pull
 requests read for each repository, 20 unless given.
 """
@@ -36,7 +34,7 @@ sys.path.insert(0, str(SKILL))
 from commands.clones import remove_tree  # noqa: E402
 from oracle.answers import PAGE, PAGES  # noqa: E402
 from oracle.plans import _IN_PHASE, iterations, rows  # noqa: E402
-from tests.e2e_closure import ACTIONS, EXPRESSIONS, _git_blob  # noqa: E402
+from tests.e2e_closure import _git_blob  # noqa: E402
 from tests.pair_world import head  # noqa: E402
 from verify import runbooks  # noqa: E402
 from verify.cells import blob  # noqa: E402
@@ -54,7 +52,6 @@ NAMES = ["vadgr", "vadgr-computer-use", "vadgr-mobile", "vadgr-docs", "vadgr-ski
 PRODUCTS = ["vadgr", "vadgr-computer-use", "vadgr-mobile"]
 DOCS, SKILL_REPO = "vadgr-docs", "vadgr-skill"
 FOLDER = ".github/workflows/"
-PIN = "3.12"
 LOGIN = "owner"
 # What the real runbooks are known to hold.
 NO_CELL = {("vadgr-computer-use", v) for v in ("0.4.0", "0.4.1", "0.5.0", "0.6.0", "0.6.1", "0.7.0")}
@@ -142,19 +139,34 @@ def _own_tables(every: list[str], fence: list[bool]) -> list[tuple[int, list[str
     return out
 
 
-def _headed_by_id(header: list[str]) -> bool:
-    return header[0] == "#" or header[0].lower() == "id"
+def _in_results(every: list[str], fence: list[bool]) -> list[bool]:
+    """Each line that is in a section whose heading says results."""
+    levels = {k: len(m.group(1)) for k, line in enumerate(every) if not fence[k] and (m := _HEADING.match(line))}
+    inside = [False] * len(every)
+    for k, level in levels.items():
+        if "results" in every[k].lower():
+            end = next((j for j in sorted(levels) if j > k and levels[j] <= level), len(every))
+            for j in range(k, end):
+                inside[j] = True
+    return inside
+
+
+def _of_cells(header: list[str], in_results: bool) -> bool:
+    """A table of cells: headed # or id, or headed cell outside the results, where it says how each ended."""
+    first = header[0].replace("*", "").replace("`", "").strip().lower()
+    return first in ("#", "id") or (first == "cell" and not in_results)
 
 
 def own_cells(body: str) -> tuple[list, set]:
     """A runbook's cells by the driver's own patterns, in file order: (id, n, form) for each, n counting
-    earlier cells of the same id; and the keys of the record cells, rows of tables headed # or id with
+    earlier cells of the same id; and the keys of the record cells, rows of tables of cells with
     no expected, oracle or verdict column."""
     every = body.replace("\r\n", "\n").split("\n")
     fence = _fences(every)
+    inside = _in_results(every, fence)
     found, starts, record_rows = [], set(), set()
     for k, header, rows_ in _own_tables(every, fence):
-        if _headed_by_id(header):
+        if _of_cells(header, inside[k]):
             kinds = any(w in h.lower() for h in header for w in ("expected", "oracle", "verdict"))
             for n, row in rows_:
                 found.append((n, row[0], "row"))
@@ -198,20 +210,14 @@ def own_cells(body: str) -> tuple[list, set]:
 
 def own_matrix(body: str) -> set:
     """The platform entries by the driver's own patterns, as (table, row, column): every column after the
-    first of each table in a results section that is not headed # or id, and each platform column of a
-    table headed # or id."""
+    first of each table in a results section that is no table of cells, and each platform column of a
+    table of cells."""
     every = body.replace("\r\n", "\n").split("\n")
     fence = _fences(every)
-    levels = {k: len(m.group(1)) for k, line in enumerate(every) if not fence[k] and (m := _HEADING.match(line))}
-    inside = [False] * len(every)
-    for k, level in levels.items():
-        if "results" in every[k].lower():
-            end = next((j for j in sorted(levels) if j > k and levels[j] <= level), len(every))
-            for j in range(k, end):
-                inside[j] = True
+    inside = _in_results(every, fence)
     out = set()
     for k, header, rows_ in _own_tables(every, fence):
-        if _headed_by_id(header):
+        if _of_cells(header, inside[k]):
             for j, h in enumerate(header):
                 if h.replace("*", "").replace("`", "").strip().lower() in _PLATFORMS:
                     out |= {(header[0], row[0], h) for _, row in rows_}
@@ -260,7 +266,7 @@ def _version(tag: str):
     return tuple(int(x) for x in m.groups()) if m else None
 
 
-def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None, history: int) -> int:
+def main(evidence: Path, constants: dict, cache: Path | None, skill_at: str | None, history: int) -> int:
     commit, dirty = head()
     run_id = "compare-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out = evidence / run_id
@@ -418,12 +424,6 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
         return ".".join(map(str, max(found))) if found else None
     budget: dict = {}
     try:
-        pins = {a: gh(f"repos/{a}/commits/HEAD")["sha"] for a in ACTIONS}
-        constants = {"expression_allow": EXPRESSIONS, "action_allow": pins, "set_two_environments": [],
-                     "set_one_workflows": {n: [f"{FOLDER}secret-scan.yml"] for n in NAMES},
-                     "set_one_code": {SKILL_REPO: ["verify/", "oracle/"]}, "python": PIN,
-                     "script_tools": [], "script_modules": [], "script_expressions": [], "script_env": [],
-                     "repositories": repositories, "gate_repository": SKILL_REPO, **fixture}
         plans_path, progress_path = constants["plan"]["plans"], constants["plan"]["progress"]
         rules = Rules.of(constants)
         trees: dict = {}
@@ -950,13 +950,9 @@ def main(evidence: Path, fixture: dict, cache: Path | None, skill_at: str | None
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--evidence", type=Path, required=True)
-    parser.add_argument("--fixture", type=Path, required=True, help="the owner's constants that name documents")
+    parser.add_argument("--constants", type=Path, required=True, help="the owner's constants.json")
     parser.add_argument("--cache", type=Path)
     parser.add_argument("--skill-at", help="read this repository's tip at a commit of this checkout")
     parser.add_argument("--history", type=int, default=20)
     args = parser.parse_args()
-    owner = json.loads(args.fixture.read_bytes().decode("utf-8"))
-    missing = {"policy_documents", "decision_register", "plan", "workflow_migration"} - set(owner)
-    if missing:
-        sys.exit(f"the fixture lacks {sorted(missing)}")
-    sys.exit(main(args.evidence, owner, args.cache, args.skill_at, args.history))
+    sys.exit(main(args.evidence, json.loads(args.constants.read_text(encoding="utf-8")), args.cache, args.skill_at, args.history))

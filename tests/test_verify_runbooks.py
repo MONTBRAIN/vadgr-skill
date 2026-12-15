@@ -1,10 +1,12 @@
+import time
 import unittest
 
 from tests.test_verify_parts import BOOK
 
+from verify import parts
 from verify.documents import Unreadable
 from verify.parts import PLATFORMS as OWNERS
-from verify.runbooks import PATH, adds_to, compare, complete, read
+from verify.runbooks import PATH, adds_to, compare, complete, doubled, read
 
 P = "E2E/1.2.3/e2e.md"
 
@@ -266,6 +268,39 @@ class CellTests(unittest.TestCase):
             self.assertLess(time.monotonic() - start, 3.0)
 
 
+class DoubledTests(unittest.TestCase):
+    """A second row with the id of a cell of the gates: nobody can say which of them is the old one."""
+
+    TABLE = BOOK[BOOK.index("| # | Pre"):BOOK.index("Measured:")]
+
+    def test_a_copy_of_the_old_row_elsewhere_is_told(self):
+        weak = BOOK.replace("it is there", "anything at all")
+        head = weak.replace("## Part A: the install", self.TABLE + "## Part A: the install")
+        self.assertEqual(compare(P, BOOK, head), [])
+        self.assertEqual(doubled(BOOK, head), ["cell A1 is there 2 times, and was there 1", "cell AW2 is there 2 times, and was there 1"])
+
+    def test_a_head_that_the_gates_cannot_read_hides_no_copy(self):
+        weak = BOOK.replace("it is there", "anything at all")
+        head = weak.replace("## Part A: the install", self.TABLE + "## Part A: the install") + "\n| a | b |\nno table\n"
+        with self.assertRaises(parts.Unreadable):
+            parts.parse(head)
+        self.assertIn("cell A1 is there 2 times, and was there 1", doubled(BOOK, head))
+
+    def test_many_tables_are_read_in_a_moment(self):
+        start = time.monotonic()
+        read("| # | Expected |\n|---|---|\n| A1 | x |\n\n" * 10_000)
+        self.assertLess(time.monotonic() - start, 3)
+
+    def test_a_new_runbook_and_one_that_had_both(self):
+        twice = BOOK.replace("## Part A: the install", self.TABLE + "## Part A: the install")
+        self.assertEqual(len(doubled(None, twice)), 2)
+        self.assertEqual(doubled(twice, twice + "\nmore\n"), [])
+        self.assertEqual(doubled(None, BOOK), [])
+
+    def test_an_id_that_is_no_cell_of_the_gates_may_repeat(self):
+        self.assertEqual(doubled(BOOK, BOOK + "\n| # | file |\n|---|---|\n| Z9 | again |\n"), [])
+
+
 class AddsToTests(unittest.TestCase):
     def test_equal_texts_and_an_empty_base(self):
         self.assertTrue(adds_to("a b.", "a b."))
@@ -344,7 +379,7 @@ class MatrixTests(unittest.TestCase):
             for head, want in (
                     (base.replace("Windows, Linux, macOS, WSL", "macOS"), {("CU-L1", "windows"), ("CU-L1", "linux"), ("CU-L1", "wsl")}),
                     (base.replace("Windows, Linux, macOS, WSL", "every host except WSL"), set()),
-                    (base.replace("| # | Precondition", "| id | Precondition"), None),
+                    (base.replace("| # | Precondition", "| row | Precondition"), None),
                     (base.replace("| A: the install | pass | not run |", "| A: the install | Not-Needed: x | not run |"), {("A1", "wsl"), ("AW2", "wsl")}),
                     (base.replace("Legend:", "| Part | WSL |\n|---|---|\n| A | Not-Needed: x |\n\nLegend:"), {("A1", "wsl"), ("AW2", "wsl")}),
                     (base + "\nmore prose\n", set()), (base, set())):

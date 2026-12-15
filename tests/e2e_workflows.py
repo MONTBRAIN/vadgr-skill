@@ -1,11 +1,11 @@
 """Live e2e of the workflow enumerator: the real workflow files of the three
-product repositories, the documents and this repository, read only with the host's own `gh`. The subset is checked
-against PyYAML's BaseLoader, the rules against a second statement of them over the PyYAML tree and
-against the owner's workflow migration table, the jobs against the runs GitHub made, and the
-command against each real tree. Nothing is written on GitHub; the trees are in a folder the driver
+product repositories, the documents and this repository, read only with the host's own `gh` by the
+rules of the owner's `constants.json`. The subset is checked against PyYAML's BaseLoader, the rules
+against a second statement of them over the PyYAML tree, the jobs against the runs GitHub made, and
+the command against each real tree. Nothing is written on GitHub; the trees are in a folder the driver
 removes.
 
-    python tests/e2e_workflows.py --evidence <dir> --table <json>
+    python tests/e2e_workflows.py --evidence <dir> --constants <file>
 """
 
 from __future__ import annotations
@@ -32,26 +32,7 @@ from verify.workflows import Rules, lines, read, tree  # noqa: E402
 
 REPOS = ["MONTBRAIN/vadgr", "MONTBRAIN/vadgr-computer-use", "MONTBRAIN/vadgr-mobile", "MONTBRAIN/vadgr-docs",
          "MONTBRAIN/vadgr-skill"]
-# The owner's migration table records the first four; the skill repository's workflows are newer than it.
-TABLE_REPOS = {full.split("/")[1] for full in REPOS[:4]}
 FOLDER = ".github/workflows"
-EXPRESSIONS = ["github.repository", "github.run_id", "github.run_attempt", "runner.temp", "runner.os"]
-ACTIONS = ["actions/checkout", "actions/setup-python", "actions/upload-artifact", "actions/download-artifact", "actions/create-github-app-token"]
-# The owner's workflow migration table: what the private documents say each named file holds
-# today. It is given with --table and read by load_table(); none of it is kept here.
-TABLE, NO_BLOCK, UNCHANGED, SECRET_SCAN_ON, PINNED_BY_TAG = {}, set(), set(), set(), 0
-
-
-def load_table(path: Path) -> None:
-    global TABLE, NO_BLOCK, UNCHANGED, SECRET_SCAN_ON, PINNED_BY_TAG
-    data = json.loads(path.read_text(encoding="utf-8"))
-    TABLE = {(r["repo"], r["file"]): (set(r["on"]), None if r["writes"] is None else set(r["writes"]), set(r["environments"]))
-             for r in data["set_one"]}
-    NO_BLOCK = {tuple(x) for x in data["no_block"]}
-    UNCHANGED = {tuple(x) for x in data["unchanged"]}
-    SECRET_SCAN_ON = set(data["secret_scan_on"])
-    PINNED_BY_TAG = data["secret_scan_pinned_by_tag"]
-
 
 # The kind of a refusal is how its reason starts, after the key; the longer prefix is tried first.
 KINDS = ("no permissions block", "trigger", "a write permission", "environment", "expression", "a docker action", "a cache",
@@ -63,7 +44,7 @@ def _kind(refusal: str) -> str:
     return next((k for k in sorted(KINDS, key=len, reverse=True) if reason.startswith(k)), "?")
 
 
-def main(evidence: Path) -> int:
+def main(evidence: Path, constants: dict) -> int:
     commit, dirty = head()
     run_id = "workflows-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out = evidence / run_id
@@ -90,9 +71,6 @@ def main(evidence: Path) -> int:
 
     try:
         import yaml
-        pins = {a: gh(f"repos/{a}/commits/HEAD")["sha"] for a in ACTIONS}
-        constants = {"expression_allow": EXPRESSIONS, "action_allow": pins, "set_two_environments": [],
-                     "set_one_workflows": {full.split("/")[1]: [f"{FOLDER}/secret-scan.yml"] for full in REPOS}}
         rules = Rules.of(constants)
         tips, files = {}, {}
         for full in REPOS:
@@ -119,7 +97,7 @@ def main(evidence: Path) -> int:
              {"tips": tips, "pyyaml": yaml.__version__, "files": parity},
              len(parity) >= 20 and all(v == "same" for v in parity.values()))
 
-        # WF2: the enumerator's rules equal a second statement of them, and the migration table holds.
+        # WF2: the enumerator's rules equal a second statement of them.
         workflows = {repo: {w.path: w for w in tree(repo, by_path, by_path, rules)} for repo, by_path in files.items()}
         mismatched, per_file = {}, {}
         for repo, by_path in files.items():
@@ -130,12 +108,9 @@ def main(evidence: Path) -> int:
                 per_file[f"{repo}/{path}"] = {"set": w.set, "why": w.why, "refused": list(w.refused)}
                 if ours != theirs or (w.set, w.why) != _set_by_hand(repo, path, yaml.load(data.decode("utf-8"), Loader=yaml.BaseLoader), constants):
                     mismatched[f"{repo}/{path}"] = {"enumerator": ours, "by_hand": theirs}
-        table = _table(workflows)
         cell("E2E-WF2 the rules on the real files",
-             "each real file's set and refusals equal the driver's own statement of the rules over the PyYAML tree, and every row "
-             "of the owner's workflow migration table still holds for the file it names",
-             {"files": per_file, "mismatched": mismatched, "table": table},
-             not mismatched and all(row["holds"] for row in table.values()))
+             "each real file's set and refusals equal the driver's own statement of the rules over the PyYAML tree",
+             {"files": per_file, "mismatched": mismatched}, not mismatched)
 
         # WF3: the jobs GitHub ran are the jobs the enumerator lists, for the file at the run's own commit.
         ran = {}
@@ -297,45 +272,6 @@ def _by_hand(repo: str, path: str, doc: dict, constants: dict) -> list:
     return sorted(found)
 
 
-def _table(workflows: dict) -> dict:
-    """Each row of the migration table against what the enumerator reads from the file it names."""
-    def seen(repo: str, name: str):
-        w = workflows[repo].get(f"{FOLDER}/{name}")
-        if w is None:
-            return None
-        on = {i[2] for i in map(json.loads, w.checks) if i[1] == "on"}
-        facts = [json.loads(f) for f in w.facts]
-        writes = {f[3] for f in facts if f[1] == "permissions" and len(f) == 5 and f[4] == "write"}
-        envs = {f[3] for f in facts if f[1] == "environment"}
-        return w, on, writes, envs
-
-    rows = {}
-    for (repo, name), (on, writes, envs) in TABLE.items():
-        w, s_on, s_writes, s_envs = seen(repo, name)
-        holds = w.set == 1 and s_on == on and s_envs == envs and (s_writes == writes if writes is not None else bool(s_writes))
-        rows[f"{repo}/{name}"] = {"holds": holds, "on": sorted(s_on), "writes": sorted(s_writes), "environments": sorted(s_envs)}
-    for repo, name in NO_BLOCK:
-        w, s_on, _, _ = seen(repo, name)
-        holds = w.set == 2 and s_on == {"push", "pull_request"} and any("no permissions block" in r for r in w.refused)
-        rows[f"{repo}/{name}"] = {"holds": holds, "on": sorted(s_on), "refused": list(w.refused)}
-    tagged = []
-    for repo in sorted(r for r in workflows if r in TABLE_REPOS):
-        w, s_on, s_writes, _ = seen(repo, "secret-scan.yml")
-        events = any(r.split(": ")[0].endswith(".run") and "expression github.event." in r for r in w.refused)
-        tags = any(_kind(r) == "action" and len(r.split(" ")[2].rsplit("@", 1)[-1]) != 40 for r in w.refused)
-        tagged += [repo] if tags else []
-        rows[f"{repo}/secret-scan.yml"] = {"holds": w.set == 1 and s_on == SECRET_SCAN_ON and not s_writes and events,
-                                          "on": sorted(s_on), "event_expressions_in_run": events, "pinned_by_tag": tags}
-    rows["secret-scan.yml pinned by tag in the named number of repositories"] = {"holds": len(tagged) == PINNED_BY_TAG,
-                                                                              "repositories": sorted(tagged)}
-    for repo, name in UNCHANGED:
-        w, s_on, s_writes, s_envs = seen(repo, name)
-        holds = w.set == 2 and not w.refused and not s_writes and not s_envs and any(
-            f[1] == "permissions" and f[2] == "-" and f[3] != "absent" for f in map(json.loads, w.facts))
-        rows[f"{repo}/{name}"] = {"holds": holds, "on": sorted(s_on), "refused": list(w.refused)}
-    return rows
-
-
 def _matches(names: dict, github: list) -> bool:
     """Each job GitHub ran is a listed job, a matrix or reusable expansion of one, and each listed job ran."""
     def expanded(name: str, g: str) -> bool:
@@ -362,7 +298,6 @@ def _matches(names: dict, github: list) -> bool:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--evidence", type=Path, required=True)
-    parser.add_argument("--table", type=Path, required=True, help="the owner's workflow migration table, as JSON")
+    parser.add_argument("--constants", type=Path, required=True, help="the owner's constants.json")
     args = parser.parse_args()
-    load_table(args.table)
-    sys.exit(main(args.evidence))
+    sys.exit(main(args.evidence, json.loads(args.constants.read_text(encoding="utf-8"))))

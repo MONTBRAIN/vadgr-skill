@@ -24,7 +24,7 @@ from effects.github import Unreadable, branch_repo  # noqa: E402
 from effects.run import tools  # noqa: E402
 from gates.desk import Desk, Refused, Unjudged  # noqa: E402
 from gates.items import Item, current as current_item  # noqa: E402
-from gates import reviewed  # noqa: E402
+from gates import decided, reviewed  # noqa: E402
 from gates.mode import approval, current, digest, listed, settings_of  # noqa: E402
 from ledger.control import MODE, mode_of  # noqa: E402
 from ledger import gitcmd  # noqa: E402
@@ -48,9 +48,9 @@ def api_of() -> Any:
     return Api(run_tool)
 
 
-def download(docs: str, run: int, folder: Path) -> bool:
-    """The verdict artifact of a run, into a folder."""
-    return run_tool(["gh", "run", "download", str(run), "-R", docs, "-n", "verdict", "-D", str(folder)], _TIMEOUT_S).code == 0
+def download(docs: str, run: int, folder: Path, name: str = "verdict") -> bool:
+    """An artifact of a run, into a folder."""
+    return run_tool(["gh", "run", "download", str(run), "-R", docs, "-n", name, "-D", str(folder)], _TIMEOUT_S).code == 0
 
 
 def fork_of(desk: Desk, repo: str) -> str:
@@ -172,11 +172,15 @@ class Delivery:
         if fails:
             last = fails[-1]
             raise Refused(f"fail on {' and '.join(last.verdict.on)} of {last.commit[:12]}, unless its input changed")
-        docs = settings_of(self.desk.view)["docs"]
-        branch = self.read(f"repos/{docs}").get("default_branch")
-        if used_today(self.api.get, docs, str(branch), now_text()[:10]) >= self.desk.view.constants()["review_daily_cap"]:
+        docs, branch = self._docs()
+        if used_today(self.api.get, docs, branch, now_text()[:10]) >= self.desk.view.constants()["review_daily_cap"]:
             raise Refused(reviewed.CAP)
         raise Unjudged("no review yet")
+
+    def _docs(self) -> tuple[str, str]:
+        """The repository of the documents, and its default branch."""
+        docs = settings_of(self.desk.view)["docs"]
+        return docs, str(self.read(f"repos/{docs}").get("default_branch"))
 
     def _whole(self, repo: str, commit: str) -> list[dict]:
         rows, total = self.runs(repo, commit)
@@ -196,6 +200,38 @@ class Delivery:
                 why = reviewed.reasons(self.api, lambda run, folder: download(docs, run, folder), self.desk.home, docs, repo, said)
                 self.desk.append(*(("finding", b) for b in reviewed.bodies(self.item.item, self.item.epoch, said, why)))
         return fails
+
+    # -- what the verifying workflow decided -------------------------------------------------
+
+    def decided(self) -> str:
+        return self._decided(self.item.repo)
+
+    def decided_docs(self) -> str:
+        return self._decided(settings_of(self.desk.view)["docs"])
+
+    def _decided(self, repo: str) -> str:
+        """Why the verifying workflow does not merge this pull request, or does not release the merged item."""
+        self.more = {"pr": self.number}
+        pull = self.pull(repo)
+        released = pull.get("merged") is True and repo == self.item.repo and self.item.state == "merged"
+        if pull.get("merged") is True and not released:
+            return ""
+        docs, branch = self._docs()
+        decision = decided.newest(self.api, lambda run, folder: download(docs, run, folder, decided.ARTIFACT), self.desk.home, docs, branch)
+        run = f"(the run of {decision.run['started']})"
+        if released:
+            version, state = decided.of_release(decision, repo) or (None, "the verifying workflow has not read it")
+            if (version, state) == (f"v{self.item.minor}", "released"):
+                return ""
+            raise (Refused if state.startswith("refused") else Unjudged)(f"{version or 'no version'}: {state}")
+        found = decided.of_pull(decision, repo, int(str(self.number)), self.head, self.item.state in ("ready", "merged"))
+        if found is None:
+            raise Unjudged(f"the verifying workflow has not read #{self.number} at this head {run}")
+        stops, waits = found
+        if stops:
+            raise Refused("; ".join(stops))
+        # The act job reads GitHub again before it merges, and can stop there.
+        raise Unjudged(f"{'; '.join(waits) or 'nothing stops it, and it is not merged yet'} {run}")
 
     def _merge(self, clone: Path) -> str:
         pull = self.pull()
@@ -342,9 +378,11 @@ class Delivery:
 GATES: dict[str, Callable[[Delivery], str]] = {
     "ci": Delivery.ci, "merged-upstream": Delivery.merged, "released-upstream": Delivery.released, "tracker": Delivery.tracker,
     "clean-trees": Delivery.clean, "owner-design": Delivery.owner_design, "owner-merge": Delivery.owner_merge,
-    "review": Delivery.review, "review-docs": Delivery.review_docs}
+    "review": Delivery.review, "review-docs": Delivery.review_docs, "decided": Delivery.decided,
+    "decided-docs": Delivery.decided_docs}
 
-ASKED_AGAIN = (*reviewed.GATES, "owner-design", "owner-merge")       # once a tick while they wait
+# Once a tick while they wait.
+ASKED_AGAIN = (*reviewed.GATES, "owner-design", "owner-merge", "decided", "decided-docs")
 
 
 def main(argv: list[str]) -> int:

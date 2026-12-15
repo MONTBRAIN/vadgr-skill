@@ -17,6 +17,7 @@ class Defect:
     weight: int
     kinds: tuple
     sources: tuple
+    times: tuple               # of each signal that is no patch of it: the brake counts the defect at each
 
 
 def _first(signals: list[Signal]) -> Signal:
@@ -35,7 +36,7 @@ def defects(found: list[Signal]) -> list[Defect]:
         same = [c for c in chains if c[0].repo == one.repo and any(s.commits & one.commits for s in c)]
         chains = [c for c in chains if c not in same] + [[s for c in same for s in c] + [one]]
     patches = sorted((s for s in found if s.kind == "patch"), key=lambda s: number(s.minor) or (0, 0, 0))
-    taken: set[str] = set()
+    taken: set[tuple[str, str]] = set()
     out = []
     for chain in sorted(chains, key=lambda c: (_first(c).at or "", _first(c).source)):
         first = _first(chain)
@@ -45,12 +46,13 @@ def defects(found: list[Signal]) -> list[Defect]:
                 and (_above(p, minors) or own & p.commits)]
         chosen = fits[0] if fits else None
         if chosen is not None:
-            taken.add(chosen.source)
+            taken.add((chosen.repo, chosen.source))
         kinds = {s.kind for s in chain} | ({"patch"} if chosen else set())
         out.append(Defect(first.source, first.repo, tuple(sorted(set(minors), key=number)), first.at or "",
                           2 if "quiet-fix" in kinds else 1, tuple(sorted(kinds)),
-                          tuple(sorted({s.source for s in chain} | ({chosen.source} if chosen else set())))))
+                          tuple(sorted({s.source for s in chain} | ({chosen.source} if chosen else set()))),
+                          tuple(sorted(s.at or "" for s in chain))))
     for p in patches:
-        if p.source not in taken:
-            out.append(Defect(p.source, p.repo, (p.minor,), p.at or "", 1, ("patch",), (p.source,)))
+        if (p.repo, p.source) not in taken:
+            out.append(Defect(p.source, p.repo, (p.minor,), p.at or "", 1, ("patch",), (p.source,), (p.at or "",)))
     return sorted(out, key=lambda d: (d.at, d.key))

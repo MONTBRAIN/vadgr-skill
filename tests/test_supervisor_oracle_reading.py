@@ -323,23 +323,34 @@ class ChoreTests(unittest.TestCase):
         self.assertIsNone(self.step())
         self.assertEqual(self.kinds(), ["defect", "brake"])
         self.assertEqual(self.written[1][1]["state"], "off")
-        self.assertEqual(self.raised, ["defect revert:0"])
+        self.assertEqual(self.raised, ["defect vadgr revert:0"])
         self.step()
-        self.assertEqual((self.kinds(), self.raised), (["defect", "brake"], ["defect revert:0"]))
+        self.assertEqual((self.kinds(), self.raised), (["defect", "brake"], ["defect vadgr revert:0"]))
 
     def test_a_defect_that_changes_is_recorded_again_and_not_reported_again(self):
         self.step()
         self.reading = Reading((defect(0, "0.7.9", key="revert:0"),), (), self.now)
         self.step()
         self.assertEqual(self.kinds(), ["defect", "brake", "defect"])
-        self.assertEqual(self.raised, ["defect revert:0"])
+        self.assertEqual(self.raised, ["defect vadgr revert:0"])
+
+    def test_the_same_patch_tag_of_two_repositories_is_two_defects_each_recorded_once(self):
+        one = defect(0, "0.6.1", key="patch:v0.6.1")
+        self.reading = Reading((one,), (), self.now)
+        self.step()
+        self.reading = Reading((one, replace(one, repo="vadgr-mobile")), (), self.now)
+        self.step()
+        self.step()
+        self.assertEqual([b["repo"] for k, b in self.written if k == "defect"], ["vadgr", "vadgr-mobile"])
+        self.assertEqual([r for r in self.raised if r.startswith("defect")],
+                         ["defect vadgr patch:v0.6.1", "defect vadgr-mobile patch:v0.6.1"])
 
     def test_a_defect_with_one_more_source_is_recorded_again(self):
         self.step()
         (one,) = self.reading.defects
         self.reading = Reading((replace(one, sources=(*one.sources, "revert:more")),), (), self.now)
         self.step()
-        self.assertEqual((self.kinds(), self.raised), (["defect", "brake", "defect"], ["defect revert:0"]))
+        self.assertEqual((self.kinds(), self.raised), (["defect", "brake", "defect"], ["defect vadgr revert:0"]))
 
     def test_a_trip_writes_the_brake_and_escalates_once(self):
         self.reading = Reading((defect(0, "0.7.8"), defect(DAY / 2, "0.7.8")), (), self.now)
@@ -503,7 +514,7 @@ class ChoreTests(unittest.TestCase):
         self.assertEqual(self.kinds(), ["defect", "brake"])
         self.fail_raise = False
         self.step()
-        self.assertEqual(self.raised, ["defect revert:0"])
+        self.assertEqual(self.raised, ["defect vadgr revert:0"])
 
     def test_nothing_is_done_without_the_lease_or_before_the_interval(self):
         self.holds = False

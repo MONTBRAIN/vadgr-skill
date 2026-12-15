@@ -4,12 +4,15 @@ version register, and the tracker by the facts its new lines claim."""
 
 import re
 from dataclasses import dataclass
+from itertools import accumulate
 
 from oracle.plans import fences, rows
 from verify.facts import Beyond
 
+_WIDEST = 64        # columns; the widest table of any runbook has 17, and a wider one costs its width times its rows
 _DELIMITER = re.compile(r"[: ]*-[-: ]*")
 _SPLIT = re.compile(r"(?<!\\)\|")
+_HEADING = re.compile(r"(#{1,6}) (.*)")
 _WHERE = "## Where each repo is now"
 _ONE_VERSION = re.compile(r"\**`(\d+\.\d+\.\d+)`\**")
 _VERSIONS = re.compile(r"`(\d+\.\d+\.\d+)`")
@@ -76,6 +79,8 @@ def tables(lines: list[str], fence: list[bool]) -> list[Table]:
             end += 1
         header = cells(lines[k])
         delimiter = cells(lines[k + 1]) if end - k >= 2 else []
+        if len(header) > _WIDEST:
+            raise Unreadable(f"line {k + 1}: a table of {len(header)} columns, and {_WIDEST} are the most that are read")
         if header and len(delimiter) == len(header) and all(_DELIMITER.fullmatch(c) for c in delimiter):
             rows = [(n, _fitted(cells(lines[n]), len(header))) for n in range(k + 2, end)]
             found.append(Table(k, header, _names(header), rows, end))
@@ -101,6 +106,54 @@ def _names(header: list[str]) -> list[str]:
         used.add(name)
         out.append(name)
     return out
+
+
+def plain(cell: str) -> str:
+    """A cell of a table as the id, the title or the value that it shows, bold or not."""
+    return " ".join(cell.replace("**", "").split())
+
+
+def headings(every: list[str], fence: list[bool]) -> dict[int, tuple[int, str]]:
+    """Each heading outside a fence: its line, its level and its title."""
+    return {k: (len(m.group(1)), m.group(2)) for k, line in enumerate(every)
+            if not fence[k] and (m := _HEADING.fullmatch(line))}
+
+
+def section_ends(headings: dict, size: int) -> dict[int, int]:
+    """For each heading, the next heading of its level or a higher one, or the end of the file."""
+    ends, later = {}, []        # later: the headings after this one that may still end an earlier one
+    for k in sorted(headings, reverse=True):
+        level = headings[k][0]
+        while later and later[-1][1] > level:
+            later.pop()
+        ends[k] = later[-1][0] if later else size
+        later.append((k, level))
+    return ends
+
+
+def results(headings: dict, size: int) -> list[bool]:
+    """Whether each line is in a section of results: one whose heading says so, with all below it."""
+    inside, ends = [0] * (size + 1), section_ends(headings, size)
+    for k, (_, title) in headings.items():
+        if "results" in title.lower():
+            inside[k + 1] += 1
+            inside[ends[k]] -= 1
+    return [held > 0 for held in accumulate(inside)]
+
+
+def cell_tables(found: list[Table], in_results: list[bool]) -> list[Table]:
+    """The tables of cells, for the gates of an item and for the comparison: one headed # or id, or one
+    headed cell that is in no section of results, where such a table says how each cell ended."""
+    return [t for t in found if (first := plain(t.header[0]).lower()) in ("#", "id") or (first == "cell" and not in_results[t.start])]
+
+
+def loose(every: list[str], fence: list[bool], found: list[Table]) -> list[tuple[int, str]]:
+    """Each run of lines that looks like a table and is none, so its rows would be read by nobody."""
+    # tables() reads a whole run of pipe lines as one table or as none, so these lines are whole runs.
+    in_a_table = {k for t in found for k in range(t.start, t.end)}
+    piped = [not fence[k] and line.lstrip(" ").startswith("|") and k not in in_a_table for k, line in enumerate(every)]
+    return [(k, f"line {k + 1}: a run of lines that start with | and make no table")
+            for k in range(len(every)) if piped[k] and not (k and piped[k - 1])]
 
 
 def kept(base: list[str], head: list[str]) -> int | None:

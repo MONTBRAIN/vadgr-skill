@@ -154,6 +154,30 @@ documents' worktree. When the gate is still refused after its findings are close
 change what the review read, so go back again. `error`, `cap` and "no review yet" need nothing of you
 but the next tick.
 
+While the item is `designed`, `proving`, `ready` or `merged`, ask once a tick what the verifying job last
+decided: `delivery.py decided` with the same arguments for the product's pull request, also after its
+merge, and `delivery.py decided-docs` for the design's and the evidence's while each is open. `pass` says
+that it is merged, or released after the merge. `error` names what it waits for, and needs the next tick.
+Only an `unread`, or a "has not read", that two runs say in the same words needs more:
+`move --to blocked --why <its words>`.
+`refused` is yours to end, by the word after the gate:
+
+- `tip refused`: merge the default branch into your branch. A product's item then goes back to
+  `implementing`, since no proof is of the new head.
+- another `refused`: the finding says what is wrong. Fix it, and go back when the product's head moves.
+- `lost`: the change takes away a check, a cell, a platform or a rule. Change it so that it keeps each.
+- `owner`: only the owner can let it through. Take the change of that file out when the minor can ship
+  without it.
+
+What the minor cannot ship without is the owner's to merge. First bring the item to `ready`, if it is
+not there yet, so that what the owner merges is proved. Then `move --to blocked --why "<the finding>: approve and merge
+<repo>#<n>"`, and `items.py look --item <id> --found <the finding> --owner change --read <document>`, with
+each document that you looked in for a ruling. That puts it before the owner. After the merge, `move` the
+item back to where it was, and go on.
+
+A `refused` after the merge is of the release, and no change of this item ends it. Block the item with its
+words, and find the cause: `items.py look --item <id> --found <text>`.
+
 ## `ready`, `merged`, `released`
 
 `owner-merge` of `delivery.py`, on the pull request and its head, is the owner's approving review

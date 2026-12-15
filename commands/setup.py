@@ -289,6 +289,9 @@ def main(argv: list[str]) -> int:
     how.add_argument("--readmit", action="store_true")
     how.add_argument("--check", action="store_true", help="verify this host and change nothing")
     args = parser.parse_args(argv)
+    # One path for the units and the hook, which are read from other folders. It is not resolved: a link
+    # or a short name would then give another name than the one that each later step is given.
+    args.home = Path(os.path.abspath(args.home.expanduser()))
     view = LedgerView(args.clone, control_branch=args.control_branch)
     try:
         view.refresh_control()

@@ -795,5 +795,16 @@ class TimeoutTests(unittest.TestCase):
         self.assertFalse(_alive(pid))                              # the helper ended too, not only git
 
 
+class EndOfAGitTests(unittest.TestCase):
+    def test_a_group_that_has_ended_is_no_error(self):
+        # A Mac answers for a group whose processes have all ended that it may not be signalled.
+        for said in (ProcessLookupError(), PermissionError()):
+            ended = mock.Mock(pid=7)
+            with mock.patch.object(gitcmd.os, "name", "posix"), mock.patch.object(gitcmd.os, "killpg", side_effect=said, create=True), \
+                    mock.patch.object(gitcmd.signal, "SIGKILL", 9, create=True):
+                gitcmd._end_tree(ended)
+            ended.kill.assert_called_once_with()
+
+
 if __name__ == "__main__":
     unittest.main()

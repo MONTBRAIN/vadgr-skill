@@ -1,8 +1,10 @@
+import time
 import unittest
 
 from tests import support  # noqa: F401  puts the skill on the path
 
 from verify.parts import PLATFORMS, Unreadable, parse
+from verify.runbooks import read
 
 BOOK = """# 0.9.9 - a probe: e2e runbook
 
@@ -91,6 +93,50 @@ class PartTests(unittest.TestCase):
     def test_a_row_with_another_number_of_columns(self):
         with self.assertRaises(Unreadable):
             parse(BOOK.replace("| A1 | fresh |", "| A1 | fresh | more |"))
+
+
+class CostTests(unittest.TestCase):
+    def test_many_cells_are_read_in_a_moment(self):
+        start = time.monotonic()
+        parse("## Part A: x\n\n| # | Expected |\n|---|---|\n" + "".join(f"| A{n} | x |\n" for n in range(30_000))
+                    + "\n## Per-OS results\n\n| Part | Linux |\n|---|---|\n| A | not run |\n")
+        self.assertLess(time.monotonic() - start, 3)
+
+
+class OneTableReaderTests(unittest.TestCase):
+    """What is a table of cells is the same to the gates of an item and to the comparison."""
+
+    def test_each_header_of_a_table_of_cells(self):
+        for title in ("#", "id", "ID", "cell", "Cell"):
+            text = BOOK.replace("| # | Precondition |", f"| {title} | Precondition |")
+            self.assertEqual(parse(text).parts()["A"], ["A1", "AW2"], title)
+            self.assertEqual([c for c, _ in read(text).cells if c.startswith("A")], ["A1", "AW2"], title)
+
+    def test_a_table_of_results_headed_cell_holds_no_cell(self):
+        text = BOOK.replace("Measured:", "### Results\n\n| cell | macOS |\n|---|---|\n| A9 | pass |\n\n### More\n\nMeasured:")
+        self.assertEqual(parse(text).parts(), parse(BOOK).parts())
+        self.assertNotIn(("A9", 1), read(text).cells)
+        self.assertEqual(read(text).matrix["cell", "A9", 1, "macOS"], "pass")
+
+    def test_a_table_that_is_none_is_told_and_not_left_out(self):
+        text = BOOK.replace("| CU-L2a |", "\n| CU-L2a |")
+        with self.assertRaisesRegex(Unreadable, "line 35: a run of lines that start with . and make no table"):
+            parse(text)
+
+    def test_a_table_in_a_fence_or_behind_a_tab_holds_no_cell(self):
+        table = BOOK[BOOK.index("| # | Pre"):BOOK.index("Measured:")].strip()
+        for hidden in (f"```\n{table}\n```", table.replace("\n", "\n\t").replace("| #", "\t| #", 1)):
+            with self.assertRaisesRegex(Unreadable, "Part A has no cell"):
+                parse(BOOK.replace(table, hidden))
+
+    def test_a_heading_in_a_fence_opens_no_part_and_ends_none(self):
+        text = BOOK.replace("Some prose.", "```\n## Part Z: an example\n## Later\n```")
+        self.assertEqual(parse(text), parse(BOOK))
+
+    def test_the_definition_of_a_cell_stays_what_it_was(self):
+        got = {c.id: c.definition[:12] for c in parse(BOOK.replace("\n", "\r\n")).cells}
+        self.assertEqual(got, {c.id: c.definition[:12] for c in parse(BOOK).cells})
+        self.assertEqual(got["A1"], "d1948a7f9f4d")
 
 
 class MatrixTests(unittest.TestCase):
