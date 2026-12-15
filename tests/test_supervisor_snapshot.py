@@ -381,7 +381,7 @@ class RunTests(RunCase):
         self.assertEqual((out.kind, out.why, self.refs(), self.records()), ("secret", "a token in changed.txt", {}, []))
         self.secret = None
         for outcome in (PushOutcome.PENDING, PushOutcome.LEASE_LOST, PushOutcome.UNEXPECTED_CONFLICT):
-            real, self.ledger.push = self.ledger.push, lambda o=outcome: o
+            real, self.ledger.push = self.ledger.push, lambda o=outcome, **kw: o
             out = self.snapshots().run(self.wt)
             self.ledger.push = real
             self.assertEqual((out.kind, self.refs()), ("ledger", {}))
@@ -397,9 +397,9 @@ class RunTests(RunCase):
         self.write("changed.txt", "new")
         real = self.ledger.push
 
-        def push():
+        def push(**kw):
             self.held = False
-            return real()
+            return real(**kw)
 
         self.ledger.push = push
         out = self.snapshots().run(self.wt)
@@ -514,7 +514,7 @@ class DueTests(RunCase):
     def test_a_ledger_that_stays_pending_waits_for_the_interval(self):
         s = self.snapshots()
         self.write("changed.txt", "v1")
-        with mock.patch.object(self.ledger, "push", lambda: PushOutcome.PENDING):
+        with mock.patch.object(self.ledger, "push", lambda **kw: PushOutcome.PENDING):
             self.assertEqual(s.run(self.wt).kind, "ledger")
         self.assertEqual(s.due([self.wt]), [])
 
@@ -570,7 +570,7 @@ class DueTests(RunCase):
         self.refuse(True)
         s.run(self.wt)
         self.now = self.NOW + timedelta(seconds=1800)
-        with mock.patch.object(self.ledger, "push", lambda: PushOutcome.PENDING):
+        with mock.patch.object(self.ledger, "push", lambda **kw: PushOutcome.PENDING):
             s.run(self.wt)
         ((_, why),) = s.failing([self.wt])
         self.assertIn("ledger", why)

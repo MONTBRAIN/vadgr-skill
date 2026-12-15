@@ -98,7 +98,7 @@ class CannotTests(HostCase):
     def test_a_ledger_that_does_not_answer_is_told_and_the_record_stays(self):
         self.remote.rename(self.tmp / "away.git")
         self.wait()
-        with mock.patch.object(self.mine, "push", lambda: mock.Mock(value="pending")):
+        with mock.patch.object(self.mine, "push", lambda **kw: mock.Mock(value="pending")):
             self.assertIn("pending", self.wait(seconds=STALE + 1))
         self.assertIsNotNone(self.held("cannot-start"))
 

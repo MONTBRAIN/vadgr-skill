@@ -14,6 +14,7 @@ from fleet import hand
 from fleet.verdicts import Verdict
 from ledger import lease as L
 from ledger.control import DEFAULT_CONSTANTS as C
+from ledger.store import PushOutcome
 from obligations import named
 from supervisor.cycle import SAME
 from supervisor.plan import VALUES
@@ -423,6 +424,22 @@ class CommandTests(HandCase):
         self.assertEqual(self.run_it("vadgr-none-01", "gone")[0], 1)
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             self.run_it(MAC, " ")
+
+
+class StalledTests(HandCase):
+    def test_the_hand_stops_at_the_first_record_the_ledger_did_not_take(self):
+        self.assign(host=MAC, epoch=3)
+        self.assign(item="item-2", host=MAC, epoch=1)
+        calls = []
+
+        def waits(ledger, kind, body):
+            calls.append(kind)
+            L.write_conductor_record(ledger, kind, body)
+            return PushOutcome.PENDING
+        with mock.patch.object(hand.L, "conductor_record", waits):
+            why = self.step(MAC)
+        self.assertEqual(calls, ["assignment"])
+        self.assertIn("pending", why or "")
 
 
 if __name__ == "__main__":

@@ -25,6 +25,7 @@ class FakeRecovery:
         self.left = None                     # what each run returns, None when not needed
         self.runs = 0
         self.seen_phase = None
+        self.notes: list[str] = []
 
     def needed(self):
         return self.left is not None
@@ -79,9 +80,10 @@ class CycleCase(SessionsCase):
         self.beats += 1
 
     def escalate(self, condition, why, lasts):
-        self.assertIs(lasts, True)
+        self.assertIs(lasts, condition != "salvage")      # a note is told once and has no end
         self.told.append((condition, why))
-        self.lasts.add(condition)            # the record comes first, and the issue can fail after it
+        if lasts:
+            self.lasts.add(condition)            # the record comes first, and the issue can fail after it
         if self.refuse_to_tell:
             raise OSError("offline")
 
@@ -451,6 +453,14 @@ class RecoveryTests(CycleCase):
         self.recovery.left = []
         self.assertEqual(self.once(), Phase("running"))
         self.assertEqual((self.recovery.runs, ran, len(self.told)), (3, [1], 1))
+
+    def test_a_note_of_the_recovery_is_told_once_and_holds_nothing(self):
+        self.recovery.left = []
+        self.recovery.notes = ["ledger: the copy cannot be read"]
+        self.assertEqual(self.once(), Phase("running"))
+        self.assertEqual(self.told, [("salvage", "ledger: the copy cannot be read")])
+        self.once()
+        self.assertEqual(len(self.told), 1)
 
     def test_a_recovery_that_raises_stays_repairing(self):
         self.recovery.left = ["x"]

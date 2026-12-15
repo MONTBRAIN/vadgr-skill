@@ -10,6 +10,9 @@ from fleet import judge, verdicts
 from fleet.beats import Beat, Unread
 from fleet.watch import Seen
 from ledger.control import DEFAULT_CONSTANTS as C
+from unittest import mock
+from ledger import lease as L
+from ledger.store import PushOutcome
 from ledger.records import Record
 from obligations.named import name_of
 
@@ -453,6 +456,28 @@ class RecordTests(JudgeCase):
         self.when += timedelta(seconds=C["restart_grace_s"])
         self.judge.step()
         self.assertEqual(self.judge.lost_machines, ["m2"])          # this host still lives on m1
+
+
+class StalledTests(JudgeCase):
+    def test_no_more_records_after_one_the_ledger_did_not_take(self):
+        # Each record that waits costs a retry window: one pass must stay below the hang limit.
+        calls = []
+
+        def waits(ledger, kind, body):
+            calls.append(kind)
+            L.write_conductor_record(ledger, kind, body)
+            return PushOutcome.PENDING
+        with mock.patch.object(judge.L, "conductor_record", waits):
+            self.step(outside=True, outside_s=1.0, silent_s=C["stale_limit_s"] + 1)
+        self.assertEqual(calls, ["first-outside"])
+        self.assertIn("pending", self.why or "")
+        # Every verdict is still found.
+        self.assertIn(MAC, self.judge.verdicts)
+        # The next pass sees it in the clone and does not write it twice.
+        self.step(outside=True, outside_s=1.0, silent_s=C["stale_limit_s"] + 1)
+        self.assertEqual([b["state"] for b in self.kept("first-outside")], ["open"])
+        self.assertEqual([b["state"] for b in self.kept("first-silent")], ["open"])
+        self.assertIsNone(self.why)
 
 
 if __name__ == "__main__":

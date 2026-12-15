@@ -162,6 +162,13 @@ class TakeTests(ReviewCase):
         self.said(rid, state=None)
         self.assertEqual(self.take(rid)[1]["result"], "again")
 
+    def test_one_whose_answer_and_request_are_both_gone_is_asked_again(self):
+        # A main start takes the answers away: the main session that asked has ended.
+        rid = self.ask()
+        self.assertEqual(self.take(rid)[1]["result"], "live")          # its request waits
+        self.state.remove(f"{children.REQUESTS}/{rid}")
+        self.assertEqual(self.take(rid)[1]["result"], "again")
+
     def test_one_that_ends_between_the_two_looks_is_taken(self):
         rid = self.ask()
         self.said(rid, state=None)

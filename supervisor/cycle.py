@@ -131,6 +131,9 @@ class Cycle:
             reasons = recovery.run()
         except Exception as exc:
             reasons = [str(exc) or type(exc).__name__]
+        for note in recovery.notes:
+            with contextlib.suppress(Exception):          # a report: nothing waits for it
+                self.parts.escalate("salvage", note, False)
         self._tell("recovery", "; ".join(reasons), 0)
         return Phase("repairing", "; ".join(reasons)) if reasons else None
 

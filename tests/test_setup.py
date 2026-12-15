@@ -25,6 +25,7 @@ class SetupCase(ControlCase):
         self.home = self.tmp / "vadgr-home"
         self.user = empty_home(self.tmp)
         self.github = FakeGitHub()
+        self.windows_home = {"schema": 1, "host_id": "vadgr-win-01", "machine_id": "m1", "platform": "windows"}  # C:\vadgr\host.json
 
     def protect(self):
         self.owner_writes("authority/ceiling.json", json.dumps(CEILING), "ceiling")
@@ -40,6 +41,7 @@ class SetupCase(ControlCase):
                 mock.patch.object(setup, "host_platform", lambda: platform), \
                 mock.patch("commands.machine_lock.host_platform", lambda: LOCK_PLATFORM), \
                 mock.patch.object(setup, "os_hostname", lambda p: hostname), \
+                mock.patch("commands.windows_lock.home_identity", lambda: self.windows_home), \
                 mock.patch.object(setup, "run_tool", self.github), \
                 mock.patch.object(setup, "user_home", lambda: self.user):
             code = setup.main(["--home", str(self.home), "--clone", str(clone), *extra])
@@ -155,6 +157,24 @@ class SetupTests(SetupCase):
         with mock.patch.object(setup.machine_lock.MachineLock, "acquire", side_effect=FileNotFoundError("no folder")):
             self.assertIn("setup of the Windows host", self.run_setup(platform="wsl")[1][0])
             self.assertNotIn("setup of the Windows host", self.run_setup()[1][0])
+
+    def test_wsl_is_refused_until_its_windows_host_is_set_up(self):
+        self.protect()
+        for home in (None, {**self.windows_home, "platform": "linux"}, {**self.windows_home, "machine_id": "m2"}):
+            self.windows_home = home
+            code, out = self.run_setup(platform="wsl")
+            self.assertEqual((code, self.log()["steps"][0]["state"]), (1, "refused"), home)
+            self.assertIn("C:\\vadgr\\host.json", "\n".join(out), home)
+            self.assertFalse((self.home / "host.json").exists())
+        self.windows_home = {"schema": 1, "host_id": "vadgr-win-01", "machine_id": "m1", "platform": "windows"}
+        self.run_setup(platform="wsl")
+        self.assertEqual(self.log()["steps"][0]["state"], "pass")
+
+    def test_windows_reads_no_such_file(self):
+        self.protect()
+        self.windows_home = None
+        self.run_setup()
+        self.assertEqual(self.log()["steps"][0]["state"], "pass")
 
     def test_the_second_run_verifies_again_and_keeps_the_identity(self):
         self.protect()

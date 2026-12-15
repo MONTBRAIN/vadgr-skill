@@ -551,5 +551,88 @@ class FakeTests(unittest.TestCase):
         self.assertEqual(fake(["claude", "stop", "00000000"], 1).code, 1)
 
 
+class AdoptTests(SessionsCase):
+    def started_without_an_id(self, appears=True):
+        self.fake.start_answer, self.fake.started_without_answer = Call(None, "", "timed out"), True
+        real = self.fake._start
+
+        def start(args, cwd):
+            got = real(args, cwd)
+            if appears:
+                self.fake.appear(self.fake.sessions[-1])
+            return got
+        with mock.patch.object(self.fake, "_start", start):
+            return self.sessions().start_main()
+
+    def test_a_start_that_timed_out_keeps_its_session(self):
+        e = self.started_without_an_id()
+        first = self.fake.sessions[0]
+        self.assertIsInstance(e, Entry, e)
+        self.assertEqual(e.id, first.id)
+        self.assertEqual(self.sessions().sweep(), [])
+        self.assertTrue(first.running)
+
+    def test_with_no_process_listed_it_is_as_before(self):
+        self.assertIsInstance(self.started_without_an_id(appears=False), str)
+
+    def test_a_process_listed_later_is_kept_by_the_next_sweep(self):
+        self.fake.start_answer, self.fake.started_without_answer = Call(None, "", "timed out"), True
+        self.assertIsInstance(self.sessions().start_child("review", 600, "item-1"), str)
+        child = self.fake.sessions[0]
+        self.fake.appear(child)
+        self.fake.start_answer = None
+        self.assertEqual(self.sessions().sweep(), [])
+        self.assertTrue(child.running)
+
+    def test_with_a_table_that_cannot_be_read_it_is_as_before(self):
+        self.fake.table_unreadable = True
+        self.assertIsInstance(self.started_without_an_id(), str)
+
+    def test_a_stray_row_with_no_token_is_still_ended(self):
+        e = self.started_without_an_id()
+        self.assertIsInstance(e, Entry, e)
+        stray = Session("stray", str(self.agent_dir), "another prompt", pid=91)
+        self.fake.sessions.append(stray)
+        self.sessions().sweep()
+        self.assertFalse(stray.running)
+        self.assertTrue(self.fake.sessions[0].running)
+
+
+class TidyTests(SessionsCase):
+    def left(self):
+        """A main session and a review that both ended, and what they left in the home."""
+        s, main = self.started_main()
+        child = s.start_child("review", 600, "item-1")
+        self.fake.appear(self.fake.sessions[-1])
+        self.fake.kill(self.fake.sessions[-1].pid)
+        s.close(child)
+        state, stray = State(self.home), "c" * 32
+        for folder in ("exits", "ticks", "child-outcomes", "child-findings"):
+            for token in (main.token, child.token, stray):
+                state.write(f"{folder}/{token}", {"schema": 1})
+        state.write(f"child-answers/{'d' * 32}", {"schema": 1, "state": "started", "token": child.token})
+        state.write_text("exits/not-a-token", "kept")
+        return main, child, stray, state
+
+    def there(self, state, folder):
+        return sorted(p.name for p in state.path(folder).iterdir())
+
+    def test_a_main_start_takes_away_what_ended_sessions_left(self):
+        main, child, stray, state = self.left()
+        self.assertIsInstance(self.sessions().start_main(), Entry)
+        self.assertNotIn(child.token, [e.token for e in self.sessions()._entries()])
+        self.assertEqual(self.there(state, "exits"), sorted([main.token, "not-a-token"]))
+        for folder in ("ticks", "child-outcomes", "child-findings"):
+            self.assertEqual(self.there(state, folder), [main.token], folder)
+        self.assertEqual(self.there(state, "child-answers"), [])
+
+    def test_a_start_the_earlier_main_refused_takes_nothing_away(self):
+        main, child, stray, state = self.left()
+        self.fake.unstoppable, self.unkillable = True, True
+        self.assertIsInstance(self.sessions().start_main(), str)
+        self.assertEqual(self.there(state, "exits"), sorted([main.token, child.token, stray, "not-a-token"]))
+        self.assertEqual(self.there(state, "child-answers"), ["d" * 32])
+
+
 if __name__ == "__main__":
     unittest.main()

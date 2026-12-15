@@ -265,7 +265,7 @@ class Session(Desk):
         by: dict = {}
         try:
             if ended != "ended":
-                raise ValueError(f"the session was {ended}. {started.get('why', '')}".strip())
+                raise ValueError(f"the session was {ended}. {(started or {}).get('why', '')}".strip())
             if asked["gate"] != CLOSING:
                 names = children.answered(self.args.home, started["token"])
                 if names is None:
@@ -291,7 +291,11 @@ class Session(Desk):
     def _ended(self, started: dict | None) -> str | None:
         """How it ended, or None while it may run."""
         if started is None:
-            return None
+            # One served between the two looks is taken next time. With neither, a main start took the
+            # answer away, and the main session that asked has ended.
+            waits = self.state.path(f"{children.REQUESTS}/{self.args.review}").exists() \
+                or children.answer(self.args.home, self.args.review) is not None
+            return None if waits else "lost"
         if started.get("state") != "started":
             return str(started.get("state"))
         home, token = self.args.home, started["token"]

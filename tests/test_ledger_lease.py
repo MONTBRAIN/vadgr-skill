@@ -28,7 +28,7 @@ class BinaryMergeMeasurementTests(RemoteCase):
         write_lease(b.clone, theirs, "theirs")
         git(b.clone, "push", "-q", "origin", "HEAD:ledger")
         write_lease(a.clone, ours, "ours")
-        conflicted = a.push() is PushOutcome.LEASE_LOST                         # the merge the library makes
+        conflicted = a.push(strict=True) is PushOutcome.LEASE_LOST                         # the merge the library makes
         # reset the remote for the next case
         git(b.clone, "push", "-q", "-f", "origin", git(b.clone, "rev-list", "--max-parents=0", "HEAD").stdout.strip() + ":ledger")
         return conflicted
@@ -71,7 +71,7 @@ class ClaimTests(RemoteCase):
         self.assertTrue(L.prepare_claim(b, expected_fencing=1))
         self.assertTrue(L.prepare_claim(c, expected_fencing=1))
         self.assertIs(b.push(), PushOutcome.PUSHED)
-        self.assertIs(c.push(), PushOutcome.LEASE_LOST)
+        self.assertIs(c.push(strict=True), PushOutcome.LEASE_LOST)
         self.assertEqual((c.lease().holder, c.lease().fencing_number), ("vadgr-macos-01", 2))
         self.assertIs(c.push(), PushOutcome.PUSHED)
         self.assertEqual([r.id for r in self.remote_records("vadgr-linux-01")], [kept.id])
@@ -86,7 +86,7 @@ class ClaimTests(RemoteCase):
         self.assertIs(b.push(), PushOutcome.PUSHED)
         given = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "pull.twohead", "GIT_CONFIG_VALUE_0": "ours"}
         with mock.patch.dict(os.environ, given):
-            self.assertIs(c.push(), PushOutcome.LEASE_LOST)
+            self.assertIs(c.push(strict=True), PushOutcome.LEASE_LOST)
         self.assertEqual(self.joined("probe").lease().holder, "vadgr-macos-01")
 
     def test_a_holder_that_came_back_after_the_look_keeps_its_lease(self):
@@ -109,7 +109,7 @@ class ClaimTests(RemoteCase):
         self.assertIs(b.push(), PushOutcome.PUSHED)
         given = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "branch.ledger.mergeOptions", "GIT_CONFIG_VALUE_0": options}
         with mock.patch.dict(os.environ, given):
-            self.assertIs(c.push(), PushOutcome.LEASE_LOST)
+            self.assertIs(c.push(strict=True), PushOutcome.LEASE_LOST)
         self.assertEqual(self.joined("probe").lease().holder, "vadgr-macos-01")
 
     def test_the_host_branch_merge_strategy_does_not_decide_the_claim(self):
@@ -138,7 +138,7 @@ class ClaimTests(RemoteCase):
         git(b.clone, "push", "-q", "origin", "HEAD:ledger")
         (a.clone / ".git" / "info" / "attributes").write_text("lease.json merge=union" + chr(10), encoding="utf-8")
         self.assertTrue(L.write_renewal(a))
-        self.assertIs(a.push(), PushOutcome.LEASE_LOST)
+        self.assertIs(a.push(strict=True), PushOutcome.LEASE_LOST)
         self.assertEqual(self.joined("probe").lease().duration_s, 600)
 
     def test_a_forged_tip_without_a_lease_is_never_rebuilt_on(self):
@@ -425,6 +425,19 @@ class ClaimTests(RemoteCase):
         self.assertEqual(c.pending(), 0)
         self.assertEqual(c.lease().holder, "vadgr-macos-01")
 
+    def test_a_claim_that_another_wins_at_the_push_is_lost(self):
+        self.joined("vadgr-win-01")
+        b = self.joined("vadgr-macos-01")
+        c = self.joined("vadgr-linux-01")
+        push = c.push
+
+        def raced(**kw):
+            self.assertIs(L.claim(b, expected_fencing=1), L.ClaimOutcome.CLAIMED)
+            return push(**kw)
+        with mock.patch.object(c, "push", raced):
+            self.assertIs(L.claim(c, expected_fencing=1), L.ClaimOutcome.LOST)
+        self.assertEqual(c.lease().holder, "vadgr-macos-01")
+
     def test_a_claim_that_cannot_look_first_is_pending_and_writes_nothing(self):
         self.joined("vadgr-win-01")
         b = self.joined("vadgr-macos-01")
@@ -494,6 +507,18 @@ class RenewAndConductorRecordTests(RemoteCase):
             L.write_conductor_record(b, "assignment", {})
         self.assertEqual(a.pending() + b.pending(), 0)
 
+    def test_a_conductor_record_whose_lease_goes_at_the_push_says_so(self):
+        a = self.joined("vadgr-win-01")
+        b = self.joined("vadgr-macos-01")
+        push = a.push
+
+        def raced(**kw):
+            self.assertIs(L.claim(b, expected_fencing=1), L.ClaimOutcome.CLAIMED)
+            return push(**kw)
+        with mock.patch.object(a, "push", raced):
+            self.assertIs(L.conductor_record(a, "assignment", {"item": "i1"}), PushOutcome.LEASE_LOST)
+        self.assertEqual([r.kind for r in self.remote_records("vadgr-win-01")], [])
+
     def test_deposed_conductor_record_never_lands(self):
         a = self.joined("vadgr-win-01")
         b = self.joined("vadgr-macos-01")
@@ -502,7 +527,7 @@ class RenewAndConductorRecordTests(RemoteCase):
         self.assertTrue(L.write_renewal(a))
         e2 = a.append("event", {"n": 2})
         self.assertIs(L.claim(b, expected_fencing=1), L.ClaimOutcome.CLAIMED)
-        self.assertIs(a.push(), PushOutcome.LEASE_LOST)
+        self.assertIs(a.push(strict=True), PushOutcome.LEASE_LOST)
         self.assertEqual(a.pending(), 2)
         self.assertIs(a.push(), PushOutcome.PUSHED)
         remote = self.remote_records("vadgr-win-01")

@@ -3,6 +3,7 @@ while its input stays open, so the lock is free however the process that holds i
 
 from __future__ import annotations
 
+import json
 import subprocess
 import threading
 
@@ -30,7 +31,7 @@ $lock.Close()
 # It shares the file in every way, so a reader never stops the holder.
 _READ = r"""
 $ErrorActionPreference = 'Stop'
-$path = [IO.Path]::Combine([Console]::In.ReadLine(), 'machine.holder')
+$path = [IO.Path]::Combine([Console]::In.ReadLine(), [Console]::In.ReadLine())
 $file = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite, Delete')
 [Console]::Out.Write((New-Object IO.StreamReader($file)).ReadToEnd())
 """
@@ -78,10 +79,25 @@ def release(kept: subprocess.Popen) -> None:
     kept.stdout.close()
 
 
-def holder() -> str:
-    """The text of the holder file, empty when there is none."""
+def _read(name: str) -> str:
+    """The text of a file of HOME, empty when there is none."""
     try:
-        call = subprocess.run(_command(_READ), input=f"{HOME}\n".encode("ascii"), capture_output=True, timeout=ANSWER_S)
+        call = subprocess.run(_command(_READ), input=f"{HOME}\n{name}\n".encode("ascii"), capture_output=True,
+                              timeout=ANSWER_S)
     except (OSError, subprocess.TimeoutExpired):
         return ""
     return call.stdout.decode("ascii", "replace")
+
+
+def holder() -> str:
+    """The text of the holder file, empty when there is none."""
+    return _read("machine.holder")
+
+
+def home_identity() -> dict | None:
+    """The identity that setup of the Windows host wrote at HOME, or None when none can be read."""
+    try:
+        found = json.loads(_read("host.json"))
+    except ValueError:
+        return None
+    return found if isinstance(found, dict) else None

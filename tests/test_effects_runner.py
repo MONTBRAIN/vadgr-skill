@@ -110,7 +110,7 @@ class PerformTests(RunnerCase):
 
     def test_an_intent_that_is_not_pushed_is_no_permission(self):
         for outcome in (PushOutcome.PENDING, PushOutcome.LEASE_LOST, PushOutcome.UNEXPECTED_CONFLICT):
-            with mock.patch.object(self.mine, "push", lambda o=outcome: o):
+            with mock.patch.object(self.mine, "push", lambda o=outcome, **kw: o):
                 got = self.runner().perform("thing", ONE, "why")
             self.assertEqual((got.state, self.world.did()), ("refused", []), outcome)
             self.assertIn(outcome.value, got.why)
@@ -141,9 +141,9 @@ class PerformTests(RunnerCase):
         pushes = []
         real = self.mine.push
 
-        def push():
+        def push(**kw):
             pushes.append(1)
-            return real() if len(pushes) == 1 else PushOutcome.PENDING
+            return real(**kw) if len(pushes) == 1 else PushOutcome.PENDING
 
         with mock.patch.object(self.mine, "push", push):
             got = self.runner().perform("thing", ONE, "why")

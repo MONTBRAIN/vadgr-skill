@@ -165,12 +165,12 @@ class StepTests(RenewalCase):
         self.assertEqual(self.win.step(MOVING).kind, "renewed")
 
     def test_a_push_that_stays_pending(self):
-        self.win.ledger.push = lambda: PushOutcome.PENDING
+        self.win.ledger.push = lambda **kw: PushOutcome.PENDING
         self.assertEqual(self.win.step(MOVING).kind, "pending")
         self.assertFalse(self.win.may_act())
 
     def test_a_conflict_is_told_apart(self):
-        self.win.ledger.push = lambda: PushOutcome.UNEXPECTED_CONFLICT
+        self.win.ledger.push = lambda **kw: PushOutcome.UNEXPECTED_CONFLICT
         self.assertEqual(self.win.step(MOVING).kind, "conflict")
         self.assertFalse(self.win.may_act())
 

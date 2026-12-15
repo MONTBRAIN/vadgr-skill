@@ -788,10 +788,13 @@ class UnlockChoreTests(WorkCase):
         running = [True]
         chore = worktrees.unlock_chore(self.home, lambda: running[0])
         worktrees.unlock(self.home, lambda: running[0])
-        chore()
+        # While it waits it says why, so that the cycle tells it after its grace.
+        self.assertIn("git process", chore() or "")
         self.assertTrue(lock.exists())
+        running[0] = None
+        self.assertIn("cannot be listed", chore() or "")
         running[0] = False
-        chore()
+        self.assertIsNone(chore())
         self.assertFalse(lock.exists())
         # Owed no more: a later lock is a live session's until its end is proved.
         lock.write_text("")

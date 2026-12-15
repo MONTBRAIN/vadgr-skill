@@ -318,6 +318,22 @@ class RunTests(RecoveryCase):
         self.assertEqual(self.recovery().run(), [])
         self.assertTrue(sound(self.repo, lambda: None))
 
+    def test_a_note_of_a_new_clone_is_kept_and_holds_nothing(self):
+        (self.repo / ".git" / "HEAD").write_bytes(b"")
+        recovery = self.recovery(reclone=lambda path: self.reclone(path) or R.Note("the copy cannot be read"))
+        self.assertEqual(recovery.run(), [])
+        self.assertEqual(recovery.notes, [f"{self.repo.name}: the copy cannot be read"])
+        self.assertTrue(sound(self.repo, lambda: None))
+        self.assertEqual((recovery.run(), recovery.notes), ([], []))      # told once
+
+    def test_a_folder_that_is_no_clone_is_removed_and_not_set_aside(self):
+        # It holds no commit, and as a set-aside copy it would hide the one that does.
+        remove_tree(self.repo / ".git")
+        (self.repo / "left.txt").write_text("x")
+        self.assertEqual(self.recovery().run(), [])
+        self.assertEqual(list(self.repo.parent.glob(f"{self.repo.name}.damaged-*")), [])
+        self.assertTrue(sound(self.repo, lambda: None))
+
     def test_a_missing_clone_is_made(self):
         remove_tree(self.repo)
         self.assertEqual(self.recovery().run(), [])

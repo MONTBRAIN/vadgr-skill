@@ -63,6 +63,15 @@ class WindowsLockTests(unittest.TestCase):
             self.assertEqual(read_holder(self.tmp, "wsl"), OTHER)
         self.assertFalse((self.tmp / "never").exists())
 
+    def test_the_identity_of_the_windows_home_is_read_and_nothing_else(self):
+        self.assertIsNone(windows_lock.home_identity())
+        (self.home / "host.json").write_text('{"schema": 1, "host_id": "vadgr-win-01", "platform": "windows"}')
+        self.assertEqual(windows_lock.home_identity(), {"schema": 1, "host_id": "vadgr-win-01", "platform": "windows"})
+        for text in ("{", "[1]", ""):
+            (self.home / "host.json").write_text(text)
+            self.assertIsNone(windows_lock.home_identity(), text)
+        self.assertEqual(windows_lock.holder(), "")
+
     def test_it_waits_for_the_lock_of_windows(self):
         native, mine = self.native(), self.lock()
         native.acquire()

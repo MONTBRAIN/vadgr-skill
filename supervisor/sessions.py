@@ -3,8 +3,10 @@ known by a token of its own, and none believed ended without proof."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import re
 import secrets
 import time
 from dataclasses import asdict, dataclass, fields, replace
@@ -21,6 +23,7 @@ BOOK = "session.json"
 _READ_TRIES, _READ_PAUSE_S = 20, 0.1
 MAIN_TOKEN = "main-token"
 CHILD_KINDS = ("review", "closing")
+_TOKEN = re.compile(r"\A[0-9a-f]{32}\Z")     # a token, or the id of a request
 # A helper that a session starts has a model of its own, and answers in a file of its own. The
 # option that takes a list is never the last one, or it would take the prompt too.
 REVIEW = ("--disallowedTools", "Agent,Task,Workflow", "--model", "fable")
@@ -108,6 +111,21 @@ class Sessions:
     def prune(self) -> None:
         self._write([e for e in self._entries() if not (e.role == "child" and (e.over or self.ended(e)))])
 
+    def tidy(self) -> None:
+        """What ended sessions left in the home. Only once the earlier main sessions are proved ended: the
+        book then keeps the main sessions, whose exit records the launcher reads, and the children that
+        still run. The answers go, because the main session that asked has ended."""
+        from supervisor import children, exits, ticks       # children reads this module
+        self.prune()
+        kept = {e.token for e in self._entries()}
+        for folder, keep in ((exits.FOLDER, kept), (ticks.FOLDER, kept), (children.OUTCOMES, kept),
+                             (children.FINDINGS, kept), (children.ANSWERS, set())):
+            path = self._state.path(folder)
+            for name in sorted(p.name for p in path.iterdir()) if path.is_dir() else []:
+                if _TOKEN.match(name) and name not in keep:
+                    with contextlib.suppress(OSError):       # the next start takes it away
+                        self._state.remove(f"{folder}/{name}")
+
     # -- proof ------------------------------------------------------------------
 
     def _here(self, row: Listed) -> bool:
@@ -169,6 +187,9 @@ class Sessions:
         rows = self.cli.listing()
         if rows is None:
             return ["the sessions cannot be listed"]
+        for entry in self._entries():
+            if entry.id is None and not entry.over:
+                self._adopt(entry, rows)
         current = self.live_main() if spare_main else None
         spared = {e.id for e in self._entries() if e.role == "child" and e.nonce == self.nonce and not e.over}
         if current is not None:
@@ -199,7 +220,18 @@ class Sessions:
         self._add(entry)
         self.folder.mkdir(parents=True, exist_ok=True)
         sid, why = self.cli.start(prompt, str(self.folder), more)
-        return self._put(replace(entry, id=sid)) if sid is not None else why
+        if sid is not None:
+            return self._put(replace(entry, id=sid))
+        # A start can run while its call fails: its process carries the token.
+        return self._adopt(entry, self.cli.listing()) or why
+
+    def _adopt(self, entry: Entry, rows: list[Listed] | None) -> Entry | None:
+        """The entry with the id of the one live row of this host whose process carries its token."""
+        pids = holders(entry.token, self.platform)
+        if not pids or rows is None:
+            return None
+        found = {r.id for r in rows if self._here(r) and r.id is not None and r.pid is not None and r.pid in pids}
+        return self._put(replace(entry, id=found.pop())) if len(found) == 1 else None
 
     def _new(self, role: str, **more) -> Entry | None:
         boot = boot_id(self.platform)
@@ -225,6 +257,7 @@ class Sessions:
                 reasons.append(f"the main session {old.id or 'with no id'} is not proved ended")
         if reasons:
             return "; ".join(reasons)
+        self.tidy()
         return self._start(entry, f"/vadgr resume --supervised {self.nonce} {entry.token}")
 
     def start_child(self, kind: str, duration_s: int, item: str, brief: str = "") -> Entry | str:

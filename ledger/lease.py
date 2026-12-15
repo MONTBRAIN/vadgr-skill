@@ -65,7 +65,7 @@ def claim(ledger: Ledger, expected_fencing: int, sequence: int | None = None) ->
             PushOutcome.LEASE_LOST: ClaimOutcome.LOST,
             PushOutcome.PENDING: ClaimOutcome.PENDING,
             PushOutcome.UNEXPECTED_CONFLICT: ClaimOutcome.UNEXPECTED_CONFLICT,
-        }[ledger.push()]
+        }[ledger.push(strict=True)]
 
 
 def write_renewal(ledger: Ledger) -> bool:
@@ -84,7 +84,7 @@ def renew(ledger: Ledger, holder_clock: "HolderClock") -> RenewOutcome:
         if not write_renewal(ledger):
             return RenewOutcome.LOST
         began = holder_clock.now()          # observers count from when it lands, which is after this
-        outcome = ledger.push()
+        outcome = ledger.push(strict=True)
         if outcome is PushOutcome.PUSHED:
             holder_clock.renewed(began)
         return {
@@ -115,7 +115,7 @@ def write_conductor_record(ledger: Ledger, kind: str, body: dict) -> Record:
 def conductor_record(ledger: Ledger, kind: str, body: dict) -> PushOutcome:
     with ledger.lock:
         write_conductor_record(ledger, kind, body)
-        return ledger.push()
+        return ledger.push(strict=True)
 
 
 class LeaseObserver:
