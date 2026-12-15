@@ -55,7 +55,7 @@ def _identity(context: Context) -> Result:
     row, why = identity.identify(context.host_map, context.platform, os_hostname(context.platform))
     if row is None:
         return Result(1, "identity", REFUSED, [why], 5)
-    kept = identity.keep(context.home, row)
+    kept = identity.windows_home(row) or identity.keep(context.home, row)
     if kept is not None:
         return Result(1, "identity", REFUSED, [kept])
     context.row = row

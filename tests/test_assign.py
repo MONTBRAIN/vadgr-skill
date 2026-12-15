@@ -134,7 +134,7 @@ class NextTests(AssignCase):
 
     def unpushed(self):
         """Nothing that this host writes gets out."""
-        return mock.patch.object(type(self.mine), "push", lambda ledger: PushOutcome.PENDING)
+        return mock.patch.object(type(self.mine), "push", lambda ledger, **kw: PushOutcome.PENDING)
 
     def test_what_was_not_pushed_is_given_to_nobody_else(self):
         self.admit(self.joined(OTHER))
@@ -648,7 +648,7 @@ class StoppedTests(AssignCase):
 
     def test_a_telling_that_was_not_pushed_is_not_told_again(self):
         self.order = []
-        with mock.patch.object(type(self.mine), "push", lambda ledger: PushOutcome.PENDING):
+        with mock.patch.object(type(self.mine), "push", lambda ledger, **kw: PushOutcome.PENDING):
             self.assertEqual(self.call()["state"], "refused")
         self.assertEqual(self.call()["state"], "stopped")
         self.mine.push()

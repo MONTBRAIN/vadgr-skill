@@ -92,20 +92,24 @@ def refreshed(view: LedgerView) -> str | None:
         return str(exc)
 
 
-def unlock(home: Path, git_running: Callable[[], bool | None]) -> None:
-    """After a session is proved ended, so that a kill during a commit wedges nothing."""
+def unlock(home: Path, git_running: Callable[[], bool | None]) -> str | None:
+    """After a session is proved ended, so that a kill during a commit wedges nothing. Why it waits,
+    or None when it is done."""
     home = Path(home)
     repos = [home / "ledger", *((home / "repos").iterdir() if (home / "repos").is_dir() else [])]
     locks = [path for repo in repos for path in stale_locks(repo)]
     state = State(home)
-    if locks and git_running() is not False:
+    running = git_running() if locks else False
+    if running is not False:
         # A git process at this moment, such as the heartbeat's push: a later
         # cycle does it (`unlock_chore`).
         state.write_text(UNLOCK_OWED, "owed")
-        return
+        return ("the locks of an ended session wait while a git process runs on this machine" if running
+                else "the locks of an ended session wait: the processes of this machine cannot be listed")
     for path in locks:
         path.unlink(missing_ok=True)
     state.remove(UNLOCK_OWED)
+    return None
 
 
 def unlock_chore(home: Path, git_running: Callable[[], bool | None]) -> Callable[[], str | None]:
@@ -114,7 +118,5 @@ def unlock_chore(home: Path, git_running: Callable[[], bool | None]) -> Callable
     state = State(home)
 
     def chore() -> str | None:
-        if state.read_text(UNLOCK_OWED) is not None:
-            unlock(home, git_running)
-        return None
+        return unlock(home, git_running) if state.read_text(UNLOCK_OWED) is not None else None
     return chore

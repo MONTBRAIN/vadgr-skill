@@ -220,7 +220,7 @@ class Run:
         assignment = L.write_conductor_record(win, "assignment", {"item": "e2e"})
         plain = win.append("event", {"after": "assignment"})
         taken = self.one(WSL, "claim", expected=win.lease().fencing_number)
-        first = win.push()
+        first = win.push(strict=True)
         second = win.push()
         probe = self.probe()
         ids = [x.id for x in probe.records(WIN)]

@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -300,3 +301,35 @@ class OutsideTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SentTests(WatchCase):
+    """A beat as the supervisor sends it, read and judged as the conductor does."""
+
+    def judged(self, seconds_past_start: float, declared_s: float):
+        from fleet.verdicts import verdict
+        from ledger.control import DEFAULT_CONSTANTS
+        from supervisor import process, ticks
+        start = self.now
+        doing = ticks.Doing("live-pass", "item-1", start, start + declared_s)
+        got = None
+        # A beat every two minutes, with no artifact; the first look is at the declaration.
+        for at in [0.0, *range(120, int(seconds_past_start) + 1, 120)]:
+            self.now = start + at
+            self.n += 1
+            sent = {"schema": 1, "phase": "running", "doing": process.declared(doing, "t" * 32, self.now)}
+            got = self.watch.look({MAC: beats._beat(f"{self.n:040x}", json.dumps(sent))}, {MAC: "a1"}, {MAC: True})[MAC]
+        return verdict(got, True, None, False, DEFAULT_CONSTANTS).name
+
+    def test_within_what_it_declared(self):
+        self.assertEqual(self.judged(4 * 3600 - 120, 4 * 3600), "healthy")
+
+    def test_a_few_minutes_past_its_declared_end_it_is_still_healthy(self):
+        self.assertEqual(self.judged(4 * 3600 + 120, 4 * 3600), "healthy")
+
+    def test_stuck_past_the_grace_after_its_declared_end(self):
+        self.assertEqual(self.judged(4 * 3600 + 20 * 60, 4 * 3600), "stuck")
+
+    def test_dead_only_past_the_hung_holder_limit_after_its_declared_end(self):
+        self.assertEqual(self.judged(4 * 3600 + 5 * 3600, 4 * 3600), "stuck")
+        self.assertEqual(self.judged(4 * 3600 + 7 * 3600, 4 * 3600), "dead")

@@ -86,7 +86,7 @@ def check(context: Context) -> list[Result]:
     if row is None:
         return [Result(1, "identity", REFUSED, [why], 5)]
     context.row = row
-    return [found(1, "identity", REFUSED, identity.problem(context.home, row)),
+    return [found(1, "identity", REFUSED, identity.windows_home(row) or identity.problem(context.home, row)),
             steps.protected(context, user_home(), connectors.problem),
             steps.on_tailnet(context, probes.tailnet(context.run)),
             *(steps.tools(n, name, toolchain.missing(context.run, context.platform, n, context.home, still=True), context.home)

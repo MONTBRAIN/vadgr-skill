@@ -14,7 +14,7 @@ from gates.items import current
 from ledger import gitcmd
 from ledger import lease as L
 from ledger.records import Record
-from ledger.store import Ledger, LedgerUnreachable
+from ledger.store import Ledger, LedgerUnreachable, PushOutcome
 from obligations.named import Asked, named
 from supervisor.cycle import SAME
 from supervisor.plan import values
@@ -33,6 +33,10 @@ def unfit(records: list[Record], host: str, now: datetime) -> str | None:
         return "it is retired"
     return next((f"it holds a {kind} stop" for kind in STOPS if held_stop(mine, kind, now) is not None), None)
 
+
+
+class _Waits(Exception):
+    """A conductor record that the ledger did not take."""
 
 class Hand:
     def __init__(self, ledger: Ledger, view: LedgerView, *, constants: Callable[[], dict], holds: Callable[[], bool],
@@ -55,12 +59,21 @@ class Hand:
             self._asked(verdicts)
             records = self._records()
             for body in self._keep(records, retired(records)):
-                L.conductor_record(self._ledger, "judgement", body)
+                self._record("judgement", body)
             return None
+        except _Waits as exc:
+            return str(exc)
         except (LedgerUnreachable, ValueError, gitcmd.GitError, OSError) as exc:
             return f"nothing is reassigned: {exc}"
         except L.NotHolder:
             return None                  # the role is gone, and so is the right to say it
+
+    def _record(self, kind: str, body: dict) -> None:
+        """One conductor record. The pass ends at the first one that the ledger did not take: each
+        would cost a retry window, and the ledger chore pushes what stays in the clone."""
+        outcome = L.conductor_record(self._ledger, kind, body)
+        if outcome is not PushOutcome.PUSHED:
+            raise _Waits(f"the fleet writes no more records in this pass: the ledger push is {outcome.value}")
 
     def tell(self, lines: list[str]) -> None:
         """What the owner needs from the fleet, as one record while it does not change. Each new line is raised once,
@@ -137,12 +150,12 @@ class Hand:
             # The conductor retires itself too: then it lets the role go, and the next one hands on what it owed.
             if isinstance(host, str) and host in rows and host not in gone \
                     and r.id not in answered(records, host):
-                L.conductor_record(self._ledger, "retirement", {"host": host, "reason": str(r.body.get("reason")), "by": "owner", "request": r.id})
+                self._record("retirement", {"host": host, "reason": str(r.body.get("reason")), "by": "owner", "request": r.id})
                 gone.add(host)
         for host, verdict in verdicts.items():
             age = since(newest(records, "first-dead", host), now)
             if verdict.name == "dead" and host not in gone and age is not None and age >= self._constants()["retirement_window_s"]:
-                L.conductor_record(self._ledger, "retirement", {"host": host, "reason": verdict.why, "by": "conductor"})
+                self._record("retirement", {"host": host, "reason": verdict.why, "by": "conductor"})
 
     def _items(self, verdicts: dict[str, Verdict]) -> None:
         records, rows = self._records(), self._rows()
@@ -154,7 +167,7 @@ class Hand:
             if able and isinstance(b.get("host"), str) and self._gone(b["host"], verdicts, records):
                 new = min(able, key=lambda h: (load[h], h))
                 load[new] += 1
-                L.conductor_record(self._ledger, "assignment", {"item": item, "host": new, "epoch": b["epoch"] + 1, "repos": b.get("repos", []),
+                self._record("assignment", {"item": item, "host": new, "epoch": b["epoch"] + 1, "repos": b.get("repos", []),
                                                                 **(values(records, item) or {})})
 
     def _asked(self, verdicts: dict[str, Verdict]) -> None:
@@ -175,7 +188,7 @@ class Hand:
             for one in asked:
                 new = self._other(one, host, able, held, rows)
                 if new is not None:
-                    L.conductor_record(self._ledger, "judgement", {"what": "reassign", "id": one.id, "host": new, "item": one.body["item"]})
+                    self._record("judgement", {"what": "reassign", "id": one.id, "host": new, "item": one.body["item"]})
                 elif one.body.get("platform") and self._never(host, records):
                     without.add(no_host(one.body["platform"], one.body["item"]))
         self.without = sorted(without)

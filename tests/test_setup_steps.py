@@ -70,6 +70,7 @@ class StepsCase(HubCase):
     def setUp(self):
         super().setUp()
         self.user = empty_home(self.tmp)
+        self.windows_home = {"schema": 1, "host_id": "vadgr-win-01", "machine_id": "m1", "platform": "windows"}  # C:\vadgr\host.json
         # The control branch lives in the docs repository of the hub.
         self.owner = self.tmp / "owner"
         git(self.tmp, "clone", "-q", self.url(DOCS), str(self.owner))
@@ -119,6 +120,7 @@ class StepsCase(HubCase):
                 mock.patch.object(setup, "host_platform", lambda: platform), \
                 mock.patch("commands.machine_lock.host_platform", lambda: LOCK_PLATFORM), \
                 mock.patch.object(setup, "os_hostname", lambda p: hostname), \
+                mock.patch("commands.windows_lock.home_identity", lambda: self.windows_home), \
                 mock.patch.object(setup, "run_tool", self.machine), \
                 mock.patch.object(setup, "user_home", lambda: self.user), \
                 mock.patch.object(setup, "is_elevated", lambda run, platform: elevated), \

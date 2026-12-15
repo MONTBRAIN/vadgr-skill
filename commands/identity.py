@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 from typing import Callable
 
+from commands import windows_lock
 from ledger.control import write_durably
 
 IDENTITY_FILE = "host.json"
@@ -63,6 +64,19 @@ def problem(home: Path, row: dict) -> str | None:
     except (OSError, ValueError):
         return f"{IDENTITY_FILE} is there and cannot be read"
     return None if found == _wanted(row) else f"{IDENTITY_FILE} already names another host"
+
+
+def windows_home(row: dict) -> str | None:
+    """Why a WSL host may not be set up yet: it shares the machine lock of the Windows host of its machine,
+    and only the identity at that host's home says the lock folder is that host's."""
+    if row["platform"] != "wsl":
+        return None
+    found = windows_lock.home_identity()
+    if found is None:
+        return f"{windows_lock.HOME}\\{IDENTITY_FILE} cannot be read; run setup of the Windows host of this machine first"
+    if found.get("platform") != "windows" or found.get("machine_id") != row["machine_id"]:
+        return f"{windows_lock.HOME}\\{IDENTITY_FILE} names no Windows host of the machine {row['machine_id']}"
+    return None
 
 
 def keep(home: Path, row: dict) -> str | None:

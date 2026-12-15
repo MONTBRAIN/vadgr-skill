@@ -1,6 +1,7 @@
 import subprocess
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from tests.support import FakeClock, RemoteCase, git
@@ -153,15 +154,152 @@ class AppendAndPushTests(RemoteCase):
         self.assertEqual([r.body for r in a.records("vadgr-win-01")], [body])
         self.assertEqual([r.id for r in a.records("vadgr-win-01")], [written.id])
 
+    def test_a_push_after_a_rebuild_lands_what_it_kept(self):
+        # Only the lease needs to know of the rebuild: a caller of its own records sees them land.
+        a, b = self.joined("vadgr-win-01"), self.joined("vadgr-macos-01")
+        self.assertIs(L.claim(b, 1), L.ClaimOutcome.CLAIMED)
+        L.write_renewal(a)
+        written = a.append("event", {"n": 1})
+        self.assertIs(a.push(), PushOutcome.PUSHED)
+        self.assertEqual([r.id for r in self.remote_records("vadgr-win-01")], [written.id])
+        self.assertEqual(a.pending(), 0)
+        self.assertEqual(a.lease().holder, "vadgr-macos-01")
+
+    def test_a_strict_push_after_a_rebuild_says_the_lease_is_lost(self):
+        a, b = self.joined("vadgr-win-01"), self.joined("vadgr-macos-01")
+        self.assertIs(L.claim(b, 1), L.ClaimOutcome.CLAIMED)
+        self.assertTrue(L.write_renewal(a))
+        self.assertIs(L.renew(a, L.HolderClock(480, __import__("time").monotonic)), L.RenewOutcome.LOST)
+
     def test_a_lost_lease_replays_a_record_that_holds_a_line_separator(self):
         a, b = self.joined("vadgr-win-01"), self.joined("vadgr-macos-01")
         self.assertIs(L.claim(b, 1), L.ClaimOutcome.CLAIMED)
         L.write_renewal(a)
         body = {"text": "one\u2028two"}
         written = a.append("event", body)
-        self.assertIs(a.push(), PushOutcome.LEASE_LOST)
+        self.assertIs(a.push(strict=True), PushOutcome.LEASE_LOST)
         self.assertIs(a.push(), PushOutcome.PUSHED)
         self.assertEqual([(r.id, r.body) for r in self.remote_records("vadgr-win-01")], [(written.id, body)])
+
+
+class SalvageTests(RemoteCase):
+    def damaged(self, host_id="vadgr-macos-01"):
+        """A clone that is set aside, and a new one made where it was."""
+        old = self.joined(host_id)
+        pushed = old.append("event", {"n": 1})
+        self.assertIs(old.push(), PushOutcome.PUSHED)
+        waiting = old.append("event", {"n": 2})
+        aside = old.clone.with_name(old.clone.name + ".damaged-1")
+        old.clone.rename(aside)
+        new = self.ledger(host_id)
+        new.create_or_join(None)
+        return new, aside, pushed, waiting
+
+    def test_a_record_that_was_not_pushed_is_back_and_goes_with_the_next_push(self):
+        new, aside, pushed, waiting = self.damaged()
+        self.assertIsNone(new.salvage(aside))
+        self.assertEqual([r.id for r in new.records(new.host_id)], [pushed.id, waiting.id])
+        self.assertIs(new.push(), PushOutcome.PUSHED)
+        self.assertEqual([r.id for r in self.remote_records(new.host_id)], [pushed.id, waiting.id])
+        self.assertIsNone(new.salvage(aside))                       # not twice
+        self.assertEqual([r.id for r in new.records(new.host_id)], [pushed.id, waiting.id])
+
+    def test_a_line_with_no_commit_and_a_conductor_record_stay_out(self):
+        old = self.joined("vadgr-win-01")                              # the holder of the lease
+        kept = old.append("event", {"n": 1})
+        L.write_conductor_record(old, "assignment", {"item": "item-1"})
+        from ledger.records import Record
+        old.write_line(Record.new(old.host_id, "event", {"n": 3}))   # a kill before its commit
+        aside = old.clone.with_name(old.clone.name + ".damaged-1")
+        old.clone.rename(aside)
+        new = self.ledger("vadgr-win-01")
+        new.create_or_join(None)
+        self.assertIsNone(new.salvage(aside))
+        self.assertEqual([r.id for r in new.records(new.host_id)], [kept.id])
+
+    def test_after_a_newer_record_nothing_is_put_back(self):
+        # It would roll the state back: the salvage is before any write, or not at all.
+        new, aside, pushed, waiting = self.damaged()
+        newer = new.append("event", {"n": 9})
+        why = new.salvage(aside)
+        self.assertIn(aside.name, why or "")
+        self.assertEqual([r.id for r in new.records(new.host_id)], [pushed.id, newer.id])
+
+    def test_a_copy_that_cannot_be_read_is_told(self):
+        new, aside, pushed, waiting = self.damaged()
+        for torn in (aside / ".git").rglob("objects/*/*"):
+            torn.chmod(0o644)
+            torn.write_bytes(b"torn")
+        why = new.salvage(aside)
+        self.assertIn(aside.name, why or "")
+        self.assertEqual([r.id for r in new.records(new.host_id)], [pushed.id])
+
+    def torn(self, aside, rev):
+        name = git(aside, "rev-parse", rev).stdout.strip()
+        loose = aside / ".git" / "objects" / name[:2] / name[2:]
+        loose.chmod(0o644)
+        loose.write_bytes(b"torn")
+
+    def test_a_copy_with_a_torn_tree_is_told(self):
+        new, aside, pushed, waiting = self.damaged()
+        self.torn(aside, "HEAD^{tree}")
+        self.assertIn("cannot be read", new.salvage(aside) or "")
+
+    def test_a_copy_with_torn_records_is_told(self):
+        new, aside, pushed, waiting = self.damaged()
+        self.torn(aside, "HEAD:hosts/vadgr-macos-01/records.jsonl")
+        self.assertIn("cannot be read", new.salvage(aside) or "")
+
+    def test_a_copy_with_no_commit_is_nothing_to_do(self):
+        new, aside, pushed, waiting = self.damaged()
+        empty = self.tmp / "vadgr-macos-01.damaged-2"
+        git(self.tmp, "init", "-q", str(empty))
+        self.assertIsNone(new.salvage(empty))
+        self.assertEqual([r.id for r in new.records(new.host_id)], [pushed.id])
+
+    def test_a_copy_whose_branch_is_gone_is_told(self):
+        # Its log says that it had commits.
+        new, aside, pushed, waiting = self.damaged()
+        for ref in (aside / ".git" / "refs" / "heads").iterdir():
+            ref.unlink()
+        (aside / ".git" / "packed-refs").unlink(missing_ok=True)
+        self.assertIn(aside.name, new.salvage(aside) or "")
+
+    def test_a_copy_that_git_does_not_open_reads_no_repository_above_it(self):
+        new, aside, pushed, waiting = self.damaged()
+        outer = self.tmp / "outer"
+        outer.mkdir()
+        git(outer, "init", "-q")
+        git(outer, "-c", "user.name=o", "-c", "user.email=o@vadgr.invalid", "commit", "-q", "--allow-empty", "-m", "outer")
+        inside = outer / aside.name
+        aside.rename(inside)
+        (inside / ".git" / "HEAD").write_bytes(b"")
+        self.assertIn(inside.name, new.salvage(inside) or "")
+
+    def test_a_failure_while_it_writes_is_told(self):
+        new, aside, pushed, waiting = self.damaged()
+        from ledger import gitcmd
+        with mock.patch.object(new, "commit", side_effect=gitcmd.GitError(("commit",), None, "disk")):
+            self.assertIn(aside.name, new.salvage(aside) or "")
+
+    def test_a_line_that_is_no_record_is_left_out_on_both_sides(self):
+        old = self.joined("vadgr-macos-01")
+        old.own_file().parent.mkdir(parents=True, exist_ok=True)
+        with old.own_file().open("a", encoding="utf-8", newline="\n") as fh:
+            fh.write("not a record\n")
+        old.commit([old.own_file().relative_to(old.clone).as_posix()], "a torn line")
+        self.assertIs(old.push(), PushOutcome.PUSHED)
+        waiting = old.append("event", {"n": 2})
+        aside = old.clone.with_name(old.clone.name + ".damaged-1")
+        old.clone.rename(aside)
+        new = self.ledger("vadgr-macos-01")
+        new.create_or_join(None)
+        self.assertIsNone(new.salvage(aside))
+        self.assertIn(waiting.id, [r.id for r in new.records(new.host_id)])
+
+    def test_no_copy_is_nothing_to_do(self):
+        new, aside, pushed, waiting = self.damaged()
+        self.assertIsNone(new.salvage(None))
 
 
 if __name__ == "__main__":

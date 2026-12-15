@@ -63,7 +63,7 @@ class HalfWrittenTests(RemoteCase):
         git(a.clone, "merge", "--no-commit", "--no-ff", "origin/ledger", check=False)                  # killed here
         self.assertTrue((a.clone / ".git" / "MERGE_HEAD").exists())
         event = a.append("event", {})
-        self.assertIs(a.push(), PushOutcome.LEASE_LOST)
+        self.assertIs(a.push(strict=True), PushOutcome.LEASE_LOST)
         self.assertIs(a.push(), PushOutcome.PUSHED)
         self.assertEqual([r.id for r in self.remote_records("vadgr-win-01")], [event.id])
 
@@ -130,7 +130,7 @@ class RebuildTests(RemoteCase):
         git(other, "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-q", "-m", "another root")
         git(other, "push", "-q", "-f", self.remote_url, "ledger:ledger")
         mine = a.append("event", {"after": True})
-        self.assertIs(a.push(), PushOutcome.LEASE_LOST)
+        self.assertIs(a.push(strict=True), PushOutcome.LEASE_LOST)
         self.assertIs(a.push(), PushOutcome.PUSHED)
         self.assertIn(mine.id, [r.id for r in self.remote_records("vadgr-win-01")])
 
@@ -423,7 +423,7 @@ class StaleStateTests(RemoteCase):
         L.write_renewal(a)
         event = a.append("event", {})
         (a.clone / ".git" / "vadgr-rebuild.index.lock").write_bytes(b"")
-        self.assertIs(a.push(), PushOutcome.LEASE_LOST)
+        self.assertIs(a.push(strict=True), PushOutcome.LEASE_LOST)
         self.assertIs(a.push(), PushOutcome.PUSHED)
         self.assertEqual([r.id for r in self.remote_records("vadgr-win-01")], [event.id])
 
@@ -704,9 +704,9 @@ class ClaimAndClockTests(RemoteCase):
         holder = L.HolderClock(150, clock.monotonic)
         real = a.push
 
-        def slow():
+        def slow(**kw):
             clock.now += 100
-            return real()
+            return real(**kw)
 
         with mock.patch.object(a, "push", slow):
             self.assertIs(L.renew(a, holder), L.RenewOutcome.RENEWED)

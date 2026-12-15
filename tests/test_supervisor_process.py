@@ -107,13 +107,45 @@ class RecloneTests(HostCase):
         for key, value in SETTINGS.items():
             self.assertEqual(git(path, "config", key).stdout.strip(), value)
 
+    def test_the_salvage_reads_the_newest_copy_that_is_a_clone(self):
+        from ledger.store import Ledger
+        led = Ledger(self.home / "ledger", HOST, self.remote_url)
+        waiting = led.append("event", {"n": 1})
+        (self.home / "ledger").rename(self.home / "ledger.damaged-20261215T000000000000Z")
+        (self.home / "ledger.damaged-20261215T000001000000Z" / "hosts").mkdir(parents=True)   # no .git
+        self.assertIsNone(P.reclone(self.home, HOST, P.read_config(self.home))(self.home / "ledger"))
+        self.assertIn(waiting.id, [r.id for r in Ledger(self.home / "ledger", HOST, self.remote_url).records(HOST)])
+
+    def test_the_salvage_reads_the_newest_of_two_copies(self):
+        from ledger.store import Ledger
+        older = Ledger(self.home / "ledger", HOST, self.remote_url).append("event", {"n": 1})
+        (self.home / "ledger").rename(self.home / "ledger.damaged-20261215T000000000000Z")
+        newer = Ledger(self.home / "ledger", HOST, self.remote_url)
+        newer.create_or_join(None)
+        newer = newer.append("event", {"n": 2})
+        (self.home / "ledger").rename(self.home / "ledger.damaged-20261215T000001000000Z")
+        self.assertIsNone(P.reclone(self.home, HOST, P.read_config(self.home))(self.home / "ledger"))
+        ids = [r.id for r in Ledger(self.home / "ledger", HOST, self.remote_url).records(HOST)]
+        self.assertIn(newer.id, ids)
+        self.assertNotIn(older.id, ids)
+
     def test_what_is_not_listed_is_refused(self):
         self.assertIsNotNone(P.reclone(self.home, HOST, P.read_config(self.home))(self.home / "other"))
 
-    def test_an_unreachable_remote_is_a_reason(self):
+    def test_an_unreachable_remote_is_a_reason_and_leaves_no_clone(self):
+        # A `git init` that stayed would pass `git fsck`, and the next start would take it as sound.
         self.remote.rename(self.tmp / "away.git")
         (self.home / "ledger").rename(self.tmp / "gone")
         self.assertIsNotNone(P.reclone(self.home, HOST, P.read_config(self.home))(self.home / "ledger"))
+        self.assertFalse((self.home / "ledger").exists())
+
+    def test_a_new_clone_takes_back_what_the_newest_copy_did_not_push(self):
+        from ledger.store import Ledger
+        led = Ledger(self.home / "ledger", HOST, self.remote_url)
+        waiting = led.append("event", {"n": 1})
+        (self.home / "ledger").rename(self.home / "ledger.damaged-20261215T000000000000Z")
+        self.assertIsNone(P.reclone(self.home, HOST, P.read_config(self.home))(self.home / "ledger"))
+        self.assertIn(waiting.id, [r.id for r in Ledger(self.home / "ledger", HOST, self.remote_url).records(HOST)])
 
 
 class FactsTests(HostCase):
@@ -638,6 +670,10 @@ class RunTests(HostCase):
         (self.home / "ledger" / ".git" / "packed-refs").unlink(missing_ok=True)
         self.assertEqual(self.run_it(lambda: self.phase() == "running"), 0)
         self.assertEqual(len(list(self.home.glob("ledger.damaged-*"))), 1)
+        # Its records cannot be read, which is told once and holds nothing.
+        said = [r.body for r in self.mine.records(HOST) if r.kind == "escalation" and r.body["condition"] == "salvage"]
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("cannot be read", said[0]["why"])
 
     def test_a_request_of_an_earlier_supervisor_is_deleted(self):
         State(self.home).write("exit-request", {"schema": 1, "id": "ab" * 16, "commit": "c" * 40})

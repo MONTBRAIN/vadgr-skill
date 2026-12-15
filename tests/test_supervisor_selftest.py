@@ -211,7 +211,7 @@ class SelfTestTests(SelfTestCase):
 
 class BeginTests(SelfTestCase):
     def test_a_push_that_waits_is_the_code_of_a_ledger_that_is_away_and_is_written_once(self):
-        with mock.patch.object(type(self.mine), "push", lambda _: PushOutcome.PENDING):
+        with mock.patch.object(type(self.mine), "push", lambda _, **kw: PushOutcome.PENDING):
             code, got = self.call("begin")
         self.assertEqual((code, got["state"], got["code"], self.record().code), (1, "end", 7, 7))
         self.assertEqual(self.call("begin")[1]["state"], "go")

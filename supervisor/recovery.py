@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+from commands.clones import remove_tree
 from ledger import gitcmd
 from supervisor.alive import SIGN_S, alive_during
 from supervisor.machine import boot_id
@@ -83,6 +84,10 @@ def opens(repo: Path) -> bool:
         return False
 
 
+class Note(str):
+    """What a new clone tells once and holds no repair for."""
+
+
 class Recovery:
     def __init__(
         self,
@@ -103,6 +108,7 @@ class Recovery:
         self._keys, self._clones = worktree_keys, [Path(c) for c in clones]
         self._git_running, self._reclone, self._touch = git_running, reclone, touch
         self._sign_s = sign_s
+        self.notes: list[str] = []       # of the last run, told once
 
     def needed(self) -> bool:
         if not all(opens(p) for p in self._vital):
@@ -142,17 +148,23 @@ class Recovery:
             path.unlink(missing_ok=True)
         if sound(repo, self._touch):
             return None
-        if repo.exists():
+        if (repo / ".git").exists():
             self._set_aside(repo)
+        elif repo.exists():
+            remove_tree(repo)           # no commit is in it, and set aside it would hide a copy that has some
         # A new clone has its own time limit and can outlast the hang limit.
         with alive_during(self._touch, self._sign_s):
             why = self._reclone(repo)
+        if isinstance(why, Note):
+            self.notes.append(f"{repo.name}: {why}")
+            why = None
         if why is not None:
-            return f"{repo.name} cannot be cloned again: {why}"
+            return f"{repo.name}, a new clone: {why}"
         self._touch()
         return None if sound(repo, self._touch) else f"{repo.name} is not sound after a new clone"
 
     def run(self) -> list[str]:
+        self.notes = []
         keys, flag = self._keys(), _flag(self._state)
         self._state.write(FLAG, {"schema": 1, "worktrees": sorted({*keys, *(flag or [])})})
         reasons = []

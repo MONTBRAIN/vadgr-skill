@@ -257,6 +257,55 @@ class Ledger:
             self.commit([self.own_file().relative_to(self.clone).as_posix()], f"{kind} {record.id}")
             return record
 
+    def salvage(self, aside: Path | None) -> str | None:
+        """Put back this host's committed records that a set-aside copy has and this clone lacks.
+
+        Only before this clone writes anything: the records of the copy must start the same way as
+        this host's records here, in the same order, or nothing is written. A record that would land
+        after a newer one would roll the state back. The conductor records are not put back: their
+        authority went with the lease. The reason comes back when a copy is not put back."""
+        if aside is None:
+            return None
+        own, unread = self.own_file().relative_to(self.clone).as_posix(), \
+            f"the records of {aside.name} are not put back: the copy cannot be read"
+
+        def git(*args: str):
+            # Of the copy alone: git looks for a repository above a folder that it does not open.
+            return gitcmd.run(aside, "--git-dir", str(aside / ".git"), *args, timeout=self.call_timeout_s, check=False)
+        try:
+            if git("rev-parse", "-q", "--verify", "HEAD^{commit}").returncode != 0:
+                # A branch with no commit has no record. One that names a commit nobody can read, or whose
+                # log says that it had commits, is told.
+                branch = git("symbolic-ref", "-q", "HEAD").stdout.strip()
+                had = branch and (git("for-each-ref", "--format=%(refname)", branch).stdout.strip()
+                                  or (aside / ".git" / branch).exists() or (aside / ".git" / "logs" / "HEAD").exists())
+                return unread if not branch or had else None
+            listed = git("ls-tree", "HEAD", "--", own)
+            if listed.returncode != 0:
+                return unread
+            if not listed.stdout.strip():
+                return None                                  # this host had written nothing there
+            shown = git("show", f"HEAD:{own}")
+        except (gitcmd.GitError, OSError):
+            return unread
+        if shown.returncode != 0:
+            return unread
+        copy = [r for r in parse_lines(shown.stdout) if r.id is not None and r.kind not in CONDUCTOR_KINDS]
+        try:
+            with self.lock:
+                here = [r.id for r in self.records(self.host_id) if r.id is not None and r.kind not in CONDUCTOR_KINDS]
+                if here != [r.id for r in copy[:len(here)]]:
+                    return f"the records of {aside.name} are not put back: this clone has records the copy does not"
+                missing = copy[len(here):]
+                if not missing:
+                    return None
+                for record in missing:
+                    self.write_line(record)
+                self.commit([own], f"salvage {len(missing)} from {aside.name}")
+        except (gitcmd.GitError, OSError) as exc:
+            return f"the records of {aside.name} are not put back: {exc}"
+        return None
+
     def merge_remote(self) -> PushOutcome | None:
         """Merge the fetched remote tip into the local branch. Returns None on
         a clean merge, or the outcome the conflict decides."""
@@ -366,7 +415,10 @@ class Ledger:
             index.unlink(missing_ok=True)
             content.unlink(missing_ok=True)
 
-    def push(self) -> PushOutcome:
+    def push(self, strict: bool = False) -> PushOutcome:
+        """`strict` answers a lost lease. Without it the push goes round again after the rebuild,
+        which kept every record of this host but the conductor's and took the lease of the remote,
+        so only the lease needs to know that it happened."""
         with self.lock:
             start = self._monotonic()
             base = 1.0
@@ -396,5 +448,7 @@ class Ledger:
                     decided = self.merge_remote()
                 except (LedgerUnreachable, LedgerMergeFailed, gitcmd.GitTimeout):
                     decided = None              # a failed round: wait and try again
+                if decided is PushOutcome.LEASE_LOST and not strict:
+                    continue
                 if decided is not None:
                     return decided

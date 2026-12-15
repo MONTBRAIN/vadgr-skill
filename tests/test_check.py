@@ -50,6 +50,7 @@ class CheckCase(StepsCase):
                 mock.patch("commands.machine_lock.host_platform", lambda: LOCK_PLATFORM), \
                 mock.patch.object(setup, "run_tool", self.machine), \
                 mock.patch.object(check, "os_hostname", lambda p: hostname), \
+                mock.patch("commands.windows_lock.home_identity", lambda: self.windows_home), \
                 mock.patch.object(check, "user_home", lambda: self.user), \
                 mock.patch.object(check, "Unit", self.unit):
             code = setup.main(["--home", str(self.home), "--clone", str(self.owner),
@@ -99,6 +100,15 @@ class CheckTests(CheckCase):
         self.only(1, "refused", "names another host")
         path.write_text("{", encoding="utf-8")
         self.only(1, "refused", "cannot be read")
+
+    def test_a_wsl_host_whose_windows_host_is_not_set_up(self):
+        self.run_setup(platform="wsl")
+        self.assertEqual(self.check(platform="wsl")[1][1][0], "pass", self.out)
+        for home in (None, {**self.windows_home, "machine_id": "m2"}):
+            self.windows_home = home
+            step = self.check(platform="wsl")[1][1]
+            self.assertEqual(step[0], "refused", home)
+            self.assertIn("C:\\vadgr\\host.json", " ".join(step[1]), home)
 
     def test_the_connectors(self):
         self.admitted()

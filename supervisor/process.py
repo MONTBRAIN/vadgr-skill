@@ -24,7 +24,7 @@ from typing import Callable
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from commands import awake, expiry, host as H, told  # noqa: E402
-from commands.clones import ensure_clone  # noqa: E402
+from commands.clones import ensure_clone, remove_tree  # noqa: E402
 from commands.machine_lock import host_platform  # noqa: E402
 from commands.probes import Probe, run_tool  # noqa: E402
 from commands.protections import Api, check_records  # noqa: E402
@@ -79,7 +79,7 @@ from supervisor.loop import CannotBeNamed, Supervisor  # noqa: E402
 from supervisor.machine import Process  # noqa: E402
 from supervisor.pairs import PairStore, SkillClone, commit_of  # noqa: E402
 from supervisor.preflight import check, read_model, stop_of  # noqa: E402
-from supervisor.recovery import Recovery, listed  # noqa: E402
+from supervisor.recovery import Note, Recovery, listed  # noqa: E402
 from supervisor.scan import Scanner  # noqa: E402
 from supervisor.lead import Lead  # noqa: E402
 from supervisor.renewal import Renewal  # noqa: E402
@@ -123,14 +123,30 @@ def ledger_of(home: Path, host_id: str, config: Config) -> Ledger:
     return Ledger(home / "ledger", host_id, config.ledger_url, lock_path=home / "ledger.lock")
 
 
+def declared(doing: ticks.Doing, token: str, now: float) -> dict:
+    """What a beat says of what this host declared. One that ran out is still declared, with no time
+    left: the conductor counts past its end on its own clock, and a time below zero declares nothing."""
+    return {"kind": doing.kind, "item": doing.item, "id": f"{token[:8]}-{doing.since}", "left_s": max(0.0, doing.until - now)}
+
+
 def reclone(home: Path, host_id: str, config: Config) -> Callable[[Path], str | None]:
     def again(path: Path) -> str | None:
         if path == home / "ledger":
+            ledger = ledger_of(home, host_id, config)
             try:
-                ledger_of(home, host_id, config).create_or_join(None)
-                return None
+                ledger.create_or_join(None)
             except (LedgerAbsent, LedgerUnreachable, LedgerConflict, gitcmd.GitError, OSError) as exc:
+                # What a failed clone leaves can pass as sound at the next start, with no records in it.
+                try:
+                    if path.exists():
+                        remove_tree(path)
+                except OSError as kept:
+                    return f"{exc}; what it left cannot be deleted: {kept}"
                 return str(exc)
+            # Before anything writes to it: what the newest copy had and did not push.
+            every = sorted((p for p in home.glob("ledger.damaged-*") if (p / ".git").is_dir()), reverse=True)
+            why = ledger.salvage(every[0] if every else None)
+            return None if why is None else Note(why)
         for clone in config.clones:
             if path == home / clone.path:
                 return ensure_clone(path, clone.origin, clone.upstream)
@@ -374,8 +390,8 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
             # In the snapshot store: a beat every 2 minutes per host would take
             # most of the push rate of the repository that holds the ledger.
             return heartbeat(config.store_url, host.host_id, phase.name, phase.reason, nonce=supervisor.nonce, until=phase.until, more={
-                "ticks": mine.completed, "outside": phase.outside, "copy": copy, "doing": None if doing is None else {
-                    "kind": doing.kind, "item": doing.item, "id": f"{mine.token[:8]}-{doing.since}", "left_s": doing.until - time.monotonic()}})
+                "ticks": mine.completed, "outside": phase.outside, "copy": copy,
+                "doing": None if doing is None else declared(doing, mine.token, time.monotonic())})
 
         from revival.launcher import marker_chore
 

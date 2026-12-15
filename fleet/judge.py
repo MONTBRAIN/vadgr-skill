@@ -12,7 +12,7 @@ from fleet import verdicts as V
 from fleet.beats import Unread
 from ledger import lease as L
 from ledger.records import Record
-from ledger.store import Ledger, LedgerUnreachable
+from ledger.store import Ledger, LedgerUnreachable, PushOutcome
 
 _FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 _DATED = ("first-outside", "first-stale", "first-silent", "first-dead")
@@ -44,12 +44,14 @@ class Judge:
         self.hiding: list[str] = []
         self.lost_machines: list[str] = []
         self.unreadable: list[str] = []
+        self._stalled: str | None = None    # set: no more records in this pass
         self._closing = ""           # what a restart of the watch closes, until a pass has a date
 
     def step(self) -> str | None:
         if not self._holds():
             self.verdicts, self.hiding, self.lost_machines, self.unreadable = {}, [], [], []
             return None
+        self._stalled = None
         try:
             self._view.refresh()
             beats = self._beats()
@@ -93,7 +95,8 @@ class Judge:
         for h in rows:
             machines.setdefault(h["machine_id"], []).append(h["host_id"])
         self.lost_machines = sorted(m for m, on in machines.items() if all(h in self.verdicts and self.verdicts[h].name == "dead" for h in on))
-        return None
+        # The hand does not act on a pass whose records wait: each one would cost a retry window.
+        return self._stalled or None
 
     def _one(self, host: str, seen, owes: bool, records: list[Record], now: datetime | None, constants: dict) -> None:
         stale, dead = newest(records, "first-stale", host), newest(records, "first-dead", host)
@@ -128,10 +131,14 @@ class Judge:
                   by="heartbeat" if seen.stale else "artifacts")
 
     def _say(self, kind: str, host: str, there: dict | None, is_so: bool, now: datetime, why: str = "", **more) -> None:
-        if (there is not None) is is_so:
+        if (there is not None) is is_so or self._stalled is not None:
             return
         body = {"host": host, "state": "open" if is_so else "closed", "date": now.strftime(_FORMAT), "why": why if is_so else "", **more}
         try:
-            L.conductor_record(self._ledger, kind, body)
+            outcome = L.conductor_record(self._ledger, kind, body)
         except L.NotHolder:
-            pass                     # the role is gone, and so is the right to say it
+            self._stalled = ""       # the role is gone, and so is the right to say anything
+            return
+        if outcome is not PushOutcome.PUSHED:
+            # It stays in the clone, where the ledger chore pushes it and the next pass reads it.
+            self._stalled = f"the fleet writes no more records in this pass: the ledger push is {outcome.value}"

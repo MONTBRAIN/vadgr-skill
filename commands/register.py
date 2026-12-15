@@ -47,7 +47,4 @@ def register(ledger: Ledger, state: str, reason: str, steps: list[dict], answers
         if latest.get(kind) != body:
             ledger.append(kind, body)
     outcome = ledger.push()
-    if outcome is PushOutcome.LEASE_LOST:
-        # The rebuild kept these records; they only need the push again.
-        outcome = ledger.push()
     return None if outcome is PushOutcome.PUSHED else f"the ledger push is {outcome.value}"

@@ -236,7 +236,7 @@ class ResultTests(ChoreCase):
     def test_a_push_that_fails_keeps_the_flag_and_is_written_once(self):
         self.flag.write(self.two, 1, DATE)
         self.flag.done()
-        with mock.patch.object(type(self.mine), "push", lambda _: PushOutcome.PENDING):
+        with mock.patch.object(type(self.mine), "push", lambda _, **kw: PushOutcome.PENDING):
             for _ in range(2):
                 self.assertIn("not pushed", self.chore.step())
         self.assertEqual((self.proofs, self.flag.read()["done"], self.seen()), ([], True, []))
@@ -303,7 +303,7 @@ class ResultTests(ChoreCase):
     def test_a_bad_one_that_is_not_pushed_is_told_to_nobody_yet(self):
         self.store.write(Pairs(self.two, [self.two], self.merge))
         self.flag.write(self.merge, 1, DATE)
-        with mock.patch.object(type(self.mine), "push", lambda _: PushOutcome.PENDING):
+        with mock.patch.object(type(self.mine), "push", lambda _, **kw: PushOutcome.PENDING):
             self.assertIn("not pushed", self.chore.step())
         self.assertEqual((self.told, self.flag.read() is None), ([], False))
         self.chore.step()
@@ -494,7 +494,7 @@ class AloneTests(ChoreCase):
         self.assertEqual(C.bound(self.view.all_records(), self.merge), HOST)
 
     def test_one_that_is_not_pushed_yet_is_taken_once(self):
-        with mock.patch.object(type(self.mine), "push", lambda _: PushOutcome.PENDING):
+        with mock.patch.object(type(self.mine), "push", lambda _, **kw: PushOutcome.PENDING):
             self.after(9)
             self.chore.step()
         self.assertEqual((len(self.own()), self.seen()), (1, []))
