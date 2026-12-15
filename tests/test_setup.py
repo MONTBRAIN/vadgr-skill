@@ -70,7 +70,22 @@ class SetupTests(SetupCase):
                 self.assertEqual(self.run_setup("--check")[0], 0)
         finally:
             os.chdir(back)
-        self.assertEqual(asked.call_args.args[0].home, (self.tmp / "vadgr-home").resolve())
+        self.assertEqual(asked.call_args.args[0].home, self.tmp / "vadgr-home")
+
+    def test_a_home_keeps_the_name_it_was_given(self):
+        # A temporary folder of a Mac is a link, and a Windows one may have a short name: a home that
+        # setup resolved would name another folder than the one that every later step is given.
+        real = self.tmp / "real"
+        real.mkdir()
+        try:
+            (self.tmp / "link").symlink_to(real, target_is_directory=True)
+        except OSError:
+            self.skipTest("this system makes no link without a right that the test does not have")
+        self.any_clone("skill")
+        with mock.patch.object(setup.check, "check", return_value=[]) as asked, mock.patch.object(setup, "_said", return_value=0):
+            self.home = self.tmp / "link" / "vadgr-home"
+            self.assertEqual(self.run_setup("--check")[0], 0)
+        self.assertEqual(asked.call_args.args[0].home, self.tmp / "link" / "vadgr-home")
 
     def test_it_needs_no_ledger_branch(self):
         self.protect()
