@@ -64,13 +64,14 @@ class SetupTests(SetupCase):
         self.any_clone("skill")
         back = os.getcwd()
         os.chdir(self.tmp)
+        here = Path(os.getcwd())        # a Mac names its temporary folder by where its link leads
         try:
             with mock.patch.object(setup.check, "check", return_value=[]) as asked, mock.patch.object(setup, "_said", return_value=0):
                 self.home = Path("vadgr-home")
                 self.assertEqual(self.run_setup("--check")[0], 0)
         finally:
             os.chdir(back)
-        self.assertEqual(asked.call_args.args[0].home, self.tmp / "vadgr-home")
+        self.assertEqual(asked.call_args.args[0].home, here / "vadgr-home")
 
     def test_a_home_keeps_the_name_it_was_given(self):
         # A temporary folder of a Mac is a link, and a Windows one may have a short name: a home that
