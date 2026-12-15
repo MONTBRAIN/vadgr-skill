@@ -151,9 +151,14 @@ def _in_results(every: list[str], fence: list[bool]) -> list[bool]:
     return inside
 
 
+def _shown(cell: str) -> str:
+    """What a cell of a table shows: bold is no part of it, and runs of spaces are one."""
+    return re.sub(r"\s+", " ", cell.replace("**", "")).strip()
+
+
 def _of_cells(header: list[str], in_results: bool) -> bool:
     """A table of cells: headed # or id, or headed cell outside the results, where it says how each ended."""
-    first = header[0].replace("*", "").replace("`", "").strip().lower()
+    first = _shown(header[0]).lower()
     return first in ("#", "id") or (first == "cell" and not in_results)
 
 
@@ -169,7 +174,7 @@ def own_cells(body: str) -> tuple[list, set]:
         if _of_cells(header, inside[k]):
             kinds = any(w in h.lower() for h in header for w in ("expected", "oracle", "verdict"))
             for n, row in rows_:
-                found.append((n, row[0], "row"))
+                found.append((n, _shown(row[0]), "row"))
                 starts.add(n)
                 if not kinds:
                     record_rows.add(n)
