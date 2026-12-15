@@ -224,7 +224,7 @@ class BeginTests(SelfTestCase):
 
     def test_a_push_that_conflicts_is_no_fault_of_the_commit(self):
         for outcome in (PushOutcome.UNEXPECTED_CONFLICT, PushOutcome.LEASE_LOST):
-            with mock.patch.object(type(self.mine), "push", lambda _: outcome):
+            with mock.patch.object(type(self.mine), "push", lambda _, **kw: outcome):
                 self.assertEqual(self.call("begin")[1]["code"], 7, outcome)
 
     def test_it_is_asked_before_the_first_tick_alone(self):
