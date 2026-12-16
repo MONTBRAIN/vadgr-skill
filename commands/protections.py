@@ -25,7 +25,8 @@ from verify.owners import Owners
 _API_TIMEOUT_S = 60
 _PAGE = 100
 _CODE_OWNERS = ".github/CODEOWNERS"
-_SCOPES = {"repo", "workflow"}
+# read:org because gh stores a login only for a token that may read the organisation (HasMinimumScopes).
+_SCOPES = {"repo", "workflow", "read:org"}
 _LOCK = ("creation", "update", "deletion")
 _PR_FLAGS = ("require_code_owner_review", "dismiss_stale_reviews_on_push", "require_last_push_approval")
 # The environments of the documents repository and the secret that only each one's job may read.
@@ -426,7 +427,7 @@ def check_token(api: Api, machine_account: str) -> list[str]:
     scopes = {s.strip() for s in answer.headers.get("x-oauth-scopes", "").split(",") if s.strip()}
     if scopes != _SCOPES:
         missing, extra = sorted(_SCOPES - scopes), sorted(scopes - _SCOPES)
-        reasons.append("the GitHub token scopes are not exactly repo and workflow"
+        reasons.append("the GitHub token scopes are not exactly repo, workflow and read:org"
                        + (f"; missing: {', '.join(missing)}" if missing else "")
                        + (f"; not allowed: {', '.join(extra)}" if extra else ""))
     return reasons
@@ -513,8 +514,12 @@ def check_owner_credentials(run: probes.Run, user_home: Path, platform: str, mac
     logins = _stored_logins(run)
     if logins is None:
         reasons.append("the stored GitHub logins cannot be read")
-    elif logins - {bot}:
-        reasons.append("a GitHub login other than the machine account's is stored on this machine")
+    else:
+        if logins - {bot}:
+            reasons.append("a GitHub login other than the machine account's is stored on this machine")
+        if bot not in logins:
+            reasons.append("the machine account is not in the stored logins, so a supervisor that a reboot "
+                           "starts has no GitHub login: sign gh in with its token, then run gh auth setup-git")
     keys = _private_keys(user_home)
     if keys is None:
         reasons.append("the SSH folder cannot be read")
@@ -543,7 +548,8 @@ def check_owner_credentials(run: probes.Run, user_home: Path, platform: str, mac
             entries = [e for e in re.split(r"\n\s*\n", call.out) if "github.com" in e.lower()]
             owned = [any(line.rpartition(": ")[2].strip().lower() == bot for line in e.splitlines()) for e in entries]
             if not all(owned):
-                reasons.append("a Windows credential for GitHub is not the machine account's")
+                reasons.append("a Windows credential for GitHub is not the machine account's; gh keeps the "
+                               "machine account's login in its own file with gh auth login --insecure-storage")
     return reasons
 
 

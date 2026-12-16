@@ -321,13 +321,15 @@ class TokenTests(unittest.TestCase):
         return P.check_token(P.Api(github), BOT)
 
     def test_scopes_are_exact(self):
-        for scopes in ("repo", "workflow", "", "repo, workflow, gist", "repo, workflow, read:org", "admin:org"):
+        # read:org, because gh stores a login only for a token that may read the organisation.
+        for scopes in ("repo", "workflow", "", "repo, workflow", "repo, workflow, read:org, gist",
+                       "repo, workflow, write:org", "admin:org"):
             self.assertEqual(len(self.check(scopes=scopes)), 1, scopes)
-        self.assertEqual(self.check(scopes="workflow,repo"), [])
+        self.assertEqual(self.check(scopes="read:org,workflow,repo"), [])
 
     def test_a_missing_scope_is_named_and_an_extra_one_too(self):
-        self.assertIn("workflow", self.check(scopes="repo")[0])
-        self.assertIn("gist", self.check(scopes="repo, workflow, gist")[0])
+        self.assertIn("read:org", self.check(scopes="repo, workflow")[0])
+        self.assertIn("gist", self.check(scopes="repo, workflow, read:org, gist")[0])
 
     def test_login(self):
         self.assertEqual(len(self.check(answers={"user": {"login": OWNER}})), 1)
@@ -422,6 +424,16 @@ class MachineTests(unittest.TestCase):
         self.assertEqual(len(reasons), 1)
         self.assertNotIn(OWNER, reasons[0])
         self.assertEqual(self.check(logins=[BOT.upper()]), [])
+
+    def test_the_machine_accounts_login_must_be_stored(self):
+        # A supervisor that a reboot starts has no token in its environment, only what gh stores.
+        reasons = self.check(logins=[])
+        self.assertEqual(len(reasons), 1)
+        self.assertIn("not in the stored logins", reasons[0])
+        # Only the owner's login: the bot's is missing and another is there, so both are said.
+        reasons = self.check(logins=[OWNER])
+        self.assertEqual(len(reasons), 2)
+        self.assertTrue(any("not in the stored logins" in r for r in reasons))
 
     def test_the_stored_logins_are_read_without_a_token_in_the_environment(self):
         github = FakeGitHub()
