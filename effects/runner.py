@@ -14,6 +14,7 @@ from typing import Any, Callable
 from commands.procs import Tree
 from effects.kinds import KINDS, Found, Kind, key, problem
 from ledger.control import write_durably
+from ledger.lock import LedgerLock
 from ledger.store import Ledger, PushOutcome
 from supervisor.machine import Process
 from supervisor.state import State
@@ -21,6 +22,7 @@ from supervisor.state import State
 FOLDER = "effects"
 BACKOFF = "effects-backoff"
 _FIRST_WAIT_S, _LONGEST_WAIT_S = 60, 3600
+REFUSED = "refused"      # the completion of an intent closed before anything could act on it
 
 
 @dataclass(frozen=True)
@@ -79,14 +81,16 @@ class Runner:
         own = path.with_name(f"{path.name}.claim-{secrets.token_hex(8)}")
         try:
             write_durably(own, json.dumps({"schema": 1, "processes": [me.to_dict()]}, sort_keys=True) + chr(10))
-            for _ in range(2):
-                try:
-                    os.link(own, path)
-                    return True
-                except FileExistsError:
-                    if self._held(k):
-                        return False
-                    path.unlink(missing_ok=True)     # of processes that have all ended
+            # One process at a time looks and deletes, or a second one deletes the claim the first just made.
+            with LedgerLock(self._state.path(f"{FOLDER}.lock")):
+                for _ in range(2):
+                    try:
+                        os.link(own, path)
+                        return True
+                    except FileExistsError:
+                        if self._held(k):
+                            return False
+                        path.unlink(missing_ok=True)     # of processes that have all ended
             return False
         finally:
             own.unlink(missing_ok=True)
@@ -152,7 +156,20 @@ class Runner:
 
     # -- acting -------------------------------------------------------------------
 
-    def _act(self, kind: Kind, fields: dict, k: str) -> Result:
+    def _tried(self, k: str) -> bool:
+        """Whether an intent of the key may have acted: closed by anything but a refusal. It is asked only
+        when the key has no open intent."""
+        tried = open_ = False
+        for r in self._ledger.records(self._ledger.host_id):
+            if r.opaque or r.body.get("key") != k:
+                continue
+            if r.kind == "intent":
+                open_ = True
+            elif r.kind == "completion" and open_:
+                tried, open_ = tried or r.body.get("result") != REFUSED, False
+        return tried
+
+    def _act(self, kind: Kind, command: list[str], fields: dict, k: str) -> Result:
         """Under an intent that is on the remote. The lookup decides, and not the
         exit code."""
         me = Process.me(self._platform)
@@ -165,7 +182,7 @@ class Runner:
 
         tree = None
         try:
-            tree = Tree(kind.command(self._tools, fields), on_start=held, stdin=subprocess.DEVNULL,
+            tree = Tree(command, on_start=held, stdin=subprocess.DEVNULL,
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self._at("running")
             tree.process.wait(timeout=self._timeout)
@@ -204,15 +221,29 @@ class Runner:
             happened = found.state == "done"
             self._complete(k, "observed" if happened else "void", unauthorised)
             return Result("done" if happened else "void", unauthorised, k)
-        if is_open and found.state == "absent" and kind.at_most_once:
-            self._complete(k, "unknown", "an at-most-once effect is never repeated on doubt")
+        if found.state == "absent" and kind.at_most_once and (is_open or self._tried(k)):
+            if is_open:
+                self._complete(k, "unknown", "an at-most-once effect is never repeated on doubt")
             return Result("blocked", "it is not known whether this happened", k)
+        command: list[str] = []
+        if found.state != "done":
+            try:
+                command = kind.command(self._tools, fields)
+            except Exception as exc:
+                return Result("failed" if is_open else "refused", f"the command cannot be made: {exc}", k)
+
+        def refused(why: str) -> Result:
+            # A refusal is final: an intent written here is closed, so no later tick acts on it.
+            if not is_open:
+                self._complete(k, REFUSED, why)
+            return Result("refused", why, k)
+
         if not is_open:
             self._ledger.append("intent", {"key": k, "kind": kind.name, "fields": fields, "reason": reason,
                                            "claim": claim})
         pushed = self._ledger.push()
         if pushed is not PushOutcome.PUSHED:
-            return Result("refused", f"the ledger push is {pushed.value}", k)
+            return refused(f"the ledger push is {pushed.value}")
         self._at("intent")
         if found.state == "done":
             self._complete(k, "done", found.detail)
@@ -220,11 +251,11 @@ class Runner:
         # Again, because that push can take its whole retry window.
         forbidden = self._forbidden()
         if forbidden is not None:
-            return Result("refused", forbidden, k)
+            return refused(forbidden)
         unauthorised, _ = self._unauthorised(kind.name, fields, claim)
         if unauthorised is not None:
-            return Result("refused", unauthorised, k)
-        return self._act(kind, fields, k)
+            return refused(unauthorised)
+        return self._act(kind, command, fields, k)
 
     def _alone(self, kind: Kind, fields: dict, k: str, reason: str | None, claim: dict) -> Result:
         if self._held(k):
@@ -249,7 +280,11 @@ class Runner:
         k = key(kind, fields)
         found = [b for b in self._open() if b.get("key") == k]
         claim = claim or {}
-        return self._alone(self._kinds[kind], fields, k, None if found else reason, _claim(found[0]) if found else claim)
+        got = self._alone(self._kinds[kind], fields, k, None if found else reason, _claim(found[0]) if found else claim)
+        if found and got.state == "refused":
+            # Not final: the open intent is the tick's, which acts on it once it may.
+            return Result("blocked", f"{got.why}; its intent stays open and is acted on once it may be", k)
+        return got
 
     def reconcile(self) -> list[Result]:
         out = []

@@ -71,15 +71,28 @@ def named(records: list[Record], me: str) -> list[Asked]:
              if r.kind == "judgement" and not r.opaque and r.body.get("what") == "reassign" and isinstance(r.body.get("id"), str)}
     of = by_item(records)
     rebuild: dict[tuple, Record] = {}
+
+    def mine(r: Record) -> bool:
+        return r.opaque or moved.get(name_of(r), r.body.get("host")) == me
+
     for r in records:
-        if r.kind in ("obligation", "request") and (r.opaque or moved.get(name_of(r), r.body.get("host")) == me):
+        if r.kind not in ("obligation", "request"):
+            continue
+        try:
             whole(r)
-            place = (r.kind, r.body["item"], r.body["what"], r.body.get("platform"))
-            if _rebuild(of(r.body["item"]), r):
+        except ValueError:
+            if mine(r):
+                raise
+            continue                     # what nobody can act on asks nothing anew
+        place = (r.kind, r.body["item"], r.body["what"], r.body.get("platform"))
+        if r.kind == "request" and not mine(r):
+            continue                     # a request is of its host: closing passes are asked of several at once
+        if _rebuild(of(r.body["item"]), r):
+            if mine(r):
                 rebuild[place] = r
-            elif r.host == cells.holder(of(r.body["item"]), r.body["item"], r.body["epoch"]):
-                newest[place] = r
-    return [Asked(name_of(r), r.body, _left(of(r.body["item"]), me, r)) for r in {**newest, **rebuild}.values()]
+        elif r.host == cells.holder(of(r.body["item"]), r.body["item"], r.body["epoch"]):
+            newest[place] = r            # an obligation of every host: one host owes a platform's cells
+    return [Asked(name_of(r), r.body, _left(of(r.body["item"]), me, r)) for r in {**newest, **rebuild}.values() if mine(r)]
 
 
 def _rebuild(records: list[Record], r: Record) -> bool:

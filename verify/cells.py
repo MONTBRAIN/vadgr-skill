@@ -22,7 +22,7 @@ CLOSINGS = 3
 ATTRIBUTES = b"* -text\n"
 CONVERTED = "the evidence folder stores its files with line conversion: it needs a .gitattributes of '* -text' first"
 
-# The evidence and the runbooks, which a qualified head leaves out.
+# What an export of the product leaves out: the runbooks, their harness and the evidence.
 OUTSIDE = ("E2E/", "e2e_evidence/")
 
 
@@ -211,8 +211,14 @@ def evidence(records: list[Record], item: str, qualified: str, committed: set[st
 
 # -- the qualified head -------------------------------------------------------------------
 
+def outside(path: str) -> bool:
+    """The evidence and the runbooks, which no cell runs. A harness under E2E/ is code: it judges
+    cells, so a change of it moves the qualified head."""
+    return path.startswith("e2e_evidence/") or path.startswith("E2E/") and path.endswith(".md")
+
+
 def qualified(rows: list[str]) -> str:
     """The hash of the product tree without its evidence and its runbooks, from its rows as
     `git ls-tree -r -z` prints them."""
-    kept = [row for row in rows if not row.partition("\t")[2].startswith(OUTSIDE)]
+    kept = [row for row in rows if not outside(row.partition("\t")[2])]
     return hashlib.sha256("\0".join(kept).encode("utf-8", "surrogateescape")).hexdigest()

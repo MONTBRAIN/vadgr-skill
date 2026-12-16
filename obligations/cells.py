@@ -31,7 +31,7 @@ from obligations import carry, heads  # noqa: E402
 from obligations.archive import local as archive_path  # noqa: E402
 from obligations.handoff import context, find  # noqa: E402
 from obligations.named import Asked  # noqa: E402
-from obligations.owed import planned  # noqa: E402
+from obligations.owed import owes, planned  # noqa: E402
 from oracle.plans import patch_named  # noqa: E402
 from oracle.read import PATCH_LOG  # noqa: E402
 from oracle.signals import logged_of  # noqa: E402
@@ -161,7 +161,10 @@ class Cells:
                 and r.body.get("what") == "cells" and r.body.get("platform") == platform and r.body.get("qualified") == self.qualified]
         if not rows:
             raise Refused("the obligations of this head are not raised")
-        left = rules.unproved(self.book, self.records, self.item.item, platform, self.qualified, rows[-1]["parts"])
+        # The runbook is outside the qualified head: what it owes now is owed too, also when the obligation is older.
+        now, _ = owes(self.records, self.c, self.item, self.book, platform)
+        parts = list(dict.fromkeys([*rows[-1]["parts"], *now]))
+        left = rules.unproved(self.book, self.records, self.item.item, platform, self.qualified, parts)
         if left:
             raise Refused(f"owed and not passed here: {', '.join(left)}")
         return ""

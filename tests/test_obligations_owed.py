@@ -113,8 +113,16 @@ class HeadTests(PlanCase):
         one = self.write({"src/a.rs": "a", "E2E/0.9.9/e2e.md": "x"})
         was = heads.qualified(self.path, one)
         self.assertRegex(was, r"\A[0-9a-f]{64}\Z")
-        two = self.write({"E2E/0.9.9/e2e.md": "y", "e2e_evidence/z.json": "{}"})
+        two = self.write({"E2E/0.9.9/e2e.md": "y", "e2e_evidence/z.json": "{}", "E2E/README.md": "r", "E2E/0.9.9/harness/README.md": "h"})
         self.assertEqual(heads.qualified(self.path, two), was)
+        self.assertEqual(heads.changed(self.path, one, two), [])
+
+    def test_a_harness_is_code_and_moves_it(self):
+        # A harness judges cells: a fix of it voids what it judged.
+        one = self.write({"src/a.rs": "a", "E2E/0.9.9/harness/compare.py": "x = 1"})
+        two = self.write({"E2E/0.9.9/harness/compare.py": "x = 2"})
+        self.assertNotEqual(heads.qualified(self.path, two), heads.qualified(self.path, one))
+        self.assertEqual(heads.changed(self.path, one, two), ["E2E/0.9.9/harness/compare.py"])
 
     def test_anything_else_does(self):
         one = self.write({"src/a.rs": "a"})

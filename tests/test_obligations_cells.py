@@ -213,6 +213,29 @@ class OwnTests(GateCase):
         got = self.gate("own-cells")
         self.assertEqual((got["result"], got["head"]), ("pass", self.head))
 
+    def test_a_changed_cell_is_owed_also_under_an_older_obligation_of_the_same_qualified_head(self):
+        # The runbook is outside the qualified head, so an obligation that owed nothing still matches after a cell changed.
+        self.raised()
+        self.prove("windows", "A")
+        self.head = self.write({"README.md": "only words"})
+        self.raised()
+        self.assertEqual(self.gate("own-cells")["result"], "pass")
+        self.head = self.write({f"E2E/{self.minor}/e2e.md": BOOK.replace("| A1 | fresh | install it | it is there | pass |",
+                                                                         "| A1 | fresh | install it twice | it is there | pass |")})
+        got = self.gate("own-cells")
+        self.assertEqual(got["result"], "refused", got)
+        self.assertIn("A", got["why"])
+
+    def test_the_parts_of_a_final_obligation_are_owed_where_the_rules_owe_none(self):
+        self.raised()
+        self.prove("windows", "A")
+        self.head = self.write({"README.md": "only words"})
+        with contextlib.redirect_stdout(io.StringIO()):
+            owed.main(["--key", self.key, "--final", "--nonce", self.nonce, "--token", TOKEN, "--home", str(self.home)])
+        got = self.gate("own-cells")
+        self.assertEqual(got["result"], "refused", got)
+        self.assertIn("A", got["why"])
+
     def test_nothing_was_raised_for_this_head(self):
         self.prove("windows", "A")
         self.assertIn("not raised", self.gate("own-cells")["why"])
@@ -240,6 +263,8 @@ class OwnTests(GateCase):
             self.assertEqual(self.gate("own-cells")["result"], "refused")
 
     def test_owing_nothing_is_a_pass(self):
+        # Nothing is owed when the obligation and the rules now both owe nothing: here Windows proved its part.
+        self.prove("windows", "A")
         q = heads.qualified(self.path, self.head)
         self.mine.append("obligation", {"item": "item-1", "epoch": 4, "head": self.head, "qualified": q, "what": "cells", "host": HOST,
                                         "platform": "windows", "parts": [], "why": "x"})

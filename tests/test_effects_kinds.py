@@ -98,7 +98,8 @@ class TableTests(KindCase):
         hostile = {"commit": ["+" + SHA, "--receive-pack=x", SHA[:39], SHA.upper()],
                    "head": ["+" + SHA, "--x", SHA[:39]],
                    "owner": ["a&state=closed", "a#b", "-x", "a b"],
-                   "base": ["main&x=1", "a..b", "a#b", "-x"],
+                   "base": ["main&x=1", "a..b", "a#b", "-x", "h/x\n"],
+                   "repo": ["o/r\n", "o/r\nx"], "number": ["5\n"],
                    "label": ["a&labels=b", "a#b", ""],
                    "host": ["a&b", "x", "vadgr win"],
                    "gate": ["ci", "code-review\n", "a text"], "findings": ["-1", "two", "0\n", "1234", "01"],
@@ -231,6 +232,11 @@ class PullRequestTests(KindCase):
                        {"body": SAID.replace("2 f", "3 f")}, {"body": "x"}):
             self.api.answers[path] = [dict(row, **change)]
             self.assertEqual(self.state("submit-review"), "absent", change)
+        # GitHub gives no commit for a review whose commit is gone, as after a forced push.
+        self.api.answers[path] = [dict(row, commit_id=None)]
+        self.assertEqual(self.state("submit-review"), "absent")
+        self.api.answers[path] = [dict(row, commit_id=None), row]
+        self.assertEqual(self.state("submit-review"), "done")
 
     def test_a_review_is_one_call_with_a_comment_and_never_an_approval(self):
         command = self.command("submit-review")

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ledger import gitcmd
 from verify import cells
-from verify.cells import OUTSIDE
+from verify.cells import OUTSIDE, outside
 
 _TIMEOUT_S = 300
 
@@ -27,7 +27,7 @@ def holds(tree: Path, head: str, commit: str) -> bool:
 
 
 def changed(tree: Path, old: str, new: str) -> list[str]:
-    return [path for path in _git(tree, "diff", "--name-only", "-z", "--no-renames", old, new) if not path.startswith(OUTSIDE)]
+    return [path for path in _git(tree, "diff", "--name-only", "-z", "--no-renames", old, new) if not outside(path)]
 
 
 def blobs(tree: Path, head: str, folder: str) -> dict[str, str]:
