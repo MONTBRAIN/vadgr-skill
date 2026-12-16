@@ -20,7 +20,7 @@ from tests.github_from_git import Clone, GitHubFromGit
 from tests.oracle_record import LocalAnswers
 from tests.set_one import full_constants
 from tests.support import SKILL_ROOT, discard
-from tests.test_verify_api import ApiTests
+from tests import test_verify_api as api_tests
 from tests.test_verify_record import Clock
 
 from oracle.plans import iterations
@@ -163,7 +163,7 @@ class FetchCase(unittest.TestCase):
     def tearDownClass(cls):
         discard(cls.tmp)
 
-    setUp_api = ApiTests.setUp
+    setUp_api = api_tests.ApiTests.setUp
 
     def setUp(self):
         self.setUp_api()
