@@ -109,7 +109,14 @@ class Sessions:
         self._write([e for e in entries if e.boot in keep] + [entry])
 
     def prune(self) -> None:
-        self._write([e for e in self._entries() if not (e.role == "child" and (e.over or self.ended(e)))])
+        kept = []
+        for e in self._entries():
+            if e.role == "child" and (e.over or self.ended(e)):
+                if not e.over and e.id is not None:
+                    self.cli.stop(e.id)          # its process ended, but the service may have started it again
+            else:
+                kept.append(e)
+        self._write(kept)
 
     def tidy(self) -> None:
         """What ended sessions left in the home. Only once the earlier main sessions are proved ended: the
@@ -133,9 +140,9 @@ class Sessions:
             return os.path.normcase(os.path.realpath(path))
         return spelled(row.cwd) == spelled(self.folder)
 
-    def ended(self, entry: Entry) -> bool:
+    def ended(self, entry: Entry, rows: list[Listed] | None = ...) -> bool:
         """By proof only. A listing that fails or omits it proves nothing, and a
-        session that finished its turn still runs."""
+        session that finished its turn still runs. `rows`: a listing already read."""
         if entry.over:
             return True
         boot = boot_id(self.platform)
@@ -146,7 +153,7 @@ class Sessions:
                 return True
         except OSError:
             return False
-        rows = self.cli.listing()
+        rows = self.cli.listing() if rows is ... else rows
         if rows is None:
             return False
         if entry.id is not None and any(r.id == entry.id and r.pid is None and not r.live for r in rows):
@@ -176,7 +183,10 @@ class Sessions:
         return boot is not None and end_process(Process(pid, at, boot), self.platform)
 
     def close(self, entry: Entry) -> None:
-        """Its end is proved: kept, so that no later listing is asked again."""
+        """Its end is proved: kept, so that no later listing is asked again. Its process may have ended while
+        the background service started the session again under another, so the session is stopped too."""
+        if entry.id is not None:
+            self.cli.stop(entry.id)
         self._put(replace(entry, over=True))
 
     # -- the sweep -----------------------------------------------------------
@@ -207,7 +217,8 @@ class Sessions:
             else:
                 after = self.cli.listing()
                 over = after is not None and not any(
-                    r.session_id == row.session_id and (r.live or r.pid is not None) for r in after)
+                    (r.id == row.id if row.id is not None else r.session_id == row.session_id)
+                    and (r.live or r.pid is not None) for r in after)
             if not over:
                 reasons.append(f"the session {row.id or row.session_id} of this host will not end")
         return reasons
@@ -219,11 +230,17 @@ class Sessions:
         # that its successor can search for.
         self._add(entry)
         self.folder.mkdir(parents=True, exist_ok=True)
-        sid, why = self.cli.start(prompt, str(self.folder), more)
+        sid, why, refused = self.cli.start(prompt, str(self.folder), more)
         if sid is not None:
             return self._put(replace(entry, id=sid))
         # A start can run while its call fails: its process carries the token.
-        return self._adopt(entry, self.cli.listing()) or why
+        found = self._adopt(entry, self.cli.listing())
+        if found is not None:
+            return found
+        if refused and holders(entry.token, self.platform) == []:
+            # Refused, and nothing runs with its token: there is nothing to watch.
+            self._write([e for e in self._entries() if e.token != entry.token])
+        return why
 
     def _adopt(self, entry: Entry, rows: list[Listed] | None) -> Entry | None:
         """The entry with the id of the one live row of this host whose process carries its token."""
@@ -295,9 +312,9 @@ class Sessions:
                 return e
         return None
 
-    def state_of(self, entry: Entry) -> str | None:
+    def state_of(self, entry: Entry, rows: list[Listed] | None = ...) -> str | None:
         """What the listing says of a live session, or None when it says nothing."""
-        rows = self.cli.listing() or []
+        rows = (self.cli.listing() if rows is ... else rows) or []
         return next((r.state for r in rows if r.id is not None and r.id == entry.id and r.live), None)
 
     def mains(self) -> list[Entry]:

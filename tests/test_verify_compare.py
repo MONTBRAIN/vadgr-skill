@@ -305,7 +305,7 @@ class RunbookTests(unittest.TestCase):
         old = PARTS[PARTS.index("| # | Pre"):PARTS.index("Measured:")]
         head = PARTS.replace("it is there", "anything at all").replace("## Part A: the install", old + "## Part A: the install")
         got = run({BOOK: head}, base=changed(TREE, **{BOOK: PARTS}))
-        self.assertIn([BOOK, "cell A1 is there 2 times, and was there 1"], got.refused)
+        self.assertIn([BOOK, "cell A1 is there 2 times"], got.refused)
 
     def test_the_repair_of_a_runbook_that_the_gates_could_not_read_is_the_owners(self):
         """What its cells owed before is not known, so the change could take any of it away."""

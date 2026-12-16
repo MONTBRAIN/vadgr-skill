@@ -86,6 +86,34 @@ class RunToolTests(unittest.TestCase):
         time.sleep(5)
         self.assertFalse(marker.exists())
 
+    def test_a_call_made_alone_leaves_what_it_started_running(self):
+        # The agent's background service, started by the first call that needs it, outlives the call.
+        marker = Path(tempfile.mkdtemp(prefix="vadgr-probe-")) / "late"
+        grandchild = f"import time, pathlib; time.sleep(3); pathlib.Path({str(marker)!r}).write_text('x')"
+        child = (f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {grandchild!r}], "
+                 "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); print('done')")
+        call = P.run_tool([sys.executable, "-c", child], 30, alone=True)
+        self.assertEqual(call.code, 0)
+        time.sleep(6)
+        self.assertTrue(marker.exists())
+
+    def test_a_call_made_alone_is_still_bounded_and_ends(self):
+        marker = Path(tempfile.mkdtemp(prefix="vadgr-probe-")) / "late"
+        began = time.monotonic()
+        call = P.run_tool([sys.executable, "-c", f"import time, pathlib; time.sleep(3); pathlib.Path({str(marker)!r}).write_text('x')"],
+                          1, alone=True)
+        self.assertLess(time.monotonic() - began, 15)
+        self.assertIsNone(call.code)
+        time.sleep(5)
+        self.assertFalse(marker.exists())
+
+    def test_a_call_made_alone_runs_the_tool_once(self):
+        tally = Path(tempfile.mkdtemp(prefix="vadgr-probe-")) / "tally"
+        call = P.run_tool([sys.executable, "-c", f"open({str(tally)!r}, 'a').write('x')"], 30, alone=True)
+        self.assertEqual(call.code, 0)
+        time.sleep(2)
+        self.assertEqual(tally.read_text(), "x")
+
     def test_it_never_reads_the_callers_input(self):
         caller = (f"import sys; sys.path.insert(0, {str(support.SKILL_ROOT)!r}); from commands import probes as P; "
                   "print(P.run_tool([sys.executable, '-c', 'print(input())'], 30).code)")

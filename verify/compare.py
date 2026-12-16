@@ -179,7 +179,7 @@ def compare(repo: str, base: dict, head: dict, facts, branch: str, head_sha: str
         try:
             now = _text(head, path)
             if now is not None and now != was:
-                refused |= {(path, why) for why in [*runbooks.complete(runbooks.read(now), now), *runbooks.doubled(was, now)]}
+                refused |= {(path, why) for why in [*runbooks.complete(runbooks.read(now), now), *runbooks.doubled(now)]}
                 # What its cells owed before is not known, so nothing says what a repair takes away.
                 if was is not None and (why := runbooks.for_gates(was)) is not None and runbooks.for_gates(now) is None:
                     base_cannot(path, why)

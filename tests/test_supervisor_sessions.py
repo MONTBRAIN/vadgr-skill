@@ -48,8 +48,37 @@ class CliTests(unittest.TestCase):
         self.fake.listing_answer = Call(0, "[]", "")
         self.assertEqual(self.cli.listing(), [])
 
+    def test_a_row_without_a_session_id_is_kept_by_its_id_and_one_with_neither_goes(self):
+        rows = [{"id": "cc", "cwd": "/x", "kind": "background", "startedAt": 1, "state": "working"},
+                {"cwd": "/y", "kind": "interactive", "startedAt": 1}]
+        self.fake.listing_answer = Call(0, json.dumps(rows), "")
+        self.assertEqual(self.cli.listing(), [Listed("cc", None, "/x", "background", None, "working", True)])
+        rows.append({"id": "dd", "cwd": "/x", "kind": "background", "startedAt": 1, "state": "working"})
+        self.fake.listing_answer = Call(0, json.dumps(rows), "")
+        self.assertEqual([r.id for r in self.cli.listing()], ["cc", "dd"])
+        self.fake.listing_answer = Call(0, json.dumps([{"cwd": "/x", "kind": "background", "sessionId": 7}]), "")
+        self.assertIsNone(self.cli.listing())
+        # A row with no name but a process is still something the sweep can end.
+        self.fake.listing_answer = Call(0, json.dumps([{"cwd": "/x", "kind": "background", "pid": 9}]), "")
+        self.assertEqual(self.cli.listing(), [Listed(None, None, "/x", "background", 9, None, True)])
+
+    def test_a_session_listed_with_its_session_id_by_one_call_only_is_one_row(self):
+        bare = {"id": "cc", "cwd": "/x", "kind": "background", "startedAt": 1, "state": "working"}
+        answers = iter([Call(0, json.dumps([bare]), ""), Call(0, json.dumps([dict(bare, sessionId="s", pid=9)]), "")])
+        self.fake.listing_answer = None
+        self.cli = AgentCli(lambda args, timeout_s, cwd=None, alone=False: next(answers))
+        self.assertEqual(self.cli.listing(), [Listed("cc", "s", "/x", "background", 9, "working", True)])
+
+    def test_every_call_is_made_without_the_job(self):
+        # A background service that a call starts must outlive the call.
+        self.cli.listing()
+        self.cli.start("/vadgr x", "/agent")
+        self.cli.stop(self.fake.sessions[0].id)
+        self.assertEqual(len(self.fake.alone), 4)
+        self.assertTrue(all(self.fake.alone))
+
     def test_start(self):
-        sid, why = self.cli.start("/vadgr x", "/agent")
+        sid, why, _ = self.cli.start("/vadgr x", "/agent")
         self.assertEqual((sid, why), (self.fake.sessions[0].id, ""))
         self.assertEqual(self.fake.calls[-1], ["claude", "--bg", "--permission-mode", "bypassPermissions", "/vadgr x"])
         self.assertEqual(self.fake.sessions[0].cwd, "/agent")
@@ -61,12 +90,12 @@ class CliTests(unittest.TestCase):
     def test_a_start_that_gives_no_id(self):
         for call in (Call(None, "", "late"), Call(1, "", "refused"), Call(0, "", ""), Call(0, "started fine", "")):
             self.fake.start_answer = call
-            sid, why = self.cli.start("p", "/agent")
+            sid, why, _ = self.cli.start("p", "/agent")
             self.assertIsNone(sid)
             self.assertTrue(why)
 
     def test_stop(self):
-        sid, _ = self.cli.start("p", "/agent")
+        sid, _, _ = self.cli.start("p", "/agent")
         self.assertTrue(self.cli.stop(sid))
         self.assertTrue(self.cli.stop(sid))
         self.assertFalse(self.cli.stop("ffffffff"))
@@ -76,7 +105,7 @@ class LogTests(unittest.TestCase):
     def test_log(self):
         asked = []
 
-        def run(args, timeout_s, cwd=None):
+        def run(args, timeout_s, cwd=None, alone=False):
             asked.append(args)
             return answer
         for answer, want in ((Call(0, "usage limit", ""), "usage limit"), (Call(1, "x", "no"), ""), (Call(None, "", "late"), "")):
@@ -151,6 +180,74 @@ class SessionsCase(unittest.TestCase):
 
 
 class StartTests(SessionsCase):
+    def test_a_start_that_failed_with_no_process_leaves_the_book(self):
+        s, _ = self.started_main()
+        self.fake.start_answer = Call(1, "", "Workspace not trusted")
+        self.assertEqual(s.start_child("review", 600, "item-1"), "Workspace not trusted")
+        self.assertEqual(s.children(), [])
+
+    def test_a_start_that_succeeded_with_no_id_stays_in_the_book(self):
+        s, _ = self.started_main()
+        self.fake.start_answer = Call(0, "started fine", "")
+        self.assertEqual(s.start_child("review", 600, "item-1"), "the start gave no session id")
+        self.assertEqual(len(s.children()), 1)
+
+    def test_a_start_that_gave_no_answer_stays_in_the_book(self):
+        # Ended at its time limit, it may still have started the session.
+        s, _ = self.started_main()
+        self.fake.start_answer = Call(None, "", "claude gave no answer in 120 s")
+        self.assertEqual(s.start_child("review", 600, "item-1"), "claude gave no answer in 120 s")
+        self.assertEqual(len(s.children()), 1)
+
+    def test_the_sweep_tells_apart_sessions_listed_without_a_session_id(self):
+        for prompt in ("other 1", "other 2"):
+            self.fake.sessions.append(Session(f"{len(self.fake.sessions) + 0xc0:08x}", str(self.agent_dir), prompt))
+        self.fake.session_ids = False
+        self.assertEqual(self.sessions().sweep(spare_main=False), [])
+        self.assertFalse(any(x.running for x in self.fake.sessions))
+
+    def test_a_session_that_will_not_stop_is_told_when_its_session_id_appears_meanwhile(self):
+        self.fake.sessions.append(Session("000000c0", str(self.agent_dir), "other"))
+        self.fake.session_ids, self.fake.unstoppable = False, True
+        listing = self.fake._listing
+
+        def later(everything):
+            # The second listing of the sweep names the session id that the first did not.
+            self.fake.session_ids = len(self.fake.calls) > 3
+            return listing(everything)
+
+        self.fake._listing = later
+        self.assertEqual(len(self.sessions().sweep(spare_main=False)), 1)
+
+    def test_a_start_that_failed_but_runs_stays_in_the_book(self):
+        s, _ = self.started_main()
+        self.fake.start_answer, self.fake.started_without_answer = Call(1, "", "late"), True
+        self.assertEqual(s.start_child("review", 600, "item-1"), "late")
+        self.assertEqual(len(s.children()), 1)
+
+    def test_a_child_whose_process_was_replaced_is_stopped_when_it_is_closed(self):
+        s, _ = self.started_main()
+        child = s.start_child("closing", 600, "item-1")
+        self.fake.appear(self.fake.sessions[-1])
+        s.refresh()
+        child = s.child(child.token)
+        self.fake.appear(self.fake.sessions[-1])       # the service started it again under another process
+        self.assertTrue(s.ended(child))
+        s.close(child)
+        self.assertIn(["claude", "stop", child.id], self.fake.calls)
+        self.assertFalse(self.fake.sessions[-1].running)
+
+    def test_prune_stops_what_it_drops(self):
+        s, _ = self.started_main()
+        child = s.start_child("closing", 600, "item-1")
+        self.fake.appear(self.fake.sessions[-1])
+        s.refresh()
+        child = s.child(child.token)
+        self.fake.appear(self.fake.sessions[-1])
+        s.prune()
+        self.assertIn(["claude", "stop", child.id], self.fake.calls)
+        self.assertEqual(s.children(), [])
+
     def test_start_main(self):
         seen = {}
 

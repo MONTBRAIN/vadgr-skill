@@ -38,7 +38,7 @@ class FullMachine:
         self.checks = [c for t in TOOLS for c in t.check.values()]
         self.is_set, self.repaired = right(getpass.getuser()), []
 
-    def __call__(self, args, timeout_s, cwd=None):
+    def __call__(self, args, timeout_s, cwd=None, env=None, alone=False):
         if args[:2] == ["tailscale", "status"]:
             state = {"BackendState": "Running" if self.joined else "NeedsLogin",
                      "Self": {"HostName": self.node, "TailscaleIPs": ["100.64.0.1"], "Online": True}}

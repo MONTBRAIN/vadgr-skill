@@ -99,7 +99,9 @@ class FakeGitHub:
         self.helpers_code = None  # the exit of that git config call, when not the usual one
         self.asked: list[str] = []
 
-    def __call__(self, args: list[str], timeout_s: float, cwd: str | None = None) -> Call:
+    def __call__(self, args: list[str], timeout_s: float, cwd: str | None = None, env: dict | None = None) -> Call:
+        if args[:3] == ["gh", "auth", "status"]:
+            self.auth_env = env
         if args[:3] == ["gh", "api", "--include"]:
             return self._api(args[3])
         if args[:3] == ["gh", "auth", "status"]:

@@ -50,6 +50,15 @@ class ChildrenCase(SessionsCase):
         return [s for s in self.fake.sessions if s.running and "--child" in s.prompt]
 
 
+class ListingTests(ChildrenCase):
+    def test_one_step_reads_the_listing_once_whatever_the_number_of_children(self):
+        for n in range(3):
+            self.started(item=f"item-{n}")
+        before = sum(1 for c in self.fake.calls if c[:2] == ["claude", "agents"])
+        self.assertIsNone(self.children.step())
+        self.assertLessEqual(sum(1 for c in self.fake.calls if c[:2] == ["claude", "agents"]) - before, 2)
+
+
 class StopTests(ChildrenCase):
     def test_a_stop_ends_every_child_and_says_so(self):
         tokens = [self.started(), self.started(kind="closing")]

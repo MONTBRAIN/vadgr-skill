@@ -62,8 +62,11 @@ def save(args: list[str], path: Path, timeout_s: float) -> Call:
         return run_tool(args, timeout_s, into=out)
 
 
-def run_tool(args: list[str], timeout_s: float, cwd: str | None = None, into: Any = None, env: dict | None = None) -> Call:
-    """`env` replaces the environment of this process, as a judge needs that of git."""
+def run_tool(args: list[str], timeout_s: float, cwd: str | None = None, into: Any = None, env: dict | None = None,
+             alone: bool = False) -> Call:
+    """`env` replaces the environment of this process, as a judge needs that of git. `alone` starts the tool
+    in no job and no group of its own: what it starts, as the agent's background service, outlives the call,
+    and a call that gives no answer in time ends alone."""
     # Resolved here because Windows starts a .cmd shim only by its full name.
     tool = shutil.which(args[0])
     if tool is None:
@@ -76,18 +79,24 @@ def run_tool(args: list[str], timeout_s: float, cwd: str | None = None, into: An
     except OSError as exc:
         return Call(None, "", f"{args[0]} did not start: no file for its output: {exc.strerror}")
     with out_file, err_file:
+        popen = dict(stdout=into or out_file, stderr=err_file, stdin=subprocess.DEVNULL, env=env, cwd=cwd,
+                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         try:
-            tree = Tree([tool, *args[1:]], stdout=into or out_file, stderr=err_file, stdin=subprocess.DEVNULL, env=env,
-                        cwd=cwd, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            tree = None if alone else Tree([tool, *args[1:]], **popen)
+            process = subprocess.Popen([tool, *args[1:]], **popen) if alone else tree.process
         except OSError as exc:
             return Call(None, "", f"{args[0]} did not start: {exc.strerror}")
         try:
-            code = tree.process.wait(timeout=timeout_s)
+            code = process.wait(timeout=timeout_s)
         except subprocess.TimeoutExpired:
             return Call(None, "", f"{args[0]} gave no answer in {timeout_s} s")
         finally:
-            # Everything the call started ends with it.
-            tree.end()
+            # Everything the call started ends with it, unless it was started alone.
+            if tree is not None:
+                tree.end()
+            elif process.poll() is None:
+                process.kill()
+                process.wait()
         out, err = (_text(f) for f in (out_file, err_file))
     said = (err.strip() or out.strip()).splitlines()
     why = "" if code == 0 else (said[-1] if said else f"{args[0]} exited {code}")

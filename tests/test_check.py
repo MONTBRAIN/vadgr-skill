@@ -165,7 +165,7 @@ class CheckTests(CheckCase):
         # Its command fetches an SDK on its first run, and locks its folder on each.
         self.admitted()
         seen = []
-        run, self.machine.machine = self.machine.machine, lambda args, timeout_s: seen.append(args) or run(args, timeout_s)
+        run, self.machine.machine = self.machine.machine, lambda args, timeout_s, **kw: seen.append(args) or run(args, timeout_s, **kw)
         self.assertEqual(self.check()[0], 0)
         self.assertTrue(seen)
         self.assertFalse([args for args in seen if "flutter" in args[0]])
