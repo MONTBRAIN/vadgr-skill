@@ -186,8 +186,13 @@ class WhoseTests(LeavingCase):
             self.github.answers[f"repos/{REPO}/pulls/5"] = {"head": {"ref": branch}}
             for kind in self.KINDS:
                 why = self.on(kind)
-                self.assertEqual(why is None, ok, (branch, kind))
-                self.assertTrue(ok or "#5" in why, why)
+                shared = branch == DESIGN_BRANCH and kind == "close-pull-request"
+                self.assertEqual(why is None, ok and not shared, (branch, kind))
+                self.assertTrue(ok and not shared or "#5" in why, why)
+
+    def test_the_design_pull_request_is_of_every_item_of_the_iteration_and_closed_by_none(self):
+        self.github.answers[f"repos/{REPO}/pulls/5"] = {"head": {"ref": DESIGN_BRANCH}}
+        self.assertIn("design", self.on("close-pull-request"))
 
     def test_a_place_where_somebody_asked_may_have_an_answer_and_nothing_more(self):
         def may(repo):

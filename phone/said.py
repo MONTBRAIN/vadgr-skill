@@ -6,23 +6,8 @@ from __future__ import annotations
 
 from typing import Callable
 
+from phone.arbiter import device  # noqa: F401  the one device, which the arbiter reads too
 from phone.use import bridge_host
-
-_ADB_S = 30
-
-
-def device(run) -> tuple[str | None, str]:
-    """The serial of the one authorised device, or why there is none. `adb devices` starts the
-    bridge machine's server when none runs, on its loopback."""
-    call = run(["adb", "devices"], _ADB_S)
-    if call.code is None:
-        return None, f"adb cannot be run: {call.why}"
-    if call.code != 0:
-        return None, f"the ADB server did not answer: {call.why}"
-    rows = [line.split("\t") for line in call.out.splitlines()[1:] if "\t" in line]
-    if len(rows) != 1:
-        return None, "no phone is attached" if not rows else "more than one device is attached"
-    return (rows[0][0], "") if rows[0][1] == "device" else (None, f"the phone is {rows[0][1]}")
 
 
 def say(device: Callable[[], tuple[str | None, str]], holder: Callable[[], dict | None], said: Callable[[], dict | None],

@@ -28,7 +28,33 @@ _NAME = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")
 _VERBS = {"devices", "install", "uninstall", "shell", "exec-out", "pull", "push", "reverse", "forward", "logcat", "get-state"}
 _POWER = re.compile(r"\breboot\b|\bsvc\s+power\b|\bpowerctl\b|\bshutdown\b|\b5037\b")
 _FILES = {"pull", "push", "install"}
-_ADB_S = 1800
+_PORT = re.compile(r"\Atcp:([1-9][0-9]{0,4})\Z")
+_PORT_WORDS = {"--list", "--remove", "--remove-all", "--no-rebind"}
+_ADB_S, _DEVICES_S = 1800, 30
+
+
+def device(run) -> tuple[str | None, str]:
+    """The serial of the one authorised device, or why there is none. `adb devices` starts the
+    bridge machine's server when none runs, on its loopback."""
+    call = run(["adb", "devices"], _DEVICES_S)
+    if call.code is None:
+        return None, f"adb cannot be run: {call.why}"
+    if call.code != 0:
+        return None, f"the ADB server did not answer: {call.why}"
+    rows = [line.split("\t") for line in call.out.splitlines()[1:] if "\t" in line]
+    if len(rows) != 1:
+        return None, "no phone is attached" if not rows else "more than one device is attached"
+    return (rows[0][0], "") if rows[0][1] == "device" else (None, f"the phone is {rows[0][1]}")
+
+
+def _ports(rest: list[str]) -> bool:
+    """Plain decimal ports of a forward or a reverse, so the server's 5037 has no other spelling, as 05037 or
+    0x13ad; _POWER refuses the plain one."""
+    for word in rest[1:]:
+        found = _PORT.match(word)
+        if word not in _PORT_WORDS and (found is None or int(found[1]) > 65535):
+            return False
+    return True
 
 
 class Arbiter:
@@ -98,12 +124,22 @@ class Arbiter:
             return {"state": "refused", "why": "that is not for the holder of the phone"}
         if rest[0] in _FILES and not self._own_files(rest):
             return {"state": "refused", "why": "a file of the holder is in the phone folder alone"}
+        if rest[0] in ("forward", "reverse") and not _ports(rest):
+            return {"state": "refused", "why": "a forward or a reverse is of plain ports, and never the server's"}
+        if rest[0] != "devices":
+            serial, why = device(self._run)
+            if serial is None:
+                return {"state": "refused", "why": why}
+            if args[:2] != ["-s", serial]:
+                return {"state": "refused", "why": "a command names the one phone of the bridge with -s"}
         call = self._run(["adb", *args], _ADB_S)
         return {"state": "ran", "code": call.code, "out": call.out, "why": call.why}
 
     def _own_files(self, rest: list[str]) -> bool:
         """The files on this machine that a verb reads or writes: every word of install, all but the
         last of push, and the last of pull, which must be named. Each is in <home>/artifacts/phone."""
+        if "--" in rest:
+            return False                 # after it adb reads every word as a path, also one that starts with "-"
         words = [w for w in rest[1:] if not w.startswith("-")]
         local = words if rest[0] == "install" else words[:-1] if rest[0] == "push" else words[-1:] if len(words) >= 2 else []
         folder = (self._home / "artifacts" / "phone").resolve()

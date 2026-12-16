@@ -125,22 +125,28 @@ def _since(tree: Path, old: str, new: str) -> list[str] | None:
         return None
 
 
+def owes(records: list[Record], c: Context, item: Item, book: Runbook, platform: str, final: bool = False) -> tuple[list[str], str]:
+    """The parts that a platform owes at this head, and why: the same for the obligation and the own-cells gate."""
+    last = cells.last_proved(records, item.item, platform)
+    changed = None if last is None else _since(c.tree, last[0], c.head)
+    parts, why = parts_of(book, read_rules(), c.worktree.repo, platform, changed, last[1] if last else {})
+    if book.owed(platform) and any(not fix or last is None or not heads.holds(c.tree, last[0], fix)
+                                   for fix in asked(records, item.item, platform)):
+        # His word is that this platform runs it, whatever the rules exempt.
+        parts, why = book.owed(platform), f"the owner asked for {platform}"
+    if final and book.owed(platform):
+        # A computed exemption never replaces the final pass.
+        parts, why = book.owed(platform), "the final pass on the final head"
+    return parts, why
+
+
 def raised(desk: Desk, c: Context, final: bool = False) -> list[dict]:
     records = desk.view.all_records()
     item, book = planned(records, c)
-    name, rules, hosts, qualified = c.worktree.repo, read_rules(), _primary(desk), heads.qualified(c.tree, c.head)
+    hosts, qualified = _primary(desk), heads.qualified(c.tree, c.head)
     rows = []
     for platform in PLATFORMS:
-        last = cells.last_proved(records, item.item, platform)
-        changed = None if last is None else _since(c.tree, last[0], c.head)
-        parts, why = parts_of(book, rules, name, platform, changed, last[1] if last else {})
-        if book.owed(platform) and any(not fix or last is None or not heads.holds(c.tree, last[0], fix)
-                                       for fix in asked(records, item.item, platform)):
-            # His word is that this platform runs it, whatever the rules exempt.
-            parts, why = book.owed(platform), f"the owner asked for {platform}"
-        if final and book.owed(platform):
-            # A computed exemption never replaces the final pass.
-            parts, why = book.owed(platform), "the final pass on the final head"
+        parts, why = owes(records, c, item, book, platform, final)
         # The runbook is outside the qualified head, so the definitions say what is asked.
         definitions = {p: {c.id: c.definition for c in book.cells_of(platform, p)} for p in parts}
         rows.append({"what": "cells", "host": hosts[platform], "platform": platform, "parts": parts, "why": why,

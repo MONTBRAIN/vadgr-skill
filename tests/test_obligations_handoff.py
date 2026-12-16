@@ -187,6 +187,42 @@ class ListTests(HandoffCase):
             self.assertEqual([a.body["what"] for a in named.named(records, WSL)], ["code-review"])
             self.assertEqual(named.named(records, MAC), [])
 
+    def test_a_newer_ask_to_another_host_ends_the_older_one(self):
+        # Two hosts must not work one item: the newest ask of a place counts, whoever it went to.
+        from ledger.records import Record
+        base = {"item": "item-9", "epoch": 4, "qualified": "q", "repo": "ORG/vadgr", "branch": "b/p", "why": "x"}
+        assigned = Record(id="a", host="x", kind="assignment", at="2026-12-04T00:00:00Z", body={"item": "item-9", "epoch": 4, "host": HOST})
+        for kind, what, extra in (("obligation", "cells", {"platform": "macos", "parts": ["A"]}),):
+            older = Record(id="1", host=HOST, kind=kind, at="2026-12-04T00:00:01Z", body={**base, **extra, "what": what, "head": "a" * 40, "host": MAC})
+            newer = Record(id="2", host=HOST, kind=kind, at="2026-12-04T00:00:02Z", body={**base, **extra, "what": what, "head": "b" * 40, "host": WSL})
+            records = [assigned, older, newer]
+            self.assertEqual(named.named(records, MAC), [], kind)
+            self.assertEqual([a.body["head"] for a in named.named(records, WSL)], ["b" * 40], kind)
+            # A reassignment moves the older one, and the newer one still ends it.
+            moved = Record(id="m", host="c", kind="judgement", at="2026-12-04T00:00:03Z",
+                           body={"what": "reassign", "id": named.name_of(older), "host": "vadgr-linux-01", "item": "item-9", "lease": [1, 1]})
+            self.assertEqual(named.named([*records, moved], "vadgr-linux-01"), [], kind)
+
+    def test_an_obligation_to_another_host_that_cannot_be_read_asks_nothing(self):
+        from ledger.records import Record
+        good = {"item": "item-9", "epoch": 4, "qualified": "q", "repo": "ORG/vadgr", "branch": "b/p", "why": "x", "what": "cells",
+                "platform": "macos", "parts": ["A"], "head": "a" * 40, "host": MAC}
+        records = [Record(id="a", host="x", kind="assignment", at="2026-12-04T00:00:00Z", body={"item": "item-9", "epoch": 4, "host": HOST}),
+                   Record(id="1", host=HOST, kind="obligation", at="2026-12-04T00:00:01Z", body=good),
+                   Record(id="2", host=HOST, kind="obligation", at="2026-12-04T00:00:02Z", body={**good, "host": WSL, "head": "short"})]
+        self.assertEqual([a.body["head"] for a in named.named(records, MAC)], ["a" * 40])
+        with self.assertRaises(ValueError):
+            named.named(records, WSL)
+
+    def test_closing_passes_asked_of_two_hosts_are_both_open(self):
+        # Three closing passes may run on up to three machines, so a request ends no other host's.
+        from ledger.records import Record
+        base = {"item": "item-9", "epoch": 4, "qualified": "q", "repo": "ORG/vadgr", "branch": "b/p", "what": "closing", "head": "a" * 40}
+        records = [Record(id="a", host="x", kind="assignment", at="2026-12-04T00:00:00Z", body={"item": "item-9", "epoch": 4, "host": HOST}),
+                   Record(id="1", host=HOST, kind="request", at="2026-12-04T00:00:01Z", body={**base, "host": MAC}),
+                   Record(id="2", host=HOST, kind="request", at="2026-12-04T00:00:02Z", body={**base, "host": WSL})]
+        self.assertEqual([len(named.named(records, h)) for h in (MAC, WSL)], [1, 1])
+
     def test_a_conductor_record_carries_its_place_in_the_lease(self):
         from ledger import lease as L
         L.conductor_record(self.mine, "judgement", {"what": "x"})

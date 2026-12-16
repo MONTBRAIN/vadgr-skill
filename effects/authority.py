@@ -46,6 +46,9 @@ class Authority:
         if claim == ESCALATION:
             same = kind == "issue" and fields["repo"] == self._home_repo and fields["label"] == LABEL
             return None if same else "an escalation is an issue with its label in the home repository"
+        if kind == "issue":
+            # A label is dropped in a repository the machine account only reads, so the issue is not found and is opened again.
+            return "an issue is only the escalation of this host"
         if claim.get("by") == "assignment":
             return self._assignment(kind, fields, claim.get("item"), claim.get("epoch"))
         if claim.get("by") == "request":
@@ -90,8 +93,10 @@ class Authority:
             return None
         if fields["repo"] not in newest[0]["repos"]:
             return f"{fields['repo']} is not a repository of {item}"
-        if kind == "push-branch" and fields["repo"] != self._home_repo and (why := self._undesigned(item)) is not None:
-            return why
+        if kind == "push-branch" and (why := self._undesigned(item)) is not None:
+            docs, unread = self._docs()
+            if docs is None or fields["repo"] != docs:
+                return unread or why
         branch = fields.get("branch", f"{self._host}/")
         if ITERATION.match(branch):
             why = self._iteration_branch(kind, fields, item, epoch)
@@ -106,6 +111,11 @@ class Authority:
         if fields.get("host", self._host) != self._host:
             return "a review is in the name of its own host"
         return self._reviewed(fields, item) if kind == "submit-review" else None
+
+    def _docs(self) -> tuple[str | None, str]:
+        """The documents repository of the signed settings, or why it is not known."""
+        found, _ = settings(self._view.control_text("authority/settings.json"))
+        return (None, "authority/settings.json cannot be read, so the documents repository is not known") if found is None else (found["docs"], "")
 
     def _undesigned(self, item: str) -> str | None:
         """No code of a product leaves this host before the design of its item passed its gates."""
@@ -130,11 +140,11 @@ class Authority:
         if record is None:
             return f"{item} has no record yet, so it has no iteration branch"
         if branch == design_branch(record.phase, record.iteration):
-            found, _ = settings(self._view.control_text("authority/settings.json"))
-            if found is None:
-                return "authority/settings.json cannot be read, so the documents repository is not known"
-            if fields["repo"] != found["docs"]:
-                return f"the design branch is in the documents repository, {found['docs']}, alone"
+            docs, unread = self._docs()
+            if docs is None:
+                return unread
+            if fields["repo"] != docs:
+                return f"the design branch is in the documents repository, {docs}, alone"
         elif branch != item_branch(record.phase, record.iteration, item):
             return f"{branch} is not the iteration branch of {item}"
         if kind not in ("push-branch", "delete-branch"):

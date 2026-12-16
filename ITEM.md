@@ -54,6 +54,8 @@ in evidence. A long dash that a program printed stays in its evidence. Nothing i
 in the documents too, run `PY SKILL/gates/repo.py <gate> --key <worktree>` for `secrets`, `attribution`,
 `style` and `public-text` on it: `do push-branch` is refused without them. A branch is deleted only when
 its tip is merged or kept by an archive. On `refused`, change what its `why` names, and never go round it.
+A `do` that answers `blocked` has an intent that stays open: a later tick acts on it once it may, so do
+not ask for it again.
 
 ## `planned`
 
@@ -286,7 +288,9 @@ Release a hold before you run a gate of `repo.py`, which takes the same lock its
 ## The phone
 
 One session drives it at a time. After the machine lock, for the whole of one phone cell:
-`PY SKILL/phone/use.py take --cell <id>`, then `use.py adb <arguments>`, then `use.py release`. Busy is an
+`PY SKILL/phone/use.py take --cell <id>`, then `use.py adb <arguments>`, then `use.py release`. Each
+command but `use.py adb devices` names the phone first, with `-s <serial>`, the serial that `use.py adb
+devices` lists. Busy is an
 answer: wait and take again. `not held` means the hold was released under you: the cell is void, run it
 again. `refused` names its reason: what you asked, and then the hold stands; or HALT, the ledger, a host
 map that names no bridge, the supervisor's configuration, or a session that may not drive the phone, and

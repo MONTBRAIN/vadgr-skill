@@ -77,7 +77,10 @@ class Leaving:
             return f"{item} has no record, so no pull request of it is known"
         pull = object_at(self._tools, f"repos/{fields['repo']}/pulls/{fields['number']}", missing=True)
         ours = (item_branch(record.phase, record.iteration, item), design_branch(record.phase, record.iteration))
-        return None if pull is not None and text_of(pull, "head", "ref") in ours else f"{where} is no pull request of {item}"
+        head = text_of(pull, "head", "ref") if pull is not None else None
+        if kind == "close-pull-request" and head == ours[1]:
+            return f"{where} is the design pull request of the iteration: every item of it has its design there"
+        return None if head in ours else f"{where} is no pull request of {item}"
 
     def _deletion(self, fields: dict, item: str | None) -> str | None:
         fork, repo, branch = branch_repo(self._tools, fields["repo"]), fields["repo"], fields["branch"]

@@ -139,6 +139,13 @@ class AuthorityTests(HostCase):
         self.assertIsNotNone(self.why("issue", {**good, "label": "bug"}, ESCALATION))
         self.assertIsNotNone(self.why("close-issue", {"repo": DOCS, "number": "5"}, ESCALATION))
 
+    def test_an_issue_is_only_an_escalation(self):
+        # In a product repository the label is dropped, so its lookup never finds it and it is opened again.
+        self.assign()
+        good = {"repo": DOCS, "label": "vadgr-escalation", "title": "t", "of": "d", "assignee": "-", "body": "b"}
+        for repo in (REPO, DOCS):
+            self.assertIn("escalation", self.why("issue", {**good, "repo": repo}))
+
     def test_no_other_claim(self):
         self.assign()
         for claim in ({}, {"by": "lease"}, {"by": "assignment"}, {"by": "assignment", "item": "item-1", "epoch": "3"},
@@ -227,6 +234,13 @@ class IterationBranchTests(IterationCase):
                 self.assertTrue(ok or "design" in why, why)
                 for kind, repo in (("push-branch", DOCS), ("delete-branch", REPO)):
                     self.assertIsNone(self.why(kind, branch, repo), (state, kind))
+
+    def test_the_design_first_rule_reads_the_documents_of_the_settings_and_not_the_home(self):
+        self.assign()
+        self.plan(state="designed")
+        for home in ("", REPO, "ORG/elsewhere"):
+            self.assertIsNone(self.why("push-branch", ITEM_BRANCH, DOCS, home=home), home)
+            self.assertIn("design", self.why("push-branch", ITEM_BRANCH, REPO, home=home), home)
 
     def test_another_host_and_a_stale_epoch_are_refused(self):
         self.assign()

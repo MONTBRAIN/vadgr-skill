@@ -5,11 +5,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import threading
+
+from tests import fake_world
 from tests.fake_world import KINDS, World, wait_for
 from tests.support import RemoteCase
 
 from commands.machine_lock import host_platform
 from effects import runner as R
+from effects.kind import Kind
 from effects.kinds import key
 from effects.runner import Runner
 from ledger.store import PushOutcome
@@ -18,6 +22,15 @@ from supervisor import machine as M
 HOST = "vadgr-win-01"
 CHILD = str(Path(__file__).resolve().parent / "effect_child.py")
 ONE = {"name": "one", "how": "do"}
+
+
+def unmade(tools, fields):
+    if fields["name"] == "a":
+        raise ValueError("no build of this hash")
+    return fake_world.command(tools, fields)
+
+
+UNMADE = {**KINDS, "thing": Kind("thing", ("name", "how"), False, fake_world.look, unmade)}
 
 
 class RunnerCase(RemoteCase):
@@ -123,7 +136,49 @@ class PerformTests(RunnerCase):
             return "HALT" if len(asked) > 1 else None
 
         got = self.runner(guard=guard).perform("thing", ONE, "why")
-        self.assertEqual((got.state, self.world.did(), self.kinds_of()), ("refused", [], ["intent"]))
+        self.assertEqual((got.state, self.world.did(), self.kinds_of()), ("refused", [], ["intent", "completion"]))
+        self.assertEqual(self.records()[-1][1]["result"], "refused")
+        self.assertEqual((self.runner().reconcile(), self.world.did()), ([], []))
+
+    def test_a_refusal_after_its_intent_is_not_acted_on_later(self):
+        # A session told refused changes what it asks; the old intent must not act at the next tick.
+        with mock.patch.object(self.mine, "push", lambda **kw: PushOutcome.PENDING):
+            got = self.runner().perform("thing", ONE, "why")
+        self.assertEqual(got.state, "refused")
+        self.assertEqual(self.runner().reconcile(), [])
+        self.assertEqual(self.world.did(), [])
+        self.assertIs(self.mine.push(), PushOutcome.PUSHED)     # the two records were kept here
+        self.assertEqual([(k, b.get("result")) for k, b in self.records()], [("intent", None), ("completion", "refused")])
+
+    def test_an_effect_already_done_needs_no_command(self):
+        self.world.do("a")
+        self.assertEqual(self.runner(kinds=UNMADE).perform("thing", {"name": "a", "how": "do"}, "why").state, "done")
+
+    def test_an_open_intent_that_is_refused_now_is_blocked_and_stays_open(self):
+        self.mine.append("intent", {"key": key("thing", ONE), "kind": "thing", "fields": ONE, "reason": "r"})
+        self.mine.push()
+        self.forbidden = "HALT"
+        got = self.runner().perform("thing", ONE, "why")
+        self.assertEqual(got.state, "blocked")
+        self.assertIn("stays open", got.why)
+        self.assertEqual(self.kinds_of(), ["intent"])
+
+    def test_an_authority_that_refuses_after_the_intent_closes_it(self):
+        asked = []
+
+        def authority(kind, fields, claim):
+            asked.append(1)
+            return "the lease went" if len(asked) > 1 else None
+
+        got = self.runner(authority=authority).perform("thing", ONE, "why")
+        self.assertEqual((got.state, self.world.did(), self.kinds_of()), ("refused", [], ["intent", "completion"]))
+        self.assertEqual((self.runner().reconcile(), self.world.did()), ([], []))
+
+    def test_a_command_that_cannot_be_made_is_refused_before_its_intent(self):
+        got = self.runner(kinds=UNMADE).perform("thing", {"name": "a", "how": "do"}, "why")
+        self.assertEqual(got.state, "refused")
+        self.assertIn("no build of this hash", got.why)
+        self.assertEqual((self.records(), self.world.did()), ([], []))
 
     def test_a_result_that_cannot_be_seen_stays_open(self):
         def at(step):
@@ -323,6 +378,32 @@ class ReconcileTests(RunnerCase):
         self.runner().perform("once", {"name": "b", "how": "fail-before"}, "")
         got = self.runner().perform("once", {"name": "b", "how": "fail-before"}, "")
         self.assertEqual(got.state, "blocked")
+        # Its doubt closed the intent, and a later ask is still no reason to act again.
+        for _ in range(2):
+            self.assertEqual(self.runner().perform("once", {"name": "b", "how": "fail-before"}, "").state, "blocked")
+        self.assertEqual(self.steps.count("running"), 1)
+        self.assertEqual(self.kinds_of(), ["intent", "completion"])
+
+    def test_an_at_most_once_effect_refused_at_its_push_may_be_asked_again(self):
+        # Its refusal proves that nothing was sent, so the next ask is no repeat.
+        with mock.patch.object(self.mine, "push", lambda **kw: PushOutcome.PENDING):
+            self.assertEqual(self.runner().perform("once", {"name": "d", "how": "do"}, "").state, "refused")
+        self.assertEqual(self.runner().perform("once", {"name": "d", "how": "do"}, "").state, "done")
+        self.assertEqual((self.steps.count("running"), self.world.did()), (1, ["d"]))
+
+    def test_an_at_most_once_effect_done_and_asked_again_is_done(self):
+        self.assertEqual(self.runner().perform("once", {"name": "c", "how": "do"}, "").state, "done")
+        self.assertEqual(self.runner().perform("once", {"name": "c", "how": "do"}, "").state, "done")
+        self.assertEqual(self.steps.count("running"), 1)
+
+    def test_a_command_that_cannot_be_made_fails_and_does_not_hide_the_next(self):
+        self.open_intent("thing", {"name": "a", "how": "do"})
+        self.open_intent("thing", {"name": "b", "how": "do"})
+        got = self.runner(kinds=UNMADE).reconcile()
+        self.assertEqual([g.state for g in got], ["failed", "done"])
+        self.assertIn("no build of this hash", got[0].why)
+        self.assertEqual(self.world.did(), ["b"])
+        self.assertEqual([g.state for g in self.runner(kinds=UNMADE).reconcile()], ["waiting"])
 
     def test_oldest_first_and_one_failure_does_not_hide_the_next(self):
         self.open_intent("thing", {"name": "a", "how": "fail-before"})
@@ -387,6 +468,27 @@ class ReconcileTests(RunnerCase):
                 r.perform("thing", ONE, "r")
         self.assertEqual(self.local(), [])
         self.assertEqual(self.runner().perform("thing", ONE, "r").state, "done")
+
+    def test_two_runners_that_find_one_stale_key_file_do_not_both_claim_it(self):
+        k = key("thing", ONE)
+        me = M.Process.me(host_platform())
+        dead = M.Process(2 ** 22 + 7, me.started, me.boot)
+        first, second = self.runner(), self.runner()
+        first.record(k, [dead])
+        got, real, other = {}, first._held, []
+
+        def found_free(name):
+            free = real(name)
+            if not other:     # the second runner comes in just after the first one looked
+                other.append(threading.Thread(target=lambda: got.update(two=second._claim(k, me))))
+                other[0].start()
+                other[0].join(2)
+            return free
+
+        with mock.patch.object(first, "_held", found_free):
+            got["one"] = first._claim(k, me)
+        other[0].join(20)
+        self.assertEqual((got["one"], got["two"]), (True, False))
 
     def test_an_unreadable_key_file_older_than_any_run_is_taken(self):
         # As a power cut before a write reached the disk leaves it.

@@ -40,7 +40,14 @@ class Device:
 
     def installed(self, device: str, package: str) -> str | None:
         """The hash of the installed file, None when the package is not there."""
-        said = self._read(device, "pm", "path", package).strip()
+        got = self._adb("-s", device, "shell", "pm", "path", package)
+        # Android's pm path says nothing and ends 1 for a package that is not there; a phone that
+        # is not reached ends 1 too, so it is asked whether it answers.
+        if got is not None and got[0] == 1 and not got[1].strip() and self._reached(device):
+            return None
+        if got is None or got[0] != 0:
+            raise Unknown("pm path gave no answer")
+        said = got[1].strip()
         if not said:
             return None
         path = said.splitlines()[0].removeprefix("package:")
@@ -48,6 +55,10 @@ class Device:
         if not found or not _SHA.match(found[0]):
             raise Unknown("the installed file cannot be read back")
         return found[0]
+
+    def _reached(self, device: str) -> bool:
+        got = self._adb("-s", device, "shell", "echo", "reached")
+        return got is not None and got[0] == 0 and got[1].strip() == "reached"
 
     def apk(self, sha: str) -> Path:
         path = self._home / "artifacts" / "phone" / f"{sha}.apk"

@@ -34,12 +34,16 @@ class ArbiterCase(TokenCase):
     def setUp(self):
         super().setUp()
         self.boot, self.now, self.ran = "boot-1", 100.0, []
+        self.serial, self.listed = "p", 0
         self.arbiter = self.make()
 
     def make(self):
         return Arbiter(self.home, boot=lambda: self.boot, monotonic=lambda: self.now, stale_s=1200, run=self.run_tool)
 
     def run_tool(self, args, timeout):
+        if args == ["adb", "devices"]:          # what the arbiter reads to know the one device
+            self.listed += 1
+            return Call(0, f"List of devices attached\n{self.serial}\tdevice\n" if self.serial else "List of devices attached\n", "")
         self.ran.append(args)
         return Call(0, "out", "")
 
@@ -119,9 +123,33 @@ class AdbTests(ArbiterCase):
 
     def test_a_command_of_the_holder(self):
         self.take()
-        got = self.adb("-s", "phone", "shell", "getprop")
+        got = self.adb("-s", "p", "shell", "getprop")
         self.assertEqual((got["state"], got["code"], got["out"]), ("ran", 0, "out"))
-        self.assertEqual(self.ran, [["adb", "-s", "phone", "shell", "getprop"]])
+        self.assertEqual(self.ran, [["adb", "-s", "p", "shell", "getprop"]])
+
+    def test_a_command_is_for_the_one_device_alone(self):
+        # Another phone or an emulator on the bridge machine is not the holder's.
+        self.take()
+        for args in (("-s", "emulator-5554", "shell", "getprop"), ("shell", "getprop"), ("-s", "q", "install", "-r", "x.apk"),
+                     ("get-state",)):
+            self.assertEqual(self.adb(*args)["state"], "refused", args)
+        self.serial = ""
+        got = self.adb("-s", "p", "shell", "getprop")
+        self.assertEqual(got["state"], "refused")
+        self.assertIn("no phone", got["why"])
+        self.assertEqual(self.ran, [])
+        self.assertEqual(self.adb("devices", "-l")["state"], "ran")
+
+    def test_a_port_of_the_server_in_any_spelling_is_refused(self):
+        self.take()
+        for args in (("-s", "p", "reverse", "tcp:9000", "tcp:05037"), ("-s", "p", "forward", "tcp:05037", "tcp:1"),
+                     ("-s", "p", "forward", "tcp:0x13ad", "tcp:1"), ("-s", "p", "reverse", "tcp:1", "tcp:+5037"),
+                     ("-s", "p", "forward", "tcp:1", "localabstract:x"), ("-s", "p", "reverse", "tcp:1", "tcp:65536")):
+            self.assertEqual(self.adb(*args)["state"], "refused", args)
+        self.assertEqual(self.ran, [])
+        for args in (("-s", "p", "reverse", "tcp:8081", "tcp:8081"), ("-s", "p", "reverse", "--remove-all"),
+                     ("-s", "p", "forward", "--list")):
+            self.assertEqual(self.adb(*args)["state"], "ran", args)
 
     def test_the_server_is_not_the_holders(self):
         self.take()
@@ -136,7 +164,11 @@ class AdbTests(ArbiterCase):
         mine = self.home / "artifacts" / "phone"
         for args in (("-s", "p", "pull", "/sdcard/k", str(self.home / "x")), ("-s", "p", "pull", "/sdcard/k"), ("-s", "p", "push", "/etc/passwd", "/sdcard/"),
                      ("-s", "p", "install", "-r", str(self.tmp / "x.apk")), ("-s", "p", "push", str(mine / ".." / "k"), "/sdcard/"),
-                     ("-s", "p", "install-multiple", str(mine / "a.apk")), ("-s", "p", "install", "/other/x.apk", str(mine / "y.txt"))):
+                     ("-s", "p", "install-multiple", str(mine / "a.apk")), ("-s", "p", "install", "/other/x.apk", str(mine / "y.txt")),
+                     # adb reads every word after "--" as a path; Windows resolves "-/.." with no folder "-".
+                     ("-s", "p", "push", "--", "-/../../k", str(mine / "a"), "/sdcard/"),
+                     ("-s", "p", "pull", "--", "/sdcard/k", str(mine / "x"), "-/../../d"),
+                     ("-s", "p", "install", "--", str(mine / "x.apk"))):
             self.assertEqual(self.adb(*args)["state"], "refused", args)
         self.assertEqual(self.ran, [])
         for args in (("-s", "p", "pull", "/sdcard/k", str(mine / "k")), ("-s", "p", "push", str(mine / "a"), str(mine / "b"), "/sdcard/"),
@@ -281,6 +313,10 @@ class UseCase(TokenCase):
         patch = mock.patch.object(use, "run_tool", self.run_tool)
         patch.start()
         self.addCleanup(patch.stop)
+        # The arbiter of this machine reads its one device; no test reads the phones of this PC.
+        listed = mock.patch.object(arbiter, "device", lambda run: ("p", ""))
+        listed.start()
+        self.addCleanup(listed.stop)
 
     def run_tool(self, args, timeout):
         self.sent.append(args)
@@ -651,6 +687,13 @@ class InstallTests(DeviceCase):
     def test_a_package_that_is_not_there_is_absent_and_no_answer_is_unknown(self):
         self.said["shell pm path dev.vadgr.app"] = (0, "")
         self.assertEqual(self.look("install-build", artifact=self.sha), "absent")
+        # Android's pm path says nothing and ends 1 for a package that is not there.
+        self.said["shell echo reached"] = (0, "reached\n")
+        self.said["shell pm path dev.vadgr.app"] = (1, "")
+        self.assertEqual(self.look("install-build", artifact=self.sha), "absent")
+        self.said["shell pm path dev.vadgr.app"] = (1, "Error: something")
+        self.assertEqual(self.look("install-build", artifact=self.sha), "unknown")
+        del self.said["shell echo reached"]
         for said in ((1, ""), None):
             self.said["shell pm path dev.vadgr.app"] = said
             self.assertEqual(self.look("install-build", artifact=self.sha), "unknown")

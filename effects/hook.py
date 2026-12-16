@@ -162,8 +162,8 @@ def _method(words: list[str], names: tuple[str, ...]) -> str | None:
         for name in names:
             if w.lower() == name.lower() and i + 1 < len(words):
                 return words[i + 1].upper()
-            if w.lower().startswith(name.lower() + "="):
-                return w.partition("=")[2].upper()
+            if w.lower().startswith((name.lower() + "=", name.lower() + ":")):        # PowerShell's -Method:Delete
+                return w[len(name) + 1:].upper()
             if len(name) == 2 and w.startswith(name) and len(w) > 2:
                 return w[2:].upper()
     return None
@@ -179,7 +179,7 @@ def _gh(words: list[str]) -> str | None:
             return "gh api" if any("mutation" in w for w in rest) else None
         method = _method(rest, ("-X", "--method"))
         sends = any(w in ("-f", "-F", "--field", "--raw-field", "--input") or w.startswith(("--field=", "--raw-field=",
-                    "--input=")) for w in rest)
+                    "--input=", "-f", "-F")) for w in rest)
         if method is None:
             return "gh api" if sends else None
         return None if method in ("GET", "HEAD") else "gh api"
@@ -195,7 +195,21 @@ def _web(name: str, words: list[str]) -> str | None:
         return None if method in ("GET", "HEAD") else name
     sends = ("-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--json", "-T", "--upload-file", "-F",
              "--form", "--form-string", "--post-data", "--post-file", "-Body", "-InFile")
-    return name if any(w in sends or w.startswith(tuple(s + "=" for s in sends if s.startswith("--"))) for w in words) else None
+    if name != "curl":
+        sends = tuple(s for s in sends if s not in _CURL_SHORT)        # wget -T is a timeout
+    attached = (*(s + "=" for s in sends if s.startswith("--")), *(_CURL_SHORT if name == "curl" else ()))   # as -d@body
+    return name if any(w in sends or w.startswith(attached) for w in words) else None
+
+
+_CURL_SHORT = ("-d", "-T", "-F")      # the short flags that send, which other tools read otherwise
+
+
+def _runs(shell: str, word: str) -> bool:
+    """The option after which a shell reads a command text: a cluster with c, as -ec; /c or /k;
+    and for PowerShell any start of -Command, as -Com."""
+    if shell in ("powershell", "pwsh"):
+        return word == "-encodedcommand" or len(word) > 1 and "-command".startswith(word)
+    return word in ("/c", "/k") or re.fullmatch(r"-[a-z]*c[a-z]*", word) is not None
 
 
 def _effect(words: list[str]) -> str | None:
@@ -206,11 +220,13 @@ def _effect(words: list[str]) -> str | None:
     if name in _SHELLS:
         # What it is given to run is a command text of its own.
         for i, w in enumerate(rest):
-            if w.lower() in ("-c", "/c", "/k", "-command", "-lc", "-ic", "-encodedcommand"):
+            if _runs(name, w.lower()):
                 return _found(" ".join(rest[i + 1:]))
         return _found(" ".join(rest)) if name in ("eval", "iex", "invoke-expression") else None
     if name == "git":
         sub = _without(rest, _GIT_WITH_VALUE)
+        if sub[:1] in (["subtree"], ["lfs"]) and "push" in sub[1:]:      # its options may come first
+            return f"git {sub[0]} push"
         return f"git {sub[0]}" if sub and sub[0] in ("push", "send-pack") else None
     if name == "gh":
         return _gh(rest)

@@ -10,9 +10,9 @@ from effects.kind import Found, Kind, key
 from ledger.records import is_host_id
 from verify.verdict import MODEL
 
-_REPO = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*$")
-_NUMBER = re.compile(r"^[1-9][0-9]*$")
-_BRANCH = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]*$")
+_REPO = re.compile(r"\A[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*\Z")
+_NUMBER = re.compile(r"\A[1-9][0-9]*\Z")
+_BRANCH = re.compile(r"\A[A-Za-z0-9_][A-Za-z0-9_./-]*\Z")
 _COMMIT = re.compile(r"\A[0-9a-f]{40}\Z")
 _LOGIN = re.compile(r"\A[A-Za-z0-9](?:[A-Za-z0-9_-]{0,38})\Z")      # managed users carry an underscore
 _LABEL = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.:-]{0,49}\Z")
@@ -185,6 +185,8 @@ def _said(f: dict) -> str:
 
 def _review_look(tools, f: dict) -> Found:
     for r in rows(tools, f"repos/{f['repo']}/pulls/{f['number']}/reviews"):
+        if isinstance(r, dict) and "commit_id" in r and r["commit_id"] is None:
+            continue                     # its commit is gone, as after a forced push: no review of this head
         state, commit, body = text_of(r, "state"), text_of(r, "commit_id"), text_of(r, "body")
         if state == "COMMENTED" and commit == f["head"] and _same(body.rstrip(), _said(f)):
             return _done()

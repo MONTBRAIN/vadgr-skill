@@ -35,6 +35,11 @@ EFFECTS = (
     "timeout 120 git push", "timeout -k 5 -s KILL 2m git push", "gtimeout 9 gh pr create -t x", "stdbuf -oL git push", "winpty git push",
     "wsl git push", "wsl -d Ubuntu -e git push", "wsl -e bash -c 'cd /r && git push'", "setsid -w git push", "nice -n 5 git push",
     "ionice -c 2 -n 7 gh pr merge 5", "xargs -n 1 git push", "timeout 9 env A=b git push", "sudo -u bot git push",
+    "bash -ec 'git push'", 'sh -xc "gh pr create -t x"', "bash -lec 'git push'", "gh api repos/o/r/issues -ftitle=x",
+    "gh api x -Ftitle=x", "curl https://api.github.com/x -d@body", "curl https://api.github.com/x -Ta.txt",
+    "Invoke-RestMethod -Method:Delete https://api.github.com/x", "git subtree push --prefix d origin b", "git subtree --prefix=d push origin b", "git subtree -P d push origin b",
+    "git lfs push origin main",
+    'powershell -Com "git push"', 'pwsh -c "git push"',
     "timeout 60 adb install x.apk", "python /v/skill/phone/use.py adb install x.apk", "python -B \"/v/s/phone/use.py\" --nonce n adb -s S install -r x.apk",
 )
 ALLOWED = (
@@ -51,6 +56,10 @@ ALLOWED = (
     "timeout 120 cargo test", "timeout 60 git fetch origin", "timeout 9 grep -r 'git push' .", "wsl -e cargo test", "wsl --status",
     "nice -n 5 cargo build", "python /v/skill/phone/use.py adb shell dumpsys window", "python /v/skill/phone/use.py take --cell install",
     "python /v/skill/phone/use.py adb shell input text hello", "timeout", "wsl",
+    "bash -e script.sh", "bash -x run.sh", "git lfs pull", "git lfs fetch", "git subtree add --prefix d x main",
+    "gh api repos/x/y --jq .name", "Invoke-RestMethod -Method:Get https://api.github.com/x",
+    "wget -T 10 https://api.github.com/x", "Invoke-RestMethod https://api.github.com/x -TimeoutSec 30",
+    "Invoke-RestMethod https://api.github.com/x -FollowRelLink",
 )
 
 
