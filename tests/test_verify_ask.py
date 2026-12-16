@@ -18,7 +18,7 @@ from unittest import mock
 
 from tests.support import SKILL_ROOT, discard
 from tests.test_verify_api import StandIn
-from tests.test_verify_closure import ToolRuleTests as Rule
+from tests import test_verify_closure
 from tests.test_verify_review import Store, digest_of, manifest
 from verify import ask as A
 from verify import review
@@ -80,7 +80,7 @@ class CallTests(AskCase):
     def test_the_one_list_gets_the_prompt_on_standard_input_and_gives_its_output(self):
         self.assertEqual(self.asked(), (None, '{"type":"result"}'))
         (args, kw), = self.calls
-        self.assertEqual(args, (Rule.LIST,))
+        self.assertEqual(args, (test_verify_closure.ToolRuleTests.LIST,))
         prompt = review.prompt(self.m, digest_of(self.m), lambda sha: (self.store / sha).read_bytes())
         self.assertEqual(kw, {"input": prompt, "capture_output": True, "timeout": 1500})
 

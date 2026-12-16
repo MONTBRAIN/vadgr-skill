@@ -11,7 +11,8 @@ from pathlib import Path
 from unittest import mock
 
 from tests.support import discard
-from tests.test_verify_api import TOKEN, ApiTests, ok
+from tests import test_verify_api as api_tests
+from tests.test_verify_api import TOKEN, ok
 from verify import api
 from verify import post as P
 from verify.verdict import Verdict, dump
@@ -22,10 +23,10 @@ PASS, FAIL, ERROR = Verdict("pass", MODEL, D, E, M), Verdict("fail", MODEL, D, E
 
 
 class PostTests(unittest.TestCase):
-    assertNoToken, answering = ApiTests.assertNoToken, ApiTests.answering
+    assertNoToken, answering = api_tests.ApiTests.assertNoToken, api_tests.ApiTests.answering
 
     def setUp(self):
-        ApiTests.setUp(self)
+        api_tests.ApiTests.setUp(self)
         state = mock.patch.object(api, "_allowed", None)
         state.start()
         self.addCleanup(state.stop)

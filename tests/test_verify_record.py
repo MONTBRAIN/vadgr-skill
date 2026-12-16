@@ -13,7 +13,8 @@ from typing import Any
 from unittest import mock
 
 from tests.support import SKILL_ROOT, discard
-from tests.test_verify_api import ApiTests, ok
+from tests import test_verify_api as api_tests
+from tests.test_verify_api import ok
 
 from verify import api, record
 from verify.cells import blob as git_blob
@@ -277,7 +278,7 @@ class RecordTests(StoreCase):
 class RetryTests(StoreCase):
     """Over the API module's own get, through a transport stand-in."""
 
-    setUp_api, answering = ApiTests.setUp, ApiTests.answering
+    setUp_api, answering = api_tests.ApiTests.setUp, api_tests.ApiTests.answering
 
     def setUp(self):
         super().setUp()

@@ -5,6 +5,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import uuid
 from pathlib import Path
 
@@ -57,24 +58,70 @@ class PartTests(unittest.TestCase):
     def test_every_module_is_in_exactly_one_shard(self):
         for count in (1, 2, 7, 120):
             for n in (1, 2, 3, 4, 5):
-                parts = [names(S.part(modules(count), k, n)) for k in range(1, n + 1)]
+                parts = [names(S.part(modules(count), k, n, {})) for k in range(1, n + 1)]
                 flat = [name for part in parts for name in part]
                 self.assertEqual(sorted(flat), sorted(f"M{i}" for i in range(count)), (count, n))
                 self.assertEqual(len(flat), len(set(flat)), (count, n))
 
     def test_the_modules_go_in_turn(self):
-        self.assertEqual(names(S.part(modules(7), 1, 3)), ["M0", "M3", "M6"])
-        self.assertEqual(names(S.part(modules(7), 2, 3)), ["M1", "M4"])
-        self.assertEqual(names(S.part(modules(7), 3, 3)), ["M2", "M5"])
+        # With equal weights, as with no table.
+        self.assertEqual(names(S.part(modules(7), 1, 3, {})), ["M0", "M3", "M6"])
+        self.assertEqual(names(S.part(modules(7), 2, 3, {})), ["M1", "M4"])
+        self.assertEqual(names(S.part(modules(7), 3, 3, {})), ["M2", "M5"])
 
     def test_one_shard_is_the_whole_suite(self):
         self.assertEqual(names(S.part(modules(5), 1, 1)), [f"M{i}" for i in range(5)])
+        self.assertEqual(names(S.part(modules(5), 1, 1, {})), [f"M{i}" for i in range(5)])
 
     def test_a_module_with_no_test_still_takes_its_turn(self):
         suite = modules(4)
         suite._tests.insert(0, unittest.TestSuite())
-        self.assertEqual(names(S.part(suite, 1, 2)), ["M1", "M3"])
-        self.assertEqual(names(S.part(suite, 2, 2)), ["M0", "M2"])
+        self.assertEqual(names(S.part(suite, 1, 2, {})), ["M1", "M3"])
+        self.assertEqual(names(S.part(suite, 2, 2, {})), ["M0", "M2"])
+
+
+class WeightTests(unittest.TestCase):
+    """The shards take the modules by their time, so no shard ends far after the others."""
+
+    def suite(self, weights: dict) -> unittest.TestSuite:
+        return unittest.TestSuite(unittest.TestSuite([unittest.TestSuite([case(name)])]) for name in weights)
+
+    def test_a_slow_module_has_a_shard_of_its_own(self):
+        weights = {"M0": 10, "M1": 1, "M2": 1, "M3": 1, "M4": 1, "M5": 1}
+        named = {f"tests.{k}": v for k, v in weights.items()}
+        with unittest.mock.patch.object(S, "_module", lambda suite: "tests." + names(unittest.TestSuite([suite]))[0]):
+            self.assertEqual(names(S.part(self.suite(weights), 1, 2, named)), ["M0"])
+            self.assertEqual(names(S.part(self.suite(weights), 2, 2, named)), ["M1", "M2", "M3", "M4", "M5"])
+            last = {f"tests.M{i}": 10 if i == 5 else 1 for i in range(6)}
+            self.assertEqual(names(S.part(self.suite(dict.fromkeys(f"M{i}" for i in range(6))), 1, 2, last)), ["M5"])
+
+    def test_a_module_the_table_does_not_know_weighs_the_middle_one(self):
+        named = {"tests.M0": 1, "tests.M1": 5, "tests.M2": 9}
+        with unittest.mock.patch.object(S, "_module", lambda suite: "tests." + names(unittest.TestSuite([suite]))[0]):
+            # M3 weighs 5: M2 alone, then M1 and M3, then M0 on the lighter.
+            parts = [names(S.part(self.suite({"M0": 0, "M1": 0, "M2": 0, "M3": 0}), k, 2, named)) for k in (1, 2)]
+        self.assertEqual(parts, [["M0", "M2"], ["M1", "M3"]])
+
+    def test_every_module_holds_only_its_own_tests(self):
+        # A test class imported into another module runs twice, and the shards weigh that module
+        # under the other one's name. Borrow its methods through the module instead.
+        suite = unittest.TestLoader().discover(str(ROOT / "tests"), top_level_dir=str(ROOT))
+        for module in suite:
+            self.assertLessEqual(len({type(test).__module__ for test in S._tests(module)}), 1,
+                                 sorted({type(test).__module__ for test in S._tests(module)}))
+
+    def test_every_module_is_in_the_table(self):
+        self.assertEqual(sorted(S.times()), sorted(f"tests.{p.stem}" for p in (ROOT / "tests").glob("test_*.py")))
+
+    def test_the_table_names_only_modules_that_are_there(self):
+        there = {f"tests.{p.stem}" for p in (ROOT / "tests").glob("test_*.py")}
+        self.assertLessEqual(set(S.times()), there)
+
+    def test_the_table_balances_the_suite_of_this_repository(self):
+        weights, suite = S.times(), unittest.TestLoader().discover(str(ROOT / "tests"), top_level_dir=str(ROOT))
+        for n in (2, 4):
+            loads = [sum(weights.get(S._module(m), 0) for m in S.part(suite, k, n)) for k in range(1, n + 1)]
+            self.assertLess(max(loads) - min(loads), max(weights.values()), (n, loads))
 
 
 class World:

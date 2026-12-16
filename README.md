@@ -38,7 +38,8 @@ python -m unittest discover -s tests -t .
 ```
 
 CI runs the same suite in shards on the slower runners: `python -m tests.shard K/N` runs
-shard K of N, and every module is in exactly one shard.
+shard K of N, and every module is in exactly one shard. The shards take the modules by their time,
+as `tests/shard_times.json` gives it, so the jobs of one system end close together.
 
 The live drivers in `tests/e2e_*.py` run against real machines and real repositories, and need
 the setup that each one names in its first lines.
