@@ -204,6 +204,21 @@ class CloneTests(HubCase):
         self.assertIsNone(self.ensure())
         self.assertEqual([p.name for p in self.path.parent.iterdir()], ["vadgr"])
 
+    def test_an_origin_written_another_way_is_that_origin(self):
+        self.assertIsNone(self.ensure())
+        for other in (self.origin + "/", self.origin.removesuffix(".git")):
+            git(self.path, "remote", "set-url", "origin", other)
+            self.assertIsNone(self.ensure(), other)
+
+    def test_a_clone_that_pushes_elsewhere_is_another_clone_and_the_reason_names_its_origin(self):
+        self.assertIsNone(self.ensure())
+        git(self.path, "remote", "set-url", "--push", "origin", self.url("ORG/absent"))
+        got = self.ensure()
+        self.assertIn(self.origin, got or "")
+        git(self.path, "config", "--unset", "remote.origin.pushurl")
+        git(self.path, "config", f"url.{self.url('ORG/absent')}.pushInsteadOf", self.origin)
+        self.assertTrue(self.ensure())
+
     def test_an_unreachable_origin_is_a_reason_and_leaves_nothing(self):
         self.assertTrue(C.ensure_clone(self.path, self.url("ORG/absent"), self.upstream))
         self.assertFalse(self.path.exists())

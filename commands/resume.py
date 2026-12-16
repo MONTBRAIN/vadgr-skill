@@ -54,7 +54,7 @@ def _child(home: Path, token: str) -> int:
 
 
 def main(argv: list[str]) -> int:
-    parser = H.parser("/vadgr resume")
+    parser = H.parser("/vadgr resume", session=True)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--supervised", nargs=2, metavar=("NONCE", "TOKEN"))
     group.add_argument("--child", metavar="TOKEN")

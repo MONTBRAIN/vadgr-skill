@@ -36,20 +36,20 @@ _SHORTEST, _AT_ONCE = 12, 100
 _EMPTY = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"          # the tree with nothing in it
 
 
-def _readings(data: bytes) -> list[bytes]:
+def readings(data: bytes) -> list[bytes]:
     """The bytes, and a text of two bytes for each letter as one of a single byte."""
     return [data, data.replace(b"\0", b"")] if b"\0" in data else [data]
 
 
 def tailnet(data: bytes, known: Callable[[str], bool] = lambda one: False) -> str | None:
     """The first address or name of a machine of a tailnet that is not known already."""
-    found = (m.group().decode() for text in _readings(data) for m in _TAILNET.finditer(text) if m.group() not in _NO_MACHINE)
+    found = (m.group().decode() for text in readings(data) for m in _TAILNET.finditer(text) if m.group() not in _NO_MACHINE)
     return next((one for one in found if not known(one)), None)
 
 
 def read_blobs(path: Path, blobs: list[str]) -> list[bytes]:
     call = subprocess.run(["git", "cat-file", "--batch"], cwd=path, input="".join(b + "\n" for b in blobs).encode(),
-                          capture_output=True, check=True, timeout=_TIMEOUT_S,
+                          capture_output=True, check=True, timeout=_TIMEOUT_S, env=gitcmd.environment(),
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     out, at = [], 0
     for blob in blobs:
@@ -128,7 +128,7 @@ class Scanner:
 
     @staticmethod
     def _held(name: str, data: bytes, values: list[bytes]) -> str | None:
-        for text in _readings(data):
+        for text in readings(data):
             for shape, pattern in _SHAPES.items():
                 if pattern.search(text):
                     return f"{name} holds {shape}"

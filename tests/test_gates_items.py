@@ -27,7 +27,7 @@ class MachineTests(unittest.TestCase):
         self.assertTrue(set(REQUIRED) <= {(a, b) for a, bs in TRANSITIONS.items() for b in bs})
 
     def test_the_merge_and_the_release_are_read_and_his_approvals_gate_an_A_iteration(self):
-        self.assertEqual(REQUIRED[("designed", "implementing")], ("design-review", "owner-design"))
+        self.assertEqual(REQUIRED[("designed", "implementing")], (*REQUIRED[("planned", "designed")], "design-review", "owner-design"))
         self.assertEqual(REQUIRED[("ready", "merged")], ("owner-merge", "merged-upstream"))
         self.assertEqual(REQUIRED[("merged", "released")], ("released-upstream",))
 
@@ -194,6 +194,38 @@ class MoveTests(ItemCase):
         self.gates("designed", "implementing")
         self.move("implementing")
         self.assertEqual(self.state()["state"], "implementing")
+
+    def test_the_design_moves_on_at_one_head_that_every_design_gate_passed_on(self):
+        self.gates("planned", "designed")
+        self.move("designed")
+        other = "b" * 40
+        self.gate("design-review", head=other)
+        self.gate("owner-design", head=other)
+        code, got = self.move("implementing", head=other)
+        self.assertEqual((code, sorted(got["missing"])), (1, sorted(REQUIRED[("planned", "designed")])))
+        for name in REQUIRED[("planned", "designed")]:
+            self.gate(name, head=other)
+        self.assertEqual(self.move("implementing", head=other)[0], 0)
+
+    def test_a_release_and_a_close_are_of_the_head_that_merged(self):
+        self.to_implementing()
+        for a, b in (("implementing", "gated"), ("gated", "proving")):
+            self.gates(a, b)
+            self.assertEqual(self.move(b)[0], 0, b)
+        self.gates("proving", "ready")
+        self.gate("code-review", host="vadgr-macos-01")
+        self.assertEqual(self.move("ready")[0], 0)
+        self.gates("ready", "merged")
+        self.assertEqual(self.move("merged")[0], 0)
+        other = "b" * 40
+        self.gates("merged", "released", head=other)
+        code, got = self.move("released", head=other)
+        self.assertEqual((code, got["result"]), (1, "refused"), got)
+        self.assertNotIn("implementing", got["why"])
+        self.gates("merged", "released")
+        self.assertEqual(self.move("released")[0], 0)
+        self.gates("released", "closed", head=other)
+        self.assertEqual(self.move("closed", head=other)[1]["result"], "refused")
 
     def test_a_review_that_names_no_fable_model_is_no_pass(self):
         self.gates("planned", "designed")
@@ -382,7 +414,7 @@ class MoveTests(ItemCase):
         hook = self.remote / "hooks" / "update"
         hook.write_text("#!/bin/sh\nexit 1\n", newline="\n")
         hook.chmod(0o755)
-        with mock.patch("commands.host.push_retry_s", lambda clone: 0.1):
+        with mock.patch("commands.host.push_retry_s", lambda clone, control: 0.1):
             self.assertEqual(self.move("designed")[1]["result"], "refused")
 
 

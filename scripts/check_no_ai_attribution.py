@@ -26,15 +26,18 @@ import sys
 
 # A credit, not a mention. Each pattern is anchored on the crediting form so
 # that writing *about* a model stays legal: this file itself must pass.
+# The models by their own names too, which a credit can use with no vendor.
+MODELS = r"opus|sonnet|haiku|fable|mythos"
 PATTERNS: list[tuple[str, str]] = [
-    (r"(?im)^\s*co-authored-by:.*\b(claude|gpt|codex|copilot|gemini|anthropic|openai)\b",
+    (r"(?im)^[^\S\n]*co-authored-by\s*:.*\b(claude|gpt|codex|copilot|cursor|gemini|anthropic|openai|" + MODELS + r")\b",
      "a Co-Authored-By trailer crediting a model or its vendor"),
-    (r"(?i)\b(generated|written|authored|created)\s+(with|by)\s+"
-     r"(claude|chatgpt|gpt-[0-9]|codex|copilot|cursor|gemini|an?\s+(ai|llm))\b",
+    # A tool's own footer puts its name in a link: "with [Name](...)".
+    (r"(?i)\b(generated|written|authored|created)[\s-]+(with|by|using)\s*:?\s*\[?"
+     r"(claude|chatgpt|gpt-[0-9]|codex|copilot|cursor|gemini|" + MODELS + r"|an?\s+(ai|llm))\b",
      "a generated-with credit"),
-    (r"(?i)\b(claude|codex|copilot)\s+(code\s+)?(wrote|generated|authored)\b",
+    (r"(?i)\b(claude|codex|copilot|" + MODELS + r")\s+(code\s+)?(wrote|generated|authored)\b",
      "a claim that a tool wrote the work"),
-    (r"(?i)^\s*(assisted|powered)\s+by\s+(claude|gpt|codex|copilot|ai)\b",
+    (r"(?im)^[^\S\n]*(assisted|powered)[\s-]+by\s*:?\s*(claude|gpt|codex|copilot|cursor|ai|" + MODELS + r")\b",
      "an assisted-by credit"),
     (r"(?i)\bnoreply@anthropic\.com\b", "a model's commit identity"),
 ]
@@ -57,25 +60,33 @@ PROHIBITION = re.compile(
 )
 
 
-def findings(text: str, where: str) -> list[str]:
-    lines = text.splitlines()
+# A trailer is never a prohibition, and a model's identity is excused only by its own line.
+_TRAILER, _IDENTITY = PATTERNS[0][0], PATTERNS[-1][0]
+
+
+def findings(text: str, where: str, prose: bool = False) -> list[str]:
+    """Each credit in the text. Only a document, `prose`, may state the rule: there a line that
+    forbids the form is excused. A commit message, a pull request or a comment states no rule."""
+    # By "\n" alone, as the match is counted: splitlines also breaks at a form feed.
+    lines = text.split("\n")
     out = []
     for pattern, why in PATTERNS:
         for match in re.finditer(pattern, text):
             number = text[: match.start()].count("\n") + 1
             line = lines[number - 1] if number <= len(lines) else ""
             # The line before matters too, because prose wraps.
-            previous = lines[number - 2] if number >= 2 else ""
-            if PROHIBITION.search(line) or PROHIBITION.search(previous):
+            previous = lines[number - 2] if number >= 2 and pattern != _IDENTITY else ""
+            if prose and pattern != _TRAILER and (PROHIBITION.search(line) or PROHIBITION.search(previous)):
                 continue
             out.append(f"{where}:{number}: {why}")
     return out
 
 
 def git(*args: str) -> str:
+    # As bytes, then UTF-8: the code page of Windows cannot read every message.
     return subprocess.run(
-        ["git", *args], capture_output=True, text=True, check=False
-    ).stdout
+        ["git", *args], capture_output=True, check=False
+    ).stdout.decode("utf-8", "replace")
 
 
 def check_range(git_range: str) -> list[str]:
@@ -112,12 +123,13 @@ def check_files(paths: list[pathlib.Path]) -> list[str]:
     problems = []
     for path in paths:
         rel = path.as_posix()
-        if rel in ALLOWED or not path.is_file():
+        if rel in ALLOWED:
             continue
+        # A file that is named and cannot be read is no pass.
         try:
-            problems += findings(path.read_text(encoding="utf-8", errors="ignore"), rel)
-        except OSError:
-            continue
+            problems += findings(path.read_text(encoding="utf-8", errors="ignore"), rel, prose=True)
+        except OSError as exc:
+            problems.append(f"{rel}: it cannot be read: {exc}")
     return problems
 
 

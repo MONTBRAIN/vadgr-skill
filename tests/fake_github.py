@@ -94,6 +94,9 @@ class FakeGitHub:
         self.fable: Call | None = None      # overrides the answer of the model
         self.mcp = "Checking MCP server health" + chr(10) + chr(10) + "No MCP servers configured." + chr(10)
         self.cmdkey = "Currently stored credentials:" + chr(10)
+        self.helpers = ""        # what `git config --show-scope --get-regexp` lists of credential helpers
+        self.keychain = None     # the account of a Mac's keychain item for github.com
+        self.helpers_code = None  # the exit of that git config call, when not the usual one
         self.asked: list[str] = []
 
     def __call__(self, args: list[str], timeout_s: float, cwd: str | None = None) -> Call:
@@ -111,6 +114,10 @@ class FakeGitHub:
             return Call(None, "", "tailscale is not installed")
         if args[0] == "cmdkey":
             return Call(0, self.cmdkey, "")
+        if args[:2] == ["git", "config"]:
+            return Call(self.helpers_code if self.helpers_code is not None else 0 if self.helpers else 1, self.helpers, "")
+        if args[0] == "security":
+            return Call(44, "", "") if self.keychain is None else Call(0, f'    "acct"<blob>="{self.keychain}"\n', "")
         raise AssertionError(f"unexpected call {args}")
 
     def _api(self, path: str) -> Call:

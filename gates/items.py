@@ -42,7 +42,8 @@ from verify.verdict import MODEL  # noqa: E402
 # What the script wants to see recorded, for the item, the epoch and the head.
 REQUIRED = {
     ("planned", "designed"): ("iteration", "pairing", "design-documents", "research-date"),
-    ("designed", "implementing"): ("design-review", "owner-design"),
+    # Every gate of the design on the one head that moves on: a design gets new heads after its review.
+    ("designed", "implementing"): ("iteration", "pairing", "design-documents", "research-date", "design-review", "owner-design"),
     ("implementing", "gated"): ("suites", "lint", "format", "secrets", "attribution", "style", "commits", "negative-proof",
                                 "changelog", "readme", "public-text"),
     ("gated", "proving"): ("own-cells",),
@@ -51,7 +52,7 @@ REQUIRED = {
     ("merged", "released"): ("released-upstream",),
     ("released", "closed"): ("tracker", "clean-trees")}
 # The states whose moves forward are of the commit that passed the repository gates.
-_ON_GATED_HEAD = ("gated", "proving", "ready")
+_ON_GATED_HEAD = ("gated", "proving", "ready", "merged", "released")
 # The steps of the work that are done before the gates, each recorded.
 STEPS = ("analyze", "red", "plan", "implement")
 # At the lowest ceiling a host reads, plans, designs and reports, and does none of this.
@@ -238,7 +239,8 @@ class Items:
             raise Refused("give the whole commit that the gates ran on")
         if item.state in _ON_GATED_HEAD and head != item.head:
             # Every later gate is of the commit the repository gates passed on.
-            raise Refused(f"the gates of {name} passed on {item.head}; a new head goes back to implementing")
+            raise Refused(f"the gates of {name} passed on {item.head}" + ("; a new head goes back to implementing"
+                                                                            if item.state in ("gated", "proving", "ready") else ""))
         missing = [gate for gate in required if not self._passed(item, head, gate)]
         missing += [f"finding {name}" for name in still_open(self.records, item.item)]
         if to == "gated":

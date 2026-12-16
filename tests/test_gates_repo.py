@@ -72,7 +72,8 @@ class GateCase(WorkCase):
         git(self.seed, "push", "-q", self.upstream.as_uri(), "main")
         skill_scripts = self.home / "skill" / "scripts"
         skill_scripts.mkdir(parents=True)
-        (skill_scripts / "check_style.py").write_text("import sys\nsys.exit(0)\n", newline="\n")
+        for name in ("check_style", "check_no_ai_attribution"):
+            (skill_scripts / f"{name}.py").write_text("import sys\nsys.exit(0)\n", newline="\n")
         self.path = Path(self.open()[1]["path"])
         self.key = self.registered()[0].key
         self.outcomes, self.ran, self.platform = {}, [], "windows"
@@ -197,6 +198,18 @@ class CommitTests(GateCase):
         self.commit("feat: two", {"src/c.txt": "1"})
         self.assertIn("oops", self.gate("commits")[1]["why"])
 
+    def test_a_merge_of_the_default_branch_with_a_good_subject_passes(self):
+        self.commit("feat: one", {"src/a.txt": "1"})
+        (self.seed / "other.txt").write_text("2", newline="\n")
+        git(self.seed, "add", "-A")
+        git(self.seed, "commit", "-q", "-m", "feat: upstream")
+        git(self.seed, "push", "-q", self.upstream.as_uri(), "main")
+        git(self.path, "fetch", "-q", "upstream", "main")
+        git(self.path, "merge", "-q", "--no-ff", "-m", "Merge branch main", "FETCH_HEAD")
+        self.assertIn("conventional", self.gate("commits")[1]["why"])
+        git(self.path, "commit", "-q", "--amend", "-m", "chore: merge the default branch")
+        self.assertEqual(self.gate("commits")[1]["result"], "pass")
+
     def test_a_merge_with_a_good_subject_is_refused(self):
         first = self.commit("feat: one", {"src/a.txt": "1"})
         git(self.path, "switch", "-q", "--detach", "HEAD^")
@@ -206,11 +219,30 @@ class CommitTests(GateCase):
         self.assertIn("is a merge", self.gate("commits")[1]["why"])
 
 
+class BlobTests(GateCase):
+    def test_a_submodule_is_no_file_to_judge(self):
+        self.commit("feat: one", {"src/a.txt": "1"})
+        git(self.path, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},lib")
+        git(self.path, "commit", "-q", "-m", "feat: a submodule")
+        (self.path / "lib").mkdir()        # as a clone leaves a submodule that is not checked out
+        self.assertEqual(self.gate("style")[1]["result"], "pass")
+
+    def test_a_name_outside_the_folder_cannot_be_judged(self):
+        name = f"vadgr-outside-{os.getpid()}.txt"
+        with self.assertRaises(repo.Refused) as refused:
+            repo._passes(None, Path("judge.py"), {f"../{name}": b"x"})
+        self.assertIn("cannot be judged", str(refused.exception))
+        self.assertFalse((Path(tempfile.gettempdir()) / name).exists())
+
+
 class ScriptTests(GateCase):
     def test_the_repositorys_own_scripts_judge_the_range(self):
         for gate, script in (("secrets", "check_no_secrets"), ("attribution", "check_no_ai_attribution"), ("readme", "check_readme_touched")):
+            # The range in the worktree, and the files apart, each as a path.
             (self.seed / "scripts" / f"{script}.py").write_text(
-                "import sys\nprint(sys.argv[1:])\nsys.exit(0 if '--git-range' in sys.argv else 1)\n", newline="\n")
+                "import sys\nprint(sys.argv[1:])\n"
+                "sys.exit(0 if '--git-range' in sys.argv or sys.argv[1:] and all(a.startswith('./') for a in sys.argv[1:]) else 1)\n",
+                newline="\n")
         git(self.seed, "commit", "-q", "-am", "chore: s")
         git(self.seed, "push", "-q", self.upstream.as_uri(), "main")
         git(self.path, "fetch", "-q", "upstream", "main")
@@ -352,6 +384,43 @@ class ScriptTests(GateCase):
         self.commit("feat: x", {"src/head.txt": "Generated " + "with Claude\n"})
         self.assertIn("src/head.txt", self.gate("attribution")[1]["why"])
 
+    def test_the_skills_own_attribution_judge_runs_beside_the_repositorys(self):
+        here = Path(__file__).resolve().parents[1] / "scripts"
+        (self.home / "skill" / "scripts" / "check_no_ai_attribution.py").write_bytes((here / "check_no_ai_attribution.py").read_bytes())
+        self.commit("feat: x", {"src/a.txt": "Generated " + "with Claude\n"})
+        self.assertIn("src/a.txt", self.gate("attribution")[1]["why"])
+        git(self.path, "reset", "-q", "--hard", "HEAD~1")
+        self.commit("feat: x\n\nCo-" + "Authored-By: Claude <bot@example.com>", {"src/a.txt": "fine\n"})
+        self.assertEqual(self.gate("attribution")[1]["result"], "refused")
+        (self.home / "skill" / "scripts" / "check_no_ai_attribution.py").unlink()
+        self.assertEqual(self.gate("attribution")[1]["result"], "refused")
+
+    def test_a_judge_runs_with_the_git_of_the_skill(self):
+        (self.seed / "scripts" / "check_no_secrets.py").write_text(
+            "import os, sys\nsys.exit(0 if os.environ.get('GIT_NO_REPLACE_OBJECTS') == '1' and 'GIT_EXTERNAL_DIFF' not in os.environ else 1)\n",
+            newline="\n")
+        self.upstream_gets("chore: a judge")
+        self.work()
+        with mock.patch.dict(os.environ, {"GIT_EXTERNAL_DIFF": "true"}):
+            self.assertEqual(self.gate("secrets")[1]["result"], "pass")
+
+    def test_a_file_named_like_an_option_is_judged_with_the_others(self):
+        self.real_judges("check_no_ai_attribution")
+        self.commit("feat: x", {"--help": "x\n", "-h": "x\n", "src/a.txt": "Generated " + "with Claude\n"})
+        self.assertIn("src/a.txt", self.gate("attribution")[1]["why"])
+
+    def test_the_head_is_judged_and_not_the_files_on_the_disk(self):
+        # The blob is UTF-8; git writes it to the disk as UTF-16, which the judges cannot read.
+        self.real_judges("check_no_ai_attribution")
+        self.commit("chore: x", {".gitattributes": "*.txt working-tree-encoding=UTF-16LE\n"})
+        (self.path / "src").mkdir(exist_ok=True)
+        (self.path / "src" / "a.txt").write_bytes(("one " + chr(0x2014) + " two\nGenerated " + "with Claude\n").encode("utf-16-le"))
+        git(self.path, "add", "-A")
+        git(self.path, "commit", "-q", "-m", "feat: y")
+        for gate in ("style", "attribution"):
+            got = self.gate(gate)[1]
+            self.assertEqual((got["result"], "a.txt" in got["why"]), ("refused", True), (gate, got))
+
     def test_more_files_than_one_command_takes(self):
         self.real_judges("check_no_ai_attribution")
         self.commit("feat: x", {f"src/{'a' * 60}/{'b' * 60}/{n:04}.txt": "fine\n" for n in range(300)})
@@ -367,6 +436,8 @@ class ScriptTests(GateCase):
         (self.home / "skill" / "scripts" / "check_style.py").write_bytes((here / "check_style.py").read_bytes())
         for name in of_the_repository:
             (self.seed / "scripts" / f"{name}.py").write_bytes((here / f"{name}.py").read_bytes())
+            if name == "check_no_ai_attribution":
+                (self.home / "skill" / "scripts" / f"{name}.py").write_bytes((here / f"{name}.py").read_bytes())
         self.upstream_gets("chore: the scripts")
 
     def upstream_gets(self, subject):
@@ -383,6 +454,10 @@ class ChangelogTests(GateCase):
         self.assertEqual(self.gate("changelog")[1]["result"], "refused")
         self.commit("docs: entry", {"CHANGELOG.md": "# Changelog\n- x\n"})
         self.assertEqual(self.gate("changelog")[1]["result"], "pass")
+
+    def test_a_harness_is_code(self):
+        self.commit("fix: x", {"E2E/0.5.0/harness/compare.py": "x"})
+        self.assertEqual(self.gate("changelog")[1]["result"], "refused")
 
     def test_tests_and_documents_alone_need_none(self):
         self.commit("test: x", {"tests/t.txt": "x", "README.md": "x", "E2E/0.5.0/e2e.md": "x", ".github/workflows/ci.yml": "x"})
@@ -410,6 +485,37 @@ class PublicTextTests(GateCase):
         git(self.path, "reset", "-q", "--hard", "FETCH_HEAD")
         self.commit("feat: x", {"q.sql": "++ see vadgr-docs\nselect 1;\n"})
         self.assertEqual(self.gate("public-text")[1]["result"], "refused")
+
+    def test_a_text_that_git_shows_as_binary_or_hides_is_read(self):
+        for files in ({".gitattributes": "*.md -diff\n", "guide.md": "see vadgr-docs D-12\n"},
+                      {".gitattributes": "*.cfg binary\n", "a.cfg": "see vadgr-docs\n"},
+                      {"lead.txt": b"\0 see vadgr-docs\n"},
+                      {"wide.txt": "as vadgr-docs says\n".encode("utf-16-le")}):
+            for name, data in files.items():
+                (self.path / name).write_bytes(data if isinstance(data, bytes) else data.encode())
+            git(self.path, "add", "-A")
+            git(self.path, "commit", "-q", "-m", "feat: x")
+            got = self.gate("public-text")[1]
+            self.assertEqual(got["result"], "refused", (files, got))
+            git(self.path, "reset", "-q", "--hard", "HEAD~1")
+
+    def test_what_git_is_told_to_show_otherwise_changes_nothing(self):
+        self.commit("feat: x", {"src/code.txt": "see vadgr-docs\n"})
+        for env in ({"GIT_EXTERNAL_DIFF": "true"}, {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "diff.external", "GIT_CONFIG_VALUE_0": "true"}):
+            with mock.patch.dict(os.environ, env):
+                self.assertEqual(self.gate("public-text")[1]["result"], "refused", env)
+
+    def test_a_replaced_blob_is_read_as_it_is(self):
+        self.commit("feat: x", {"src/code.txt": "see vadgr-docs\n"})
+        bad = git(self.path, "rev-parse", "HEAD:src/code.txt").stdout.strip()
+        (self.home / "fine.txt").write_text("fine\n", newline="\n")
+        good = git(self.path, "hash-object", "-w", str(self.home / "fine.txt")).stdout.strip()
+        git(self.path, "replace", bad, good)
+        self.assertEqual(self.gate("public-text")[1]["result"], "refused")
+
+    def test_the_name_of_a_changed_file_is_public_text(self):
+        self.commit("feat: x", {"notes/vadgr-docs/a.txt": "fine\n"})
+        self.assertIn("vadgr-docs", self.gate("public-text")[1]["why"])
 
     def test_a_commit_message_is_public_text(self):
         self.commit("feat: x\n\nAs D-104 in PLANS.md says.", {"src/code.txt": "fine"})
@@ -642,6 +748,17 @@ class NegativeProofTests(GateCase):
         self.commit("test: later", {"tests/t.txt": "x"})
         self.outcomes[("vadgr-test", red)] = "fail"
         self.assertIn("test", self.gate("negative-proof", "--red", red)[1]["why"])
+
+    def test_a_merge_is_no_red_commit(self):
+        first = self.commit("feat: one", {"src/a.txt": "1"})
+        git(self.path, "switch", "-q", "--detach", "HEAD^")
+        side = self.commit("test: it must", {"tests/t.txt": "red"})
+        git(self.path, "switch", "-q", "--detach", first)
+        git(self.path, "merge", "-q", "--no-ff", "-m", "test: it must", side)
+        red = git(self.path, "rev-parse", "HEAD").stdout.strip()
+        self.commit("feat: it does", {"src/code.txt": "new", "CHANGELOG.md": "# Changelog\n- it does\n"})
+        self.outcomes[("vadgr-test", red)] = "fail"
+        self.assertIn("is a merge", self.gate("negative-proof", "--red", red)[1]["why"])
 
     def test_without_one_only_a_change_of_no_code_passes(self):
         self.work()

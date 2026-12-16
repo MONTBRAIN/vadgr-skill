@@ -458,6 +458,60 @@ class MachineTests(unittest.TestCase):
         self.assertEqual(len(self.check(cmdkey=entry.replace("    User: {}" + chr(10), ""))), 1)
         self.assertEqual(self.check("linux", cmdkey=entry.format(OWNER)), [])
 
+    def test_the_credential_file_of_git_in_its_config_folder_refuses(self):
+        (self.user / ".config" / "git").mkdir(parents=True)
+        (self.user / ".config" / "git" / "credentials").write_text("https://x:y@github.com", encoding="utf-8")
+        for platform in ("linux", "macos"):
+            reasons = self.check(platform)
+            self.assertEqual(len(reasons), 1, platform)
+            self.assertNotIn("x:y", reasons[0])
+
+    def test_the_credential_file_where_xdg_config_home_points_refuses(self):
+        other = self.root / "xdg"
+        (other / "git").mkdir(parents=True)
+        (other / "git" / "credentials").write_text("https://x:y@github.com", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.root / "none")}):
+            self.assertEqual(self.check("linux"), [])
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(other)}):
+            self.assertEqual(len(self.check("linux")), 1)
+
+    def test_a_credential_helper_that_this_check_cannot_read_refuses(self):
+        gh = "global\tcredential.https://github.com.helper \nglobal\tcredential.https://github.com.helper !/usr/bin/gh auth git-credential\n"
+        where = {"linux": "/usr/bin/gh", "windows": "C:\\Program Files\\GitHub CLI\\gh.exe", "macos": None, "wsl": None}
+        fine = {"linux": ["", gh, "global\tcredential.helper cache --timeout=3600\n", "global\tcredential.helper store\n"],
+                "windows": ["system\tcredential.helper manager\n", "global\tcredential.helper !'C:\\Program Files\\GitHub CLI\\gh.exe' auth git-credential\n"],
+                "macos": ["system\tcredential.helper osxkeychain\n"]}
+        for platform, helpers in fine.items():
+            for text in helpers:
+                with mock.patch.object(P.shutil, "which", lambda name, at=where[platform]: at):
+                    self.assertEqual(self.check(platform, helpers=text), [], (platform, text))
+        for platform, text in (("linux", "global\tcredential.helper libsecret\n"), ("linux", "system\tcredential.helper manager\n"),
+                               ("linux", "global\tcredential.helper store --file /x\n"), ("wsl", "global\tcredential.helper /mnt/c/x/git-credential-manager.exe\n"),
+                               ("macos", "global\tcredential.helper libsecret\n"), ("linux", "global\tcredential.helper osxkeychain\n")):
+            self.assertEqual(len(self.check(platform, helpers=text)), 1, (platform, text))
+
+    def test_a_list_of_helpers_that_ends_badly_is_not_read_as_none(self):
+        self.assertEqual(len(self.check("linux", helpers="global\tcredential.helper cache\n", helpers_code=1)), 1)
+
+    def test_gh_is_the_helper_only_by_its_name_or_where_it_is(self):
+        line = "global\tcredential.helper !{} auth git-credential\n"
+        with mock.patch.object(P.shutil, "which", lambda name: "/usr/bin/gh"):
+            for prog in ("gh", "/usr/bin/gh", "'/usr/bin/gh'"):
+                self.assertEqual(self.check("linux", helpers=line.format(prog)), [], prog)
+            for prog in ("/tmp/x/gh", "'/opt/a b/gh'", "/usr/bin/gh-other"):
+                self.assertEqual(len(self.check("linux", helpers=line.format(prog))), 1, prog)
+        with mock.patch.object(P.shutil, "which", lambda name: None):
+            self.assertEqual(len(self.check("linux", helpers=line.format("/usr/bin/gh"))), 1)
+        with mock.patch.object(P.shutil, "which", lambda name: "C:\\Program Files\\GitHub CLI\\gh.exe"):
+            self.assertEqual(self.check("windows", helpers=line.format("'c:/program files/github cli/gh.exe'")), [])
+
+    def test_a_keychain_item_of_another_login_refuses_and_is_not_named(self):
+        self.assertEqual(self.check("macos", keychain=BOT), [])
+        reasons = self.check("macos", keychain=OWNER)
+        self.assertEqual(len(reasons), 1)
+        self.assertNotIn(OWNER, reasons[0])
+        self.assertEqual(self.check("linux", keychain=OWNER), [])
+
     def test_an_unreadable_credential_store_refuses(self):
         github = FakeGitHub()
         run = lambda a, t: Call(None, "", "absent") if a[0] == "cmdkey" else github(a, t)  # noqa: E731

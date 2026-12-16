@@ -113,13 +113,22 @@ def _force_to_disk(path: Path) -> None:
         gitcmd.run(path, "config", "--replace-all", key, value, timeout=_GIT_TIMEOUT_S)
 
 
+def _canonical(url: str) -> str:
+    """One spelling of a repository's address: GitHub reads no case, a last slash or .git."""
+    url = url.strip().rstrip("/")
+    return (url[:-4] if url.lower().endswith(".git") else url).casefold()
+
+
 def _other(path: Path, origin: str, upstream: str | None) -> str | None:
-    """Why the folder that is there is not that clone."""
+    """Why the folder that is there is not that clone: each remote fetches and pushes where it must,
+    as git resolves it, with every insteadOf and push address."""
     if not (path / ".git").exists():
         return f"{path} is there and is not a repository"
     for remote, url in (("origin", origin), ("upstream", upstream)):
-        if url is not None and _config(path, f"remote.{remote}.url") != url:
-            return f"{path} has another {remote}"
+        for how in ((), ("--push",)):
+            got = gitcmd.run(path, "remote", "get-url", *how, remote, timeout=_GIT_TIMEOUT_S, check=False) if url is not None else None
+            if got is not None and (got.returncode != 0 or _canonical(got.stdout) != _canonical(url)):
+                return f"{path} has another {remote}{' to push to' if how else ''}: it must be {url}"
     return None
 
 

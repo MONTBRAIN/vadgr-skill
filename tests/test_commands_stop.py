@@ -41,7 +41,7 @@ class HostCase(ControlCase):
     def run_it(self, module, *argv) -> tuple[int, list[str]]:
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), \
-                mock.patch.object(host, "push_retry_s", lambda clone: 0.1):
+                mock.patch.object(host, "push_retry_s", lambda clone, control: 0.1):
             code = module.main([*argv, "--home", str(self.home)])
         return code, out.getvalue().splitlines()
 
@@ -222,7 +222,7 @@ class HaltTests(HostCase):
     def test_a_reason_that_looks_like_an_option_is_printed_as_none(self):
         # A pasted "--clear" would lift a halt instead of setting it.
         out = io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()),                 mock.patch.object(host, "push_retry_s", lambda clone: 0.1):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()),                 mock.patch.object(host, "push_retry_s", lambda clone, control: 0.1):
             halt.main(["--home", str(self.home), "--", "--clear"])
         line = [l for l in out.getvalue().splitlines() if "owner/halt.py" in l][0]
         self.assertNotIn('"--clear"', line)

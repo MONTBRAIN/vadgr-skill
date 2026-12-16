@@ -7,7 +7,10 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import ntpath
+import os
 import re
+import shutil
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -456,6 +459,52 @@ def _private_keys(user_home: Path) -> bool | None:
     return False
 
 
+# gh's own helper, as `gh auth setup-git` writes it: gh by its name, or by the path where gh is.
+_GH_HELPER = re.compile(r"""!(['"]?)(?P<program>.+?)\1\s+auth\s+git-credential""")
+_KEYCHAIN_NOT_FOUND = 44
+
+
+def _gh(helper: str, platform: str, gh: str | None) -> bool:
+    found = _GH_HELPER.fullmatch(helper)
+    if found is None:
+        return False
+    program, same = found.group("program"), (ntpath.normcase if platform == "windows" else str)
+    return program in ("gh", "gh.exe") or (gh is not None and same(program) == same(gh))
+
+
+def _readable(helper: str, platform: str, gh: str | None) -> bool:
+    """Whether a credential helper keeps nothing this check cannot read: none, the cache, the file read
+    below, gh's, and the stores read here of Windows and macOS."""
+    words = helper.split()
+    return (not words or words[0] == "cache" or words == ["store"] or _gh(helper, platform, gh)
+            or (platform == "windows" and words[0] in ("manager", "manager-core"))
+            or (platform == "macos" and words == ["osxkeychain"]))
+
+
+def _helpers(run: probes.Run, platform: str) -> str | None:
+    call = run(["git", "config", "--show-scope", "--get-regexp", r"^credential\..*helper$"], _API_TIMEOUT_S)
+    if call.code == 1 and not call.out.strip():
+        return None             # no helper at all
+    if call.code != 0:
+        return "the credential helpers of git cannot be read"
+    for line in call.out.splitlines():
+        helper = line.partition("\t")[2].partition(" ")[2].strip()
+        if not _readable(helper, platform, shutil.which("gh")):
+            return "git has a credential helper whose store this check cannot read"
+    return None
+
+
+def _keychain(run: probes.Run, bot: str) -> str | None:
+    """The account of the keychain's item for github.com; the secret is never asked, so nothing prompts."""
+    call = run(["security", "find-internet-password", "-s", "github.com"], _API_TIMEOUT_S)
+    if call.code == _KEYCHAIN_NOT_FOUND:
+        return None
+    found = re.search(r'"acct"<blob>="([^"]*)"', call.out) if call.code == 0 else None
+    if call.code != 0:
+        return "the keychain cannot be read"
+    return None if found is not None and found.group(1).lower() == bot else "a keychain item for GitHub is not the machine account's"
+
+
 def check_owner_credentials(run: probes.Run, user_home: Path, platform: str, machine_account: str) -> list[str]:
     reasons, bot = [], machine_account.lower()
     logins = _stored_logins(run)
@@ -468,8 +517,20 @@ def check_owner_credentials(run: probes.Run, user_home: Path, platform: str, mac
         reasons.append("the SSH folder cannot be read")
     elif keys:
         reasons.append("an SSH private key is on this machine")
-    if (user_home / ".git-credentials").exists():
+    # git-credential-store reads ~/.git-credentials, then $XDG_CONFIG_HOME/git/credentials, or
+    # ~/.config/git/credentials when that variable is not set; both places are looked at.
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    stores = [user_home / ".git-credentials", user_home / ".config" / "git" / "credentials",
+              *([Path(xdg) / "git" / "credentials"] if xdg else [])]
+    if any(store.exists() for store in stores):
         reasons.append("git credentials are stored in a file on this machine")
+    helpers = _helpers(run, platform)
+    if helpers is not None:
+        reasons.append(helpers)
+    if platform == "macos":
+        held = _keychain(run, bot)
+        if held is not None:
+            reasons.append(held)
     if platform == "windows":
         call = run(["cmdkey", "/list"], _API_TIMEOUT_S)
         if call.code != 0:

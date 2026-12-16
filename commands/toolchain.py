@@ -167,7 +167,8 @@ TOOLS: tuple[Tool, ...] = (
           "linux": _apt("python3", "python3-venv"), "macos": _brew("python@3.12")}),
     Tool("rust", 4, f"=={RUST}",
          {**_same(("windows", "linux"), "rustc", "--version"), "macos": [f"{_MAC_RUST}/rustc", "--version"]},
-         {"windows": Install(_winget("Rustlang.Rustup").commands + _rust("rustup")),
+         # winget changes no PATH of this process, so rustup is named where it puts it.
+         {"windows": Install(_winget("Rustlang.Rustup").commands + _rust("{user}\\.cargo\\bin\\rustup.exe")),
           "linux": Install(_apt("rustup").commands + _rust("rustup"), elevated=True),
           "macos": Install(_brew("rustup").commands + _rust(f"{_MAC_RUST}/rustup"))}),
     Tool("node", 4, ">=22", _same(NATIVE, "node", "--version"),
@@ -250,6 +251,8 @@ def _satisfies(tool: Tool, call: Call) -> str:
 
 
 def _fill(command: list[str], home: Path | None) -> list[str]:
+    """`{user}` is the home of this account, `{home}` the work root."""
+    command = [part.replace("{user}", str(Path.home())) for part in command]
     return command if home is None else [part.replace("{home}", home.as_posix()) for part in command]
 
 

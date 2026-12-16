@@ -152,7 +152,7 @@ def gather(view) -> Status:
     hosts, ends, stops_of, spent_of, told_of, end_of, gone = [], [], {}, {}, {}, {}, retired(everything)
     for h in host_map["hosts"]:
         records = view.records(h["host_id"])
-        state, reason = _setup(records)
+        state, reason = ("retired", "") if h["host_id"] in gone else _setup(records)
         stops_of[h["host_id"]], spent_of[h["host_id"]] = _stops(h["host_id"], records, now, state == "admitted" and h["host_id"] not in gone), _spent(records)
         if h["host_id"] not in gone:
             told_of[h["host_id"]] = [_told(r, now) for r in told.shown(records, now)]

@@ -72,7 +72,7 @@ class MeterTests(unittest.TestCase):
         self.assertEqual(got["statusLine"]["type"], "command")
         for part in ('"C:/Python/python.exe"', "supervisor/meter.py", '--home "/v home"'):
             self.assertIn(part, command)
-        self.assertEqual(got["env"], {"VADGR_HOME": "/v home"})
+        self.assertEqual(got["env"], {"VADGR_HOME": "/v home", "VADGR_SESSION": "1"})
         self.assertIn("effects/hook.py", got["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
 
 

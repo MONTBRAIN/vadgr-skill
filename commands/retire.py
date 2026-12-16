@@ -26,7 +26,7 @@ def main(argv: list[str]) -> int:
     host, code = H.opened(args.home, mapped=True)
     if host is None:
         return code
-    view = LedgerView(host.ledger.clone)
+    view = LedgerView(host.ledger.clone, control_branch=H.control_branch(args.home))
     try:
         view.refresh()
         records, rows = view.all_records(), (view.host_map() or {"hosts": []})["hosts"]

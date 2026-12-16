@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from commands import (admission, check, clones, connectors, expiry, identity, machine_lock, probes,  # noqa: E402
                       protections, register, toolchain)
+from commands.host import owners  # noqa: E402
 from commands.gone import ENABLED_FILE, answers, named_out, retired  # noqa: E402
 from commands.identity import os_hostname  # noqa: E402
 from commands.machine_lock import host_platform  # noqa: E402
@@ -280,6 +281,7 @@ def _said(results: list[Result]) -> int:
 
 
 def main(argv: list[str]) -> int:
+    owners("/vadgr setup")
     parser = argparse.ArgumentParser(prog="/vadgr setup")
     parser.add_argument("--home", required=True, type=Path)
     parser.add_argument("--clone", required=True, type=Path)      # the documents' clone, with the control branch

@@ -26,6 +26,7 @@ PATTERNS = {
     # catch one. The signature floor keeps unsigned test tokens out.
     "signed JWT": re.compile(rb"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}"),
     "GitHub token": re.compile(rb"gh[pousr]_[A-Za-z0-9]{30,}"),
+    "GitHub fine-grained token": re.compile(rb"github_pat_[A-Za-z0-9_]{50,}"),
     "private key": re.compile(rb"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
 }
 ALLOW_TEST_FIXTURE = b"secret-scan: allow-test-fixture"
@@ -62,6 +63,11 @@ def unsafe_env_path(path: str) -> bool:
     return (name == ".env" or name.startswith(".env.")) and name != ".env.example"
 
 
+def _lines(data: bytes) -> list[bytes]:
+    """The lines of a text in any width: UTF-16 has a NUL byte beside each ASCII one."""
+    return data.replace(b"\0", b"").splitlines()
+
+
 def has_unallowed_match(pattern: re.Pattern[bytes], line: bytes) -> bool:
     if ALLOW_TEST_FIXTURE in line:
         return False
@@ -71,16 +77,21 @@ def has_unallowed_match(pattern: re.Pattern[bytes], line: bytes) -> bool:
 
 
 def pattern_paths(commit: str, label: str, pattern: re.Pattern[bytes]) -> list[str]:
+    """The files of the commit that hold the pattern: those that git grep finds, binary ones
+    too, and those the commit changed, read in any width, which git grep cannot."""
     result = git(
-        "grep", "-I", "-l", "-E", "-e", pattern.pattern.decode(), commit, "--", check=False
+        "grep", "-l", "-z", "-E", "-e", pattern.pattern.decode(), commit, "--", check=False
     )
     if result.returncode not in (0, 1):
         raise RuntimeError(f"git grep failed for {label}")
+    names = {item[len(commit) + 1:] for item in result.stdout.split(b"\0") if item}
+    changed = git("diff-tree", "-m", "--root", "--no-commit-id", "--name-only", "-r", "-z", "--no-renames", commit).stdout
+    names |= {item for item in changed.split(b"\0") if item}
     paths = []
-    for line in result.stdout.decode(errors="replace").splitlines():
-        path = line.split(":", 1)[-1]
-        data = git("show", f"{commit}:{path}").stdout
-        if any(has_unallowed_match(pattern, item) for item in data.splitlines()):
+    for name in sorted(names):
+        path = os.fsdecode(name)
+        data = git("show", f"{commit}:{path}", check=False)
+        if data.returncode == 0 and any(has_unallowed_match(pattern, item) for item in _lines(data.stdout)):
             paths.append(path)
     return paths
 
@@ -95,9 +106,7 @@ def worktree_pattern_paths(pattern: re.Pattern[bytes]) -> list[str]:
             data = path.read_bytes()
         except (FileNotFoundError, IsADirectoryError, OSError):
             continue
-        if b"\0" in data:
-            continue
-        if any(has_unallowed_match(pattern, item) for item in data.splitlines()):
+        if any(has_unallowed_match(pattern, item) for item in _lines(data)):
             paths.append(path.as_posix())
     return paths
 

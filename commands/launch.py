@@ -33,14 +33,16 @@ def command(home: Path) -> list[str]:
 
 def supervise(home: Path, wait_s: float = 60) -> str | None:
     """What happened, or None when no supervisor is up."""
-    platform, before, args = host_platform(), holder(home), command(home)
-    if not args:
-        return None
+    # A live one first: the pair is read and built again only to start one.
+    platform, before = host_platform(), holder(home)
     if before is not None and before.alive(platform):
         # Nothing to start, and its log stays where it writes: a rename under a
         # running writer succeeds on Linux and macOS, and a second one would
         # leave it writing to a file with no name.
         return ALREADY
+    args = command(home)
+    if not args:
+        return None
     with log_of(home, "supervisor") as log:
         child = start(args, log)
     deadline = time.monotonic() + wait_s
