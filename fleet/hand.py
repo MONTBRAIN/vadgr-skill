@@ -10,7 +10,7 @@ from commands.told import no_host
 from commands.view import LedgerView
 from fleet.judge import newest, since
 from fleet.verdicts import Verdict
-from gates.items import current
+from fleet.sweep import closed
 from ledger import gitcmd
 from ledger import lease as L
 from ledger.records import Record
@@ -137,8 +137,8 @@ class Hand:
             if r.kind == "assignment" and not r.opaque and isinstance(b.get("item"), str) and type(b.get("epoch")) is int \
                     and (b["item"] not in found or b["epoch"] >= found[b["item"]]["epoch"]):
                 found[b["item"]] = b
-        states = {item: current(records, item) for item in found}
-        return {item: b for item, b in found.items() if states[item] is None or states[item].state != "closed"}
+        done = closed(records)
+        return {item: b for item, b in found.items() if item not in done}
 
     # -- acting ------------------------------------------------------------------------
 

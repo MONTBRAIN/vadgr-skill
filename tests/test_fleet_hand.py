@@ -168,6 +168,18 @@ class ItemTests(HandCase):
         self.assertEqual(self.holders(), [(MAC, 1)])
 
 
+class UnreadItemTests(HandCase):
+    def test_an_item_record_that_cannot_be_read_stops_no_other_hand_over(self):
+        self.assign(host=MAC, epoch=3)
+        self.assign(item="item-2", host=SPARE, epoch=1)
+        self.of(SPARE).append("item", {"item": "item-2", "epoch": 1, "state": "paused", "head": "", "from": "", "why": "",
+                                       "phase": 4, "iteration": 2, "repo": REPO, "minor": "0.1.0"})
+        self.of(SPARE).push()
+        self.assertIsNone(self.step(MAC))
+        self.assertEqual(len(self.holders()), 2)
+        self.assertEqual(self.holders("item-2"), [(SPARE, 1)])
+
+
 class AskedTests(HandCase):
     def ask(self, host_id=LINUX, platform="linux", what="cells", kind="obligation", item="item-1", **more):
         body = {"item": item, "epoch": 3, "head": "a" * 40, "qualified": "q", "what": what, "host": host_id, "repo": REPO, "branch": "b", **more}

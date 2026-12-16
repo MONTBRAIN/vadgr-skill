@@ -164,6 +164,24 @@ class RelayTests(RelayCase):
                          [(f"{DOCS}#40", "Why is the phone idle?", "github")])
         self.assertNotIn(f"repos/{DOCS}/issues/41/comments?per_page=100&page=1", self.api.asked)
 
+    def test_an_item_record_that_cannot_be_read_stops_no_other_relay(self):
+        self.mine.append("item", {"item": "item-9", "epoch": 1, "state": "paused", "head": "", "from": "", "why": "",
+                                  "phase": 1, "iteration": 14, "repo": REPO, "minor": "0.9.9"})
+        self.mine.push()
+        self.pull(DOCS, 5, "vadgr/1.14/item-1")
+        self.said(DOCS, 5, "issues/{n}/comments", {"id": 35, "user": {"login": OWNER}, "body": "Run it on Linux too."})
+        self.assertIsNone(self.step())
+        self.assertEqual([b["item"] for b in self.relayed()], ["item-1"])
+
+    def test_a_report_comment_on_an_item_is_not_a_request_once_the_item_is_done(self):
+        self.api.answers[f"repos/{DOCS}/{ISSUES}"] = [{"number": 40}]
+        self.said(DOCS, 40, "issues/{n}/comments", {"id": 51, "user": {"login": OWNER}, "body": "item-3: run it on WSL"})
+        self.step()
+        self.assertEqual(len(self.relayed()), 1)
+        self.plan("item-3", 1, 15, state="merged")
+        self.step()
+        self.assertEqual(self.relayed("owner-request"), [])
+
     def test_only_the_conductor_relays(self):
         self.pull(DOCS, 3, "vadgr/1.14/design")
         self.said(DOCS, 3, "issues/{n}/comments", {"id": 31, "user": {"login": OWNER}, "body": "x"})

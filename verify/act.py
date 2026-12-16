@@ -200,6 +200,9 @@ def _tag_at(ask: Callable, repo: str, version: str) -> str | None:
     sha = _at(answer.body, "object", "sha") if answer.status == 200 else None
     if type(sha) is not str:
         raise ValueError(f"{path} cannot be read: {answer.said}")
+    if _at(answer.body, "object", "type") != "commit":
+        # The job makes lightweight tags; an annotated one is another's, and names a tag object.
+        raise ValueError(f"{version} of {repo} is an annotated tag: delete it, and the job tags the tip itself")
     return sha
 
 

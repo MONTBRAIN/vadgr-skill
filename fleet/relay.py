@@ -64,8 +64,12 @@ def finding(item: str, epoch: int, name: str, text: str, where: str, head: str, 
 
 
 def open_items(records: list[Record]) -> dict[str, Item]:
-    names = {r.body.get("item") for r in records if r.kind == "item" and not r.opaque}
-    found = {name: current(records, name) for name in names if isinstance(name, str)}
+    found = {}
+    for name in {r.body.get("item") for r in records if r.kind == "item" and not r.opaque and isinstance(r.body.get("item"), str)}:
+        try:
+            found[name] = current(records, name)
+        except ValueError:
+            continue                     # it is not known to be open; once it reads again, it is relayed
     return {name: one for name, one in found.items() if one is not None and one.state in OPEN_STATES}
 
 
@@ -199,7 +203,7 @@ class Relay:
                 named = [i for n, i in sorted(live.items()) if re.search(rf"(?<![\w.-]){re.escape(n)}(?![\w-])", text)]
                 for item in named:
                     relay(item, name, text, where, "")
-                if text and not named and ("", name) not in known:
+                if text and not named and name not in {n for _, n in known}:
                     request(name, text, where)
         return out, read if now is not None else None
 

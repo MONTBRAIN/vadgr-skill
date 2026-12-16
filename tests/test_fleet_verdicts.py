@@ -347,6 +347,14 @@ class RecordTests(JudgeCase):
         self.judge.step()
         self.assertEqual(self.kept("first-stale"), [])
 
+    def test_the_conductor_closes_the_dates_about_itself(self):
+        from ledger import lease as L
+        for kind in ("first-stale", "first-dead", "first-outside"):
+            L.conductor_record(self.mine, kind, {"host": HOST, "state": "open", "date": "2026-11-01T00:00:00Z", "why": "old"})
+        self.step(stale=False)
+        for kind in ("first-stale", "first-dead", "first-outside"):
+            self.assertEqual([b["state"] for b in self.kept(kind) if b["host"] == HOST], ["open", "closed"], kind)
+
     def test_a_retired_host_is_not_judged(self):
         from ledger import lease as L
         L.conductor_record(self.mine, "retirement", {"host": MAC, "reason": "gone", "by": "owner"})

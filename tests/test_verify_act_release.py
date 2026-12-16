@@ -257,6 +257,15 @@ class ReleaseRereadTests(ReleaseActCase):
                 self.assertEqual(self.release_writes(), [])
                 self.reset()
 
+    def test_an_annotated_tag_is_unread_and_names_the_cure(self):
+        self.tagged_tip()
+        self.draft()
+        self.gh.faults[f"repos/{SKILL}/git/ref/tags/{V}"] = [(200, {"ref": f"refs/tags/{V}", "object": {"type": "tag", "sha": "b" * 40}})]
+        lines = self.acted(self.deciding(self.entry("publish", runs=self.both_keyed())))
+        self.assertIn(("unread", SKILL, None), self.said(lines))
+        self.assertTrue(any("annotated" in one.text for one in lines), lines)
+        self.assertEqual(self.release_writes(), [])
+
     def test_no_draft_or_two_drafts_skip_the_publish(self):
         self.tagged_tip()
         for drafts, why in ((0, f"0 drafts of {V}"), (2, f"2 drafts of {V}")):

@@ -206,6 +206,32 @@ class RunTests(ComputeCase):
         d = self.decided()
         self.assertIn(["item", "wait", "the item is implementing"], self.findings(d, VADGR, 5))
 
+    def raw_ledger(self, data: bytes) -> None:
+        self.keep(self.w.docs, "ledger")
+        kept = dict(self.w.docs.files)
+        try:
+            self.w.docs.files = {"README.md": "the ledger\n", "hosts/vadgr-win-01/records.jsonl": data}
+            self.w.docs.commit(message="records", parents=[], branch="ledger")
+        finally:
+            self.w.docs.files = kept
+
+    def test_a_record_of_a_newer_schema_ends_the_run_and_an_older_one_does_not(self):
+        lines = self.plain_ledger()
+        newer = json.loads(line("vadgr-win-01", "item", item_body(self.w.head, state="implementing", epoch=2), 7))
+        for schema, ends in ((2, True), (0, False)):
+            with self.subTest(schema=schema):
+                self.ledger(lines + [json.dumps({**newer, "schema": schema}, sort_keys=True)])
+                if ends:
+                    with self.assertRaisesRegex(ValueError, "newer"):
+                        read_run(self.record())
+                else:
+                    self.assertNotIn("item", {f[0] for f in self.findings(self.decided(), VADGR, 5)})
+
+    def test_a_line_torn_inside_a_character_is_skipped_as_the_hosts_skip_it(self):
+        torn = '{"schema":1,"id":"t","host":"vadgr-win-01","kind":"item","at":"x","body":{"why":"\u00e9'.encode("utf-8")[:-1]
+        self.raw_ledger("".join(r + "\n" for r in self.plain_ledger()).encode("utf-8") + torn + b"\n")
+        self.assertNotIn("item", {f[0] for f in self.findings(self.decided(), VADGR, 5)})
+
     def test_an_idle_record_gives_no_pulls_and_no_merges_and_still_the_brake(self):
         self.gh.lists = {k: v for k, v in self.gh.lists.items() if "state=open" not in k}
         d = self.decided()
@@ -472,7 +498,9 @@ class ApprovalTests(ComputeCase):
         self.assertEqual({p["mode"] for p in d.pulls}, {"A"})
         self.assertIsNone(d.mode["open"])
         self.assertIn("a release cannot be read", d.mode["why"])
-        self.assertIn(["iteration", "refused", "iteration 4.2 is not the open iteration"], self.findings(d, VADGR, 5))
+        # The open iteration is not known, so it is not read as false.
+        self.assertIn(["iteration", "unread", "no mode can be computed, so every pull request is A: a release cannot be read"],
+                      self.findings(d, VADGR, 5))
         self.assertIn(["design", "unread", "the design pull requests cannot be read"], self.findings(d, VADGR, 5))
         self.assertEqual(d.merges, [])
 
