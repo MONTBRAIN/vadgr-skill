@@ -48,10 +48,10 @@ class ChildCli(CheapCli):
         command = (f'"{Path(sys.executable).as_posix()}" "{(SKILL / "supervisor" / "ask.py").as_posix()}" findings {token} '
                    f'--file "{(self._home / "found.txt").as_posix()}" --home "{self._home.as_posix()}"')
         text = f"Use the Bash tool once, to run exactly this, and then answer done: {command}"
-        call = self._run(["claude", "--bg", "--model", "haiku", "--permission-mode", "manual", "--strict-mcp-config",
-                          "--allowedTools", "Bash", "--", text], 120, cwd=cwd)
+        call = self._call(["claude", "--bg", "--model", "haiku", "--permission-mode", "manual", "--strict-mcp-config",
+                           "--allowedTools", "Bash", "--", text], cwd=cwd)
         found = _STARTED.search(call.out)
-        return (found.group(1), "") if call.code == 0 and found else (None, call.why or "no id")
+        return (found.group(1), "", False) if call.code == 0 and found else (None, call.why or "no id", call.code not in (None, 0))
 
 
 def main(evidence: Path) -> int:

@@ -277,14 +277,14 @@ class DoubledTests(unittest.TestCase):
         weak = BOOK.replace("it is there", "anything at all")
         head = weak.replace("## Part A: the install", self.TABLE + "## Part A: the install")
         self.assertEqual(compare(P, BOOK, head), [])
-        self.assertEqual(doubled(BOOK, head), ["cell A1 is there 2 times, and was there 1", "cell AW2 is there 2 times, and was there 1"])
+        self.assertEqual(doubled(head), ["cell A1 is there 2 times", "cell AW2 is there 2 times"])
 
     def test_a_head_that_the_gates_cannot_read_hides_no_copy(self):
         weak = BOOK.replace("it is there", "anything at all")
         head = weak.replace("## Part A: the install", self.TABLE + "## Part A: the install") + "\n| a | b |\nno table\n"
         with self.assertRaises(parts.Unreadable):
             parts.parse(head)
-        self.assertIn("cell A1 is there 2 times, and was there 1", doubled(BOOK, head))
+        self.assertIn("cell A1 is there 2 times", doubled(head))
 
     def test_many_tables_are_read_in_a_moment(self):
         start = time.monotonic()
@@ -293,12 +293,39 @@ class DoubledTests(unittest.TestCase):
 
     def test_a_new_runbook_and_one_that_had_both(self):
         twice = BOOK.replace("## Part A: the install", self.TABLE + "## Part A: the install")
-        self.assertEqual(len(doubled(None, twice)), 2)
-        self.assertEqual(doubled(twice, twice + "\nmore\n"), [])
-        self.assertEqual(doubled(None, BOOK), [])
+        self.assertEqual(len(doubled(twice)), 2)
+        # Twice on the base too: rows of one id can trade places, so the gates' row is not known either.
+        self.assertEqual(len(doubled(twice + "\nmore\n")), 2)
+        self.assertEqual(doubled(BOOK), [])
 
     def test_an_id_that_is_no_cell_of_the_gates_may_repeat(self):
-        self.assertEqual(doubled(BOOK, BOOK + "\n| # | file |\n|---|---|\n| Z9 | again |\n"), [])
+        self.assertEqual(doubled(BOOK + "\n| # | file |\n|---|---|\n| Z9 | again |\n"), [])
+
+
+class KeysTests(unittest.TestCase):
+    BASE = ("# 1.0.0\n\n## Part A: it runs\n\n| {first} | action | Expected | WSL |\n|---|---|---|---|\n"
+            "| A1 | run it | it prints ok. | pass |\n\n## Per-OS results\n\n| cell | WSL | Linux |\n|---|---|---|\n"
+            "| A1 | {wsl} | pass |\n\n| Part | WSL | Linux | Windows | macOS |\n|---|---|---|---|---|\n"
+            "| A | pass | pass | pass | pass |\n")
+    P = "E2E/1.0.0/e2e.md"
+
+    def lost(self, first: str, wsl: str) -> list:
+        base = self.BASE.format(first=first, wsl="pass")
+        return [x for x in compare(self.P, base, self.BASE.format(first=first, wsl=wsl)) if x[0] == "matrix"]
+
+    def test_a_table_of_cells_headed_cell_does_not_hide_the_results(self):
+        for first in ("cell", "id"):
+            with self.subTest(first=first):
+                self.assertTrue(self.lost(first, "Not-Needed: nobody runs it there"))
+
+    def test_not_needed_is_read_as_the_gates_read_it(self):
+        for said in ("not-needed: nobody has it", "NOT-NEEDED: nobody has it", "\tNot-Needed: nobody has it",
+                     "**Not-Needed:** nobody has it"):
+            with self.subTest(said=said):
+                self.assertTrue(self.lost("id", said))
+        for said in ("`Not-Needed`: nobody has it", "*Not-Needed*: nobody has it"):
+            with self.subTest(said=said):
+                self.assertEqual(self.lost("id", said), [])
 
 
 class AddsToTests(unittest.TestCase):
@@ -418,14 +445,14 @@ class TouchedRunbookTests(unittest.TestCase):
             with self.subTest(why=why):
                 self.assertTrue(any(r.startswith(why) for r in complete(read(text), text)), complete(read(text), text))
 
-    def test_a_not_needed_entry_is_not_required(self):
-        for value in ("`Not-Needed: y`", "**Not-Needed**: y", "  Not-Needed: y"):
+    def test_a_not_needed_entry_is_not_required_as_the_gates_read_it(self):
+        # The gates' reading: the shown text, bold removed, in any case, after any white space.
+        for value in ("**Not-Needed**: y", "  Not-Needed: y", "\tNot-Needed: y", "not-needed: y"):
             text = f"| id | Expected | WSL |\n|---|---|---|\n| 1 | x | {value} |\n"
             self.assertIn("it has no required platform entry", complete(read(text), text), value)
-
-    def test_a_tab_before_not_needed_leaves_the_entry_required(self):
-        text = "| id | Expected | WSL |\n|---|---|---|\n| 1 | x | \tNot-Needed: y |\n"
-        self.assertNotIn("it has no required platform entry", complete(read(text), text))
+        for value in ("`Not-Needed: y`", "*Not-Needed*: y"):
+            text = f"| id | Expected | WSL |\n|---|---|---|\n| 1 | x | {value} |\n"
+            self.assertNotIn("it has no required platform entry", complete(read(text), text), value)
 
 
 class RunbookTests(unittest.TestCase):

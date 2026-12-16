@@ -294,7 +294,7 @@ def main(evidence: Path) -> int:
              {"tries": tries2, "new_findings": len(more), "told": [f["finding"] in again for f in found], "moved": went},
              second.get("result") == "pass" and all(f["finding"] in again for f in found) and went["missing"] == ["owner-design"])
 
-        sid, why = cli.start("Use the Agent tool once to find which files are in this folder. With no such tool, answer only NOAGENT.",
+        sid, why, _ = cli.start("Use the Agent tool once to find which files are in this folder. With no such tool, answer only NOAGENT.",
                              str(folder), REVIEW)
         helped, t0 = None, time.monotonic()
         while helped is None and time.monotonic() - t0 < 300:

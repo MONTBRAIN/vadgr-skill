@@ -218,7 +218,7 @@ class RunTests(HostCase):
         fake, stop = FakeAgent(), threading.Event()
         self.fake = fake
 
-        def run(args, timeout_s, cwd=None):
+        def run(args, timeout_s, cwd=None, alone=False):
             if args[0] == "claude":
                 return fake(args, timeout_s, cwd)
             return Call(0, json.dumps({"resources": {"core": {"remaining": 5, "reset": 9}}}), "")

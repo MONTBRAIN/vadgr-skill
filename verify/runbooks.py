@@ -101,14 +101,14 @@ def for_gates(text: str) -> str | None:
     return None
 
 
-def doubled(base: str | None, head: str) -> list[str]:
-    """Why nobody can say which row of the head is a cell of the gates: its id is there more often than
-    it was. The comparison counts the rows of one id in their order, so a copy of the old row in front
-    would stand for the reworded one that the gates read. Any cell may be one when they cannot read the head."""
-    was, now = (Counter(ident for ident, _ in read(text or "").cells) for text in (base, head))
+def doubled(head: str) -> list[str]:
+    """Why nobody can say which row of the head is a cell of the gates: its id is there more than once.
+    The comparison counts the rows of one id in their order, so rows of one id that trade places, or a copy
+    of the old row in front, would stand for the reworded one that the gates read, whatever the base held.
+    Any cell may be one when they cannot read the head."""
+    now = Counter(ident for ident, _ in read(head).cells)
     of_gates = now if for_gates(head) else {cell.id for cell in parts.parse(head).cells}
-    return [f"cell {ident} is there {now[ident]} times, and was there {was[ident]}" for ident in sorted(of_gates)
-            if now[ident] > max(1, was[ident])]
+    return [f"cell {ident} is there {now[ident]} times" for ident in sorted(of_gates) if now[ident] > 1]
 
 
 def _column_kind(header: str) -> str | None:
@@ -131,7 +131,7 @@ def _label(line: str) -> str | None:
 
 
 def _required(value: str) -> bool:
-    return not value.replace("*", "").replace("`", "").lstrip(" ").startswith("Not-Needed")
+    return parts.not_needed(value) is None
 
 
 def _flat(parts: list[str]) -> str:
@@ -212,30 +212,27 @@ def _parse(text: str) -> _Parsed:
             held.append((k + 1, end))
             cells.append((k, "heading", ident, texts))
     cells.sort()
-    book, seen, record, numbered = Runbook(), {}, set(), {}
+    book, seen, record = Runbook(), {}, set()
     for line, form, ident, texts in cells:
         seen[ident] = seen.get(ident, 0) + 1
         book.cells[(ident, seen[ident])] = texts
-        numbered[line] = seen[ident]
         if form == "row" and not texts:
             record.add((ident, seen[ident]))
-    _matrix(book, of_cells, [t for t in others if in_results[t.start]], numbered)
+    _matrix(book, of_cells, [t for t in others if in_results[t.start]])
     return _Parsed(book, record, _signs(every, fence, found, others, breaks, blocks, sorted(held)))
 
 
-def _matrix(book: Runbook, of_cells: list[Table], of_results: list[Table], numbered: dict) -> None:
+def _matrix(book: Runbook, of_cells: list[Table], of_results: list[Table]) -> None:
+    """One counter numbers the rows of every table, so no two entries share a key."""
     seen: dict[tuple[str, str], int] = {}
-    for t in of_results:
+    for t, columns in [*((t, range(1, len(t.header))) for t in of_results),
+                       *((t, [c for c, h in enumerate(t.header)
+                              if h.replace("*", "").replace("`", "").strip(" ").lower() in PLATFORMS]) for t in of_cells)]:
         for _, row in t.rows:
             key = (t.header[0], row[0])
             seen[key] = seen.get(key, 0) + 1
-            for column in range(1, len(t.header)):
-                book.matrix[(t.header[0], row[0], seen[key], t.names[column])] = row[column]
-    for t in of_cells:
-        platforms = [c for c, h in enumerate(t.header) if h.replace("*", "").replace("`", "").strip(" ").lower() in PLATFORMS]
-        for n, row in t.rows:
-            for c in platforms:
-                book.matrix[(t.header[0], row[0], numbered[n], t.names[c])] = row[c]
+            for c in columns:
+                book.matrix[(t.header[0], row[0], seen[key], t.names[c])] = row[c]
 
 
 def _signs(every, fence, found: list[Table], others: list[Table], breaks: set, blocks, held: list) -> list[str]:

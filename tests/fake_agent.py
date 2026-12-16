@@ -30,6 +30,8 @@ class FakeAgent:
         self.started_without_answer = False           # started, but the call failed
         self.table_unreadable = False
         self.on_start = None
+        self.session_ids = True                        # the listing names each session's id
+        self.alone: list[bool] = []                    # each call made without the job
 
     # -- the processes ------------------------------------------------------
 
@@ -53,8 +55,9 @@ class FakeAgent:
 
     # -- the command line -----------------------------------------------------
 
-    def __call__(self, args: list[str], timeout_s: float, cwd: str | None = None) -> Call:
+    def __call__(self, args: list[str], timeout_s: float, cwd: str | None = None, alone: bool = False) -> Call:
         self.calls.append(args)
+        self.alone.append(alone)
         if args[:3] == ["claude", "agents", "--json"]:
             return self._listing("--all" in args)
         if args[:2] == ["claude", "--bg"]:
@@ -74,6 +77,8 @@ class FakeAgent:
                    "name": s.prompt, "state": s.state}
             if s.kind == "interactive":
                 del row["id"], row["state"]
+            if not self.session_ids:
+                del row["sessionId"]
             if s.running and s.pid is not None:
                 row.update(pid=s.pid, status="idle")
             out.append(row)

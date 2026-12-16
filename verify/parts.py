@@ -24,6 +24,12 @@ _KNOWN = frozenset({*PLATFORMS, "native", "both", "and", "or", "then", "where", 
 _NOT_NEEDED = re.compile(r"\Anot-needed\b[:.,\s]*", re.IGNORECASE)
 
 
+def not_needed(cell: str) -> re.Match | None:
+    """A value of a results table that leaves out its platform, read alike by the gates and the comparison:
+    the match of `Not-Needed` on the shown text, after which the reason comes."""
+    return _NOT_NEEDED.match(plain(cell))
+
+
 @dataclass(frozen=True)
 class Cell:
     id: str
@@ -111,7 +117,7 @@ def _excluded(results: list[tuple[list[str], list[list[str]]]], parts: set[str])
             continue                      # such as the overall row, which says nothing of a cell
         for n, platform in columns.items():
             value = row[n] if n < len(row) else ""
-            said = _NOT_NEEDED.match(value)
+            said = not_needed(value)
             if said is None:
                 continue
             if not value[said.end():].strip():

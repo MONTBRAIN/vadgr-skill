@@ -55,7 +55,8 @@ class Children:
         stop = None
         with contextlib.suppress(Exception):      # what cannot be read ends no session
             stop = self._stopped() if every else None
-        left = [why for e in every for why in [self._watch(e, stop)] if why is not None]
+        rows = self._sessions.cli.listing() if every else None      # one listing for the step
+        left = [why for e in every for why in [self._watch(e, stop, rows)] if why is not None]
         folder = self._state.path(REQUESTS)
         names = sorted(p.name for p in folder.iterdir() if NAME.match(p.name)) if folder.is_dir() else []
         if names and self._preflight().code == 0:
@@ -75,13 +76,13 @@ class Children:
         self._sessions.close(entry)
         self._since.pop(entry.token, None)
 
-    def _watch(self, entry: Entry, stop: str | None) -> str | None:
-        if self._sessions.ended(entry):
+    def _watch(self, entry: Entry, stop: str | None, rows) -> str | None:
+        if self._sessions.ended(entry, rows):
             self._over(entry, "ended")
             return None
         if stop is not None:
             return self._end(entry, "stopped")
-        state = self._sessions.state_of(entry)
+        state = self._sessions.state_of(entry, rows)
         idle = idle_for(self._idle, entry.token, state, self._monotonic())
         if state == "done" or idle > IDLE_S:
             return self._end(entry, "ended" if state == "done" else "blocked")

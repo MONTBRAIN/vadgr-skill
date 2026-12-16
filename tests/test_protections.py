@@ -423,12 +423,19 @@ class MachineTests(unittest.TestCase):
         self.assertNotIn(OWNER, reasons[0])
         self.assertEqual(self.check(logins=[BOT.upper()]), [])
 
+    def test_the_stored_logins_are_read_without_a_token_in_the_environment(self):
+        github = FakeGitHub()
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "x", "GITHUB_TOKEN": "y"}):
+            P.check_owner_credentials(github, self.user, "linux", BOT)
+        self.assertIsNotNone(github.auth_env)
+        self.assertFalse({"GH_TOKEN", "GITHUB_TOKEN"} & set(github.auth_env))
+
     def test_an_unreadable_login_list_refuses(self):
         for call in (Call(None, "", "absent"), Call(0, "x", ""), Call(0, "[]", ""), Call(0, '{"hosts": 3}', ""),
                      Call(0, '{"hosts": {"github.com": [{"login": 3}]}}', ""), Call(1, "{}", ""),
                      Call(1, json.dumps({"hosts": {"github.com": [{"login": BOT}]}}), "")):
             github = FakeGitHub()
-            run = lambda a, t, c=call: c if a[:2] == ["gh", "auth"] else github(a, t)  # noqa: E731
+            run = lambda a, t, c=call, **_: c if a[:2] == ["gh", "auth"] else github(a, t)  # noqa: E731
             self.assertTrue(P.check_owner_credentials(run, self.user, "linux", BOT), call)
 
     def test_an_ssh_private_key_refuses_and_a_public_one_does_not(self):
@@ -514,7 +521,7 @@ class MachineTests(unittest.TestCase):
 
     def test_an_unreadable_credential_store_refuses(self):
         github = FakeGitHub()
-        run = lambda a, t: Call(None, "", "absent") if a[0] == "cmdkey" else github(a, t)  # noqa: E731
+        run = lambda a, t, **_: Call(None, "", "absent") if a[0] == "cmdkey" else github(a, t)  # noqa: E731
         self.assertTrue(P.check_owner_credentials(run, self.user, "windows", BOT))
 
 
