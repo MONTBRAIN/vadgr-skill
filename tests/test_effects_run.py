@@ -12,7 +12,7 @@ from tests.support import git
 from commands import resume
 from commands.machine_lock import host_platform
 from effects import run as run_
-from effects.authority import Authority, work_claim, ESCALATION
+from effects.authority import Authority, work_claim, request_claim, ESCALATION
 from effects.branches import archive_ref
 from effects.kinds import Found, Kind, key
 from ledger import lease as L
@@ -108,6 +108,29 @@ class AuthorityTests(HostCase):
             self.assertEqual(self.why("submit-review", {**self.REVIEW, "host": host}) is None, ok)
 
     REVIEW = {"repo": REPO, "number": "5", "head": "h", "host": HOST, "gate": "design-review", "findings": "2", "model": "claude-fable-5-2"}
+
+    def test_the_conductor_answers_the_owner_where_he_asked_and_nowhere_else(self):
+        L.conductor_record(self.mine, "owner-request", {"request": "owner-docs-comment-51", "where": f"{DOCS}#40",
+                                                        "detail": "Why is the phone idle?", "from": "github"})
+        L.conductor_record(self.mine, "owner-request", {"request": "owner-session-1", "where": "session",
+                                                        "detail": "x", "from": "session"})
+        there = {"repo": DOCS, "number": "40", "body": "The phone waits for a build."}
+        L.conductor_record(self.mine, "owner-finding", {"request": "owner-docs-comment-77", "where": f"{DOCS}#40",
+                                                        "detail": "x", "from": "github"})
+        self.assertIsNotNone(self.why("comment", there, request_claim("owner-docs-comment-77")))
+        self.assertIsNone(self.why("comment", there, request_claim("owner-docs-comment-51")))
+        for fields, name in (({**there, "number": "41"}, "owner-docs-comment-51"), ({**there, "repo": REPO}, "owner-docs-comment-51"),
+                             (there, "owner-session-1"), (there, "owner-docs-comment-99")):
+            self.assertIsNotNone(self.why("comment", fields, request_claim(name)), (fields, name))
+        self.assertIsNotNone(self.why("close-issue", {"repo": DOCS, "number": "40"}, request_claim("owner-docs-comment-51")))
+        L.conductor_record(self.mine, "owner-answer", {"request": "owner-docs-comment-51", "reply": "told"})
+        self.assertIn("answered", self.why("comment", there, request_claim("owner-docs-comment-51")))
+        L.conductor_record(self.mine, "owner-request", {"request": "owner-docs-comment-52", "where": f"{DOCS}#40",
+                                                        "detail": "And the tablet?", "from": "github"})
+        self.assertIsNone(self.why("comment", there, request_claim("owner-docs-comment-52")))
+        other = self.joined(OTHER)
+        self.assertTrue(L.claim(other, 1))
+        self.assertIn("conductor", self.why("comment", there, request_claim("owner-docs-comment-52")))
 
     def reviewed(self, by=None, **more):
         ledger = by or self.mine

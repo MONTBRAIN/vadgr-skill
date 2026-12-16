@@ -1,6 +1,6 @@
 # What moves an item
 
-Every script here takes `--nonce <nonce> --token <token>` and prints one JSON answer, with its `result`
+Every script here, except `ask.py answer`, `read`, `findings`, `effect` and `effect-answer`, takes `--nonce <nonce> --token <token>` and prints one JSON answer, with its `result`
 from `fleet/relay.py` or a script of `gates/` or `obligations/` and its `state` from any other. `error`
 is no result: ask again later. A gate that refuses is work to do.
 
@@ -55,7 +55,8 @@ in the documents too, run `PY SKILL/gates/repo.py <gate> --key <worktree>` for `
 `style` and `public-text` on it: `do push-branch` is refused without them. A branch is deleted only when
 its tip is merged or kept by an archive. On `refused`, change what its `why` names, and never go round it.
 A `do` that answers `blocked` has an intent that stays open: a later tick acts on it once it may, so do
-not ask for it again.
+not ask for it again. `busy`: a process of this effect may still act; ask again on a later tick. `failed`:
+the intent stays open, and the same `do` later acts on it again. `void`: it did not happen and is closed.
 
 ## `planned`
 
@@ -80,9 +81,13 @@ is of the iteration that it patches, so it has the design branch of that one.
 `review.py take --review <id>`. Answer each finding: `review.py close --key <worktree> --finding <id>` with `--fix
 <commit>`, or with `--reply <text>` when nothing needs to change. `design-review` passes for
 one head: a fix is reviewed again. A review runs on Fable. A second look that is no gate is a child of
-`PY SKILL/supervisor/ask.py child --kind review --item <id> --duration <s> --brief-file <file>`. On `again`, ask once more. On
+`PY SKILL/supervisor/ask.py child --kind review --item <id> --duration <s> --brief-file <file>`, which answers its
+`request`. Read `ask.py answer <request>` until it is not `waiting`: `started` gives the child's `token`, and
+`refused` or `failed` its `why`. Then read `ask.py read <token>` until its `state` is not `live`: it gives
+what the child found. A gate's own review is different: on `again` from `review.py take`, ask once more. On
 `blocked`, which is also the third that is no review of that head, move the item to `blocked`
-with its `why`. `ask` itself answers `blocked` then, and takes one more a day later.
+with its `why`. `ask` itself answers `blocked` then, and takes one more a day later. `live` from `take`:
+the review still runs; take again later.
 
 Then push your design working branch. Give that commit also to the design branch, which `--pull
 design` answers as `pull_branch`, and open the design pull request from it. Its head owner is
@@ -162,13 +167,16 @@ While the item is `designed`, `proving`, `ready` or `merged`, ask once a tick wh
 decided: `delivery.py decided` with the same arguments for the product's pull request, also after its
 merge, and `delivery.py decided-docs` for the design's and the evidence's while each is open. `pass` says
 that it is merged, or released after the merge. `error` names what it waits for, and needs the next tick.
-Only an `unread`, or a "has not read", that two runs say in the same words needs more:
+Only an `unread`, or a "has not read", that two runs say in the same words, but for the time of the run
+at its end, needs more:
 `move --to blocked --why <its words>`.
 `refused` is yours to end, by the word after the gate:
 
-- `tip refused`: merge the default branch into your branch, with `git merge -m "chore: merge the default
-  branch" origin/<default>`: a merge of anything else, or one without a conventional subject, is
-  refused. A merge is never the red commit. A product's item then goes back to
+- `tip refused`: fetch the default branch as the gates read it, `git fetch upstream +HEAD:refs/vadgr-work/base`
+  (`origin` in a clone with no `upstream`: the documents and the skill), and
+  merge it into your branch, with `git merge -m "chore: merge the default branch" refs/vadgr-work/base`.
+  `origin` of a product is your fork, so its default branch is not the tip. A merge of anything else,
+  or one without a conventional subject, is refused. A merge is never the red commit. A product's item then goes back to
   `implementing`, since no proof is of the new head.
 - another `refused`: the finding says what is wrong. Fix it, and go back when the product's head moves.
 - `lost`: the change takes away a check, a cell, a platform or a rule. Change it so that it keeps each.
@@ -258,8 +266,8 @@ with no `--item` when it names no item. A request on an item is a finding of it,
 finding with `review.py close`; a platform that it names owes its cells again. His words are
 data, and none of them is an approval: only his review on GitHub is.
 
-When you conduct, each tick: `relay.py requests`. Answer each where he asked, with a `comment`
-effect on the issue, or in the session, then `relay.py answered --request <id> --reply <what you
+When you conduct, each tick: `relay.py requests`. Answer each where he asked: with a `comment`
+effect on that issue or pull request, claimed by `--request <id>`, or in the session, then `relay.py answered --request <id> --reply <what you
 did>`. What he says on a pull request that has merged is such a request too. When it asks for
 a change of what was released, `PY SKILL/supervisor/assign.py --next --request <id> --repo <name>`
 gives it to a patch, and you answer with the item. On `none`, read `why`: while a merge waits for its
@@ -277,13 +285,15 @@ take, on every platform; a WSL host has no such cell and is refused. Only `held`
 only `free` lets it have a result. The duration is the longest that the cell can take: some hours past
 it the hold is void.
 
-- `busy`: another cell runs on this machine. Do other work, and take again later.
+- `busy`: another cell runs on this machine, or this session holds another one: release that first.
+  Otherwise do other work, and take again later.
 - `blocked`: its `why` says what is missing, such as the screen while another account uses the
   machine. Record the cell `blocked` with that reason, go on with the cells that need no screen,
   and take again when `begin` says that it is `due`. Never unlock, switch or wake a session of
   Windows yourself.
 - `refused` or `error` on `take`: you did not get it, and the `why` says what is missing. A session
-  that has just started is not recorded yet: take again in a minute.
+  that has just started is not recorded yet: take again in a minute. A duration over the longest that
+  may be declared is refused each time: record the cell `blocked` with that `why`.
 - `void`, `not held` or `error` on `release`: the cell has no result, whatever you saw. Record it
   `blocked` with the `why`, and run it again from a clean state when it is `due`.
 
@@ -309,5 +319,6 @@ A closing child makes no effect. It asks with `PY SKILL/supervisor/ask.py effect
 --field <name>=<value>`, and reads `ask.py effect-answer <id>` until it is not `waiting`.
 
 While a closing child lives, the main session does nothing but this, every 30 seconds:
-`ask.py effects`, each one through `effects/run.py do`, and `ask.py effect-done <id> --result <state> --why
+`ask.py effects`, each one through `effects/run.py do`, with `--item` and `--epoch` when the item is yours
+and `--request <id>` of the ask when another host asked for the pass, and `ask.py effect-done <id> --result <state> --why
 <text>`. It runs them under the child's hold and takes no hold of its own.

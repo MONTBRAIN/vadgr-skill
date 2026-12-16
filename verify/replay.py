@@ -240,9 +240,8 @@ class Replay:
         if len(a) == 4 and a[:3] == ("rev-parse", "--verify", "--quiet") and _PREFIX.fullmatch(a[3]):
             prefix = _PREFIX.fullmatch(a[3]).group(1)
             found = [s for s in self._history(product) if s.startswith(prefix)]
-            if len(found) > 1:
-                raise ValueError(f"the commit prefix {prefix} names more than one commit")
-            return Run(0, found[0] + "\n", "") if found else Run(1, "", "")
+            # An id that names two commits does not resolve, as git answers it.
+            return Run(0, found[0] + "\n", "") if len(found) == 1 else Run(1, "", "")
         if len(a) == 4 and a[:2] == ("merge-base", "--is-ancestor"):
             older, _ = self._commit(product, a[2])
             return Run(0 if older in self._reach(product, a[3]) else 1, "", "")

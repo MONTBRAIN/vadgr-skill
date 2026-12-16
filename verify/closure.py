@@ -6,11 +6,14 @@ from __future__ import annotations
 import argparse
 import ast
 import functools
+import codecs
 import hashlib
+import io
 import json
 import posixpath
 import re
 import sys
+import tokenize
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -80,7 +83,13 @@ _PS_VAR = re.compile(r"\$(?i:env):[A-Za-z0-9_]+")
 _CMD_VAR = re.compile(r"%[A-Za-z0-9_]+%")
 _SHADOWS = frozenset(sys.stdlib_module_names) | {"sitecustomize", "usercustomize", "java", "vms_lib", "_winreg",
                                                   "win32evtlog", "win32evtlogutil", "test", "tzdata", "pip", "pgen2"}
-_DYNAMIC_MODULES = frozenset({"importlib", "runpy"})
+# A module that runs a process, changes the import path or reads its own .pth files under another name.
+_DYNAMIC_MODULES = frozenset({"importlib", "runpy", "posix", "nt", "_posixsubprocess", "_winapi", "site", "pkgutil",
+                              "builtins"})
+# A module reached as the attribute of another is read under a name that no rule knows.
+_REACHED = frozenset({"os", "sys", "subprocess", "builtins", "importlib"})
+# What decides where an import is found: a write to any of them is refused.
+_IMPORT_PATHS = frozenset({"sys.path", "sys.meta_path", "sys.path_hooks", "sys.path_importer_cache"})
 _DYNAMIC_CALLS = frozenset({"exec", "eval", "compile", "__import__"})
 _CHDIR = frozenset({"os.chdir", "os.fchdir", "contextlib.chdir"})
 _SHELL_CALLS = frozenset({"os.system", "os.popen", "subprocess.getoutput", "subprocess.getstatusoutput",
@@ -503,6 +512,17 @@ class _Walk:
             self.refuse(path, "not UTF-8")
             return None
 
+    def read_as_utf_8(self, path: str) -> bool:
+        """Python reads a file by its coding line, which a parse of the text does not see."""
+        try:
+            name = tokenize.detect_encoding(io.BytesIO(bytes_of(self.files, path)).readline)[0]
+            if codecs.lookup(name).name == "utf-8":          # utf8 and UTF_8 too; a byte order mark is utf-8-sig
+                return True
+        except (SyntaxError, LookupError):
+            pass
+        self.refuse(path, "a coding line other than UTF-8, so Python reads what the walk does not")
+        return False
+
     def kind(self, path: str) -> str:
         """By the extension; a `#!` line decides only for a file with no script extension. The system
         runs what a `#!` line names, so it must name one interpreter in a system folder, with no
@@ -553,7 +573,7 @@ class _Walk:
                     self.workflow(path, self.workflows[path])
                 elif what == "python":
                     text = self.text_of(path)
-                    if text is not None:
+                    if text is not None and self.read_as_utf_8(path):
                         self.python(path, text, ctx, path)
                 elif what == "shell":
                     self.reach_shell(path, ctx)
@@ -1276,12 +1296,17 @@ class _Walk:
                 self.call(label, node, aliases, places)
             elif isinstance(node, (ast.Name, ast.Attribute)) and _qualify(node, aliases) in _ENVIRON:
                 self.environ(label, node, parent, aliases)
+            elif isinstance(node, (ast.Name, ast.Attribute)) and "__path__" in (getattr(node, "id", None), getattr(node, "attr", None)):
+                self.refuse(label, "__path__: another import path, dynamic")
+            elif isinstance(node, (ast.Name, ast.Attribute)) and not isinstance(parent.get(node), ast.Attribute) \
+                    and _REACHED & {part.lstrip("_") for part in (_qualify(node, aliases) or "").split(".")[1:]}:
+                self.refuse(label, f"{_qualify(node, aliases)}: a module reached through another name, unresolved")
             elif isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Delete)):
                 targets = node.targets if isinstance(node, (ast.Assign, ast.Delete)) else [node.target]
                 for t in targets:
                     base = t.value if isinstance(t, ast.Subscript) else t
-                    if _qualify(base, aliases) == "sys.path":
-                        self.refuse(label, "a write to sys.path: dynamic")
+                    if _qualify(base, aliases) in _IMPORT_PATHS:
+                        self.refuse(label, f"a write to {_qualify(base, aliases)}: dynamic")
 
     def call(self, label: str, node: ast.Call, aliases: dict, places: tuple) -> None:
         if isinstance(node.func, ast.Name) and node.func.id in _DYNAMIC_CALLS:
@@ -1290,8 +1315,8 @@ class _Walk:
         qual = _qualify(node.func, aliases)
         if qual is None:
             return
-        if qual.startswith("sys.path."):
-            self.refuse(label, f"{qual}(): a write to sys.path, dynamic")
+        if ".".join(qual.split(".")[:2]) in _IMPORT_PATHS and qual.count(".") >= 2:
+            self.refuse(label, f"{qual}(): a write to {'.'.join(qual.split('.')[:2])}, dynamic")
         elif qual in _CHDIR:
             self.refuse(label, f"{qual}(): a change of folder, unresolved")
         elif qual in ("os.putenv", "os.unsetenv"):

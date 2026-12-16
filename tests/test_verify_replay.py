@@ -110,7 +110,7 @@ class TranslationTests(World):
                     continue
                 self.assertSameRun("rev-parse", "--verify", "--quiet", f"{prefix}^{{commit}}")
 
-    def test_a_prefix_two_commits_share_fails_the_reading(self):
+    def test_a_prefix_two_commits_share_is_gits_no(self):
         store = self.tmp / "shared"
         twin = [self.first[:7] + "0" * 33, self.first[:7] + "1" * 33]
         rows = [{"sha": s, "parents": [], "commit": {"message": "m", "committer": {"date": "2026-12-06T00:00:00Z"},
@@ -125,8 +125,8 @@ class TranslationTests(World):
         rec.ask(f"repos/{FULL}/git/ref/heads/main")
         rec.listed(f"repos/{FULL}/commits?sha={twin[0]}&")
         replay = Replay(read(store, rec.close(run_of(twin[0]), SKILL)), [REPO])
-        with self.assertRaises(ValueError):
-            replay.git("vadgr", "rev-parse", "--verify", "--quiet", f"{self.first[:7]}^{{commit}}")
+        # git answers exit 1 for an id that names two commits, and the host's reading counts no revert.
+        self.assertEqual(replay.git("vadgr", "rev-parse", "--verify", "--quiet", f"{self.first[:7]}^{{commit}}").code, 1)
         self.assertEqual(replay.git("vadgr", "rev-parse", "--verify", "--quiet", f"{twin[1][:8]}^{{commit}}").out,
                          twin[1] + "\n")
 
