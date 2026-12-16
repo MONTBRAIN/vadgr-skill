@@ -66,7 +66,7 @@ def main(argv: list[str]) -> int:
     if code != H.OK:
         return code
     config = read_config(args.home)
-    return _answer(LedgerView(host.ledger.clone, control_branch=config.control_branch if config is not None else "control"), args.target)
+    return _answer(LedgerView(host.ledger.clone, control_branch=H.control_branch(args.home)), args.target)
 
 
 if __name__ == "__main__":

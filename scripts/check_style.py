@@ -154,10 +154,8 @@ def targets(args: list[str]) -> list[pathlib.Path]:
 
 
 def scan(path: pathlib.Path) -> tuple[list[str], list[str]]:
-    try:
-        lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
-    except Exception:
-        return [], []
+    # A file that cannot be read raises, and main says so: it is no clean file.
+    lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
     errors, warnings = [], []
     full = path.resolve()
     try:
@@ -172,13 +170,10 @@ def scan(path: pathlib.Path) -> tuple[list[str], list[str]]:
     # one line of diff noise on an unrelated `use`. Nothing else in the four
     # repos carries one, and a BOM breaks concatenation, shebangs and a few
     # tools that read the first bytes, so it is an error rather than a warning.
-    try:
-        if path.read_bytes().startswith(b"\xef\xbb\xbf"):
-            errors.append(
-                f"    {rel}:1 byte order mark - strip the leading EF BB BF"
-            )
-    except Exception:
-        pass
+    if path.read_bytes().startswith(b"\xef\xbb\xbf"):
+        errors.append(
+            f"    {rel}:1 byte order mark - strip the leading EF BB BF"
+        )
     for n, line in enumerate(lines, 1):
         # A line may legitimately contain the characters: the command that finds
         # them, this file's own table, a quoted excerpt from history. Marking it
@@ -201,6 +196,10 @@ def scan(path: pathlib.Path) -> tuple[list[str], list[str]]:
 
 
 def main(argv: list[str]) -> int:
+    gone = next((a for a in argv if not pathlib.Path(a).exists()), None)
+    if gone is not None:
+        print(f"  ERROR: {gone} is not there")
+        return 2
     files = targets(argv)
     errors, warnings = [], []
     for f in files:

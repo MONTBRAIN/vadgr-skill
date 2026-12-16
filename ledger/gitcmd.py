@@ -15,6 +15,8 @@ _REPOSITORY_VARIABLES = frozenset({
     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
     "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
     "GIT_COMMON_DIR",
+    # Not a repository, but it changes what a diff says.
+    "GIT_EXTERNAL_DIFF",
 })
 _END_WAIT_S = 5
 
@@ -36,8 +38,15 @@ def _environment(extra: dict | None) -> dict:
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_ASKPASS"] = ""
     env["LC_ALL"] = "C"
+    # A replace ref would make every read of an object show another one than a push sends.
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
     env.update(extra or {})
     return env
+
+
+def environment() -> dict:
+    """What every git of the skill runs with, for one that is not started by `run`."""
+    return _environment(None)
 
 
 def _end_tree(proc: subprocess.Popen) -> None:

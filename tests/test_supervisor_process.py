@@ -1091,7 +1091,7 @@ class CommandCase(HostCase):
     def run_it(self, module, *argv) -> tuple[int, list[str]]:
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), \
-                mock.patch.object(host, "push_retry_s", lambda clone: 0.1):
+                mock.patch.object(host, "push_retry_s", lambda clone, control: 0.1):
             code = module.main([*argv, "--home", str(self.home)])
         return code, out.getvalue().splitlines()
 
@@ -1193,6 +1193,15 @@ class LaunchTests(HostCase):
         script = [sys.executable, "-c", "import time; time.sleep(1.5)"]
         with mock.patch.object(launch, "command", lambda home: script):
             self.assertEqual(launch.supervise(self.home, wait_s=20), "supervisor already running")
+
+    def test_a_live_supervisor_is_found_before_its_pair_is_read(self):
+        first = Supervisor(self.home, PLATFORM)
+        self.assertTrue(first.start())
+        self.addCleanup(first.close)
+        asked = []
+        with mock.patch.object(launch, "command", lambda home: asked.append(home) or ["x"]):
+            self.assertEqual(launch.supervise(self.home, wait_s=5), "supervisor already running")
+        self.assertEqual(asked, [])
 
     def test_a_running_supervisors_log_is_never_moved(self):
         # On Linux and macOS a rename succeeds under a running writer, and a second

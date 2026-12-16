@@ -49,9 +49,9 @@ def why_out(host_map: dict | None, records: list[Record], host: str) -> str | No
     return RETIRED if host in retired(records) else None
 
 
-def out_here(ledger: Ledger) -> str | None:
+def out_here(ledger: Ledger, control_branch: str) -> str | None:
     """The same for this host, by what its clone has. Nothing is fetched, and what is not there is no reason."""
-    view = LedgerView(ledger.clone)
+    view = LedgerView(ledger.clone, control_branch=control_branch)
     try:
         host_map = view.host_map()
     except (gitcmd.GitError, OSError):

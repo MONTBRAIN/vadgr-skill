@@ -209,7 +209,14 @@ class HomeTests(unittest.TestCase):
             commands = next(t for t in T.TOOLS if t.name == "rust").install[platform].commands
             self.assertNotEqual(commands[0][0], "rustup")
             self.assertEqual(commands[-1][1:], ["default", "1.97.1"])
-            self.assertTrue(commands[-1][0].endswith("rustup"))
+            self.assertTrue(commands[-1][0].endswith(("rustup", "rustup.exe")))
+
+    def test_rustup_on_windows_is_named_by_its_path_as_winget_does_not_change_this_ones(self):
+        commands = next(t for t in T.TOOLS if t.name == "rust").install["windows"].commands
+        self.assertEqual(commands[0][0], "winget")
+        for command in commands[1:]:
+            path = T._fill(command, None)[0]
+            self.assertTrue(path.endswith(".cargo\\bin\\rustup.exe") and path.startswith(str(Path.home())), path)
 
 
 class EnsureTests(unittest.TestCase):
@@ -227,7 +234,7 @@ class EnsureTests(unittest.TestCase):
                 machine = Machine(absent=[tool.name])
                 self.assertEqual(T.ensure(machine, platform, tool.step, lambda: True, fetch=machine.fetch), [],
                                  (platform, tool.name))
-                self.assertEqual(machine.ran, tool.install[platform].commands)
+                self.assertEqual(machine.ran, [T._fill(c, None) for c in tool.install[platform].commands])
                 self.assertEqual(machine.fetched, list(tool.install[platform].fetch))
 
     def test_without_elevation_only_the_commands_that_need_none_run(self):

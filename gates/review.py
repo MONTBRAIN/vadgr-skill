@@ -340,6 +340,10 @@ class Session(Desk):
         of = {r.body["finding"]: r.body for r in findings(self.view.all_records(), item)}
         if self.args.finding not in of:
             raise Unjudged(f"{item} has no such finding")
+        seen = str(of[self.args.finding].get("head") or "")
+        # A head that this clone does not hold, or none, proves nothing either way.
+        if fix and seen and gitcmd.run(c.tree, "merge-base", "--is-ancestor", fix, seen, timeout=60, check=False).returncode == 0:
+            raise Unjudged("the fix is older than the finding, so it fixes nothing of it")
         why = {"review": "the review check fails until what it read changes", "oracle": "a patch ships the fix of its defect",
                "approval": "the conductor approves no exclusion for that reason"}.get(
             of[self.args.finding].get("gate"))

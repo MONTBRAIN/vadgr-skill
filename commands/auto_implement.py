@@ -22,7 +22,7 @@ def main(argv: list[str]) -> int:
     if host is None:
         print("this machine carries no host")
         return H.NO_HOST
-    out = out_here(host.ledger) if host.ledger is not None else None
+    out = out_here(host.ledger, H.control_branch(args.home)) if host.ledger is not None else None
     if out == OFF_MAP:
         print(out)
         return H.NO_HOST

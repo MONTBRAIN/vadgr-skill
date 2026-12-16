@@ -93,6 +93,8 @@ submit-review` with the `repo` and the `number` of that pull request, the `head`
 approving review of that exact head: until he writes one, it is refused, and you wait for him.
 When it says that the pull request is of another head, another item's design came after yours: fetch
 the design branch, merge its tip into your working branch, and review and ask again at that head.
+The move to `implementing` wants the four gates of `planned` and both of `designed` at one head, so
+after the last fix of the design run the four gates of `planned` again at that head.
 In a B iteration it passes and says so.
 
 ## `implementing`
@@ -164,7 +166,9 @@ Only an `unread`, or a "has not read", that two runs say in the same words needs
 `move --to blocked --why <its words>`.
 `refused` is yours to end, by the word after the gate:
 
-- `tip refused`: merge the default branch into your branch. A product's item then goes back to
+- `tip refused`: merge the default branch into your branch, with `git merge -m "chore: merge the default
+  branch" origin/<default>`: a merge of anything else, or one without a conventional subject, is
+  refused. A merge is never the red commit. A product's item then goes back to
   `implementing`, since no proof is of the new head.
 - another `refused`: the finding says what is wrong. Fix it, and go back when the product's head moves.
 - `lost`: the change takes away a check, a cell, a platform or a rule. Change it so that it keeps each.
@@ -190,7 +194,8 @@ until it is built, an item stops at `ready`. `merged-upstream` and `released-ups
 `delivery.py` read the merge and the release. No patch is released before its row is on the default
 branch of the documents, so keep its evidence pull request passing until that one merges too. Then
 write the tracker, and remove every worktree of the item with `work.py close --key <key>`, then every
-branch: `tracker` and `clean-trees`. Then move the item to `closed`.
+branch: `tracker` and `clean-trees`, each with `--head` the head of the item that merged. Then move the
+item to `closed`.
 A branch with commits that no merged pull request holds may not be deleted. `clean-trees` names it,
 the conductor then keeps it in the store, and a later tick can delete it.
 

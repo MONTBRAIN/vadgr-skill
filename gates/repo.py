@@ -31,7 +31,7 @@ from commands.view import LedgerView  # noqa: E402
 from gates.desk import Desk, Refused, Unjudged  # noqa: E402
 from ledger import gitcmd  # noqa: E402
 from scripts.check_style import is_captured_artifact  # noqa: E402
-from supervisor.scan import tailnet  # noqa: E402
+from supervisor.scan import read_blobs, readings, tailnet  # noqa: E402
 from supervisor.snapshot import Worktree  # noqa: E402
 from supervisor.worktrees import Registry  # noqa: E402
 
@@ -53,8 +53,9 @@ NONE = {("format", "vadgr-computer-use"): "this repository has no formatter chec
         ("format", "vadgr-mobile"): "this repository has no formatter check"}
 _SUBJECT = re.compile(r"\A(feat|fix|docs|test|refactor|perf|build|ci|chore|style|revert)(\([a-z0-9][a-z0-9-]*\))?!?: \S.{0,90}\Z")
 _PRIVATE = re.compile(r"vadgr-docs|\bD-\d{1,3}\b|e2e_evidence|\bPLANS\.md\b|\bPROGRESS\.md\b|\bENGINEERING\.md\b|\bphase \d", re.IGNORECASE)
-_NO_CODE = re.compile(r"(^|/)(tests?|E2E|docs)/|(^|/)[^/]*\.md$|^\.github/|(^|/)(test_[^/]*|[^/]*_test\.[a-z]+)$")
-_TESTS = re.compile(r"(^|/)(tests?|E2E|integration_test)/|(^|/)(test_[^/]*|[^/]*_test\.[a-z]+)$")
+# A harness under E2E/ is code and no test, as A25 says; its runbooks are no code, as every .md.
+_NO_CODE = re.compile(r"(^|/)(tests?|docs)/|(^|/)[^/]*\.md$|^\.github/|(^|/)(test_[^/]*|[^/]*_test\.[a-z]+)$")
+_TESTS = re.compile(r"(^|/)(tests?|integration_test)/|(^|/)(test_[^/]*|[^/]*_test\.[a-z]+)$")
 
 
 @dataclass(frozen=True)
@@ -75,6 +76,17 @@ class Context:
     def changed(self, old: str | None = None, new: str | None = None) -> list[str]:
         return [n for n in self.git("diff", "--name-only", "-z", "--no-renames", old or self.base, new or self.head).split("\0") if n]
 
+    def blobs(self, at: str | None = None) -> dict[str, bytes]:
+        """The changed files as a commit holds them, the head by default, byte for byte: no filter,
+        attribute or replacement of git's comes between, as none does when a push sends them. A link
+        is the text of its target, and a file the commit does not hold is not here."""
+        wanted, found = set(self.changed()), {}
+        for entry in self.git("ls-tree", "-r", "-z", "--full-tree", at or self.head).split("\0"):
+            meta, _, name = entry.partition("\t")
+            if name in wanted and meta.split(" ")[1:2] == ["blob"]:
+                found[name] = meta.split(" ")[2]
+        return dict(zip(found, read_blobs(self.tree, list(found.values())))) if found else {}
+
 
 # -- the gates ----------------------------------------------------------------------
 
@@ -84,11 +96,17 @@ def subject_problem(subject: str) -> str | None:
     return None
 
 
+def _of_the_base(c: Context, commit: str) -> bool:
+    return gitcmd.run(c.tree, "merge-base", "--is-ancestor", commit, c.base, timeout=_TIMEOUT_S, check=False).returncode == 0
+
+
 def _commits(c: Context) -> str:
     for line in c.git("log", "--format=%H%x00%P%x00%s", f"{c.base}..{c.head}").split("\n"):
         commit, parents, subject = line.split("\0")
-        if len(parents.split()) != 1:
-            raise Refused(f"{commit[:8]} is a merge")
+        # A merge brings in only the default branch: what it changes itself is in the range, and judged.
+        others = parents.split()[1:]
+        if others and not all(_of_the_base(c, p) for p in others):
+            raise Refused(f"{commit[:8]} is a merge of more than the default branch")
         why = subject_problem(subject)
         if why is not None:
             raise Refused(why)
@@ -109,8 +127,9 @@ def script(path: Path, tree: Path, *args: str) -> tuple[int | None, str]:
     # Bytecode is read only from a fresh empty folder, so no __pycache__ the head commits
     # beside a module is ever read; -B writes none. This process removes it, however the judge ends.
     with tempfile.TemporaryDirectory(prefix="vadgr-bytecode-") as cache:
+        # With the git of the skill: no replace ref or external diff of the session's changes what a judge reads.
         call = run_tool([sys.executable, "-I", "-B", "-X", f"pycache_prefix={cache}", "-c", _BOOT, str(Path(path).parent),
-                         str(path), *args], _SCRIPT_S, cwd=str(tree))
+                         str(path), *args], _SCRIPT_S, cwd=str(tree), env=gitcmd.environment())
     return call.code, (call.out.strip() or call.why)[-600:]
 
 
@@ -148,17 +167,33 @@ def changes_its_judge(changed: list[str], judges: set[str]) -> str | None:
     return hit
 
 
-def _prose(c: Context) -> list[str]:
-    """The changed files that a person wrote. A picture has no words, and a capture stays as it was, in a private repository."""
+def _prose(c: Context) -> dict[str, bytes]:
+    """The changed files that a person wrote, as the head holds them. A picture has no words, and a capture stays
+    as it was, in a private repository."""
     public = c.worktree.repo in PUBLIC
-    return [n for n in c.changed() if (c.tree / n).is_file() and (public or not is_captured_artifact(Path(n))) and b"\0" not in (c.tree / n).read_bytes()]
+    return {n: data for n, data in c.blobs().items() if (public or not is_captured_artifact(Path(n))) and b"\0" not in data}
 
 
-def _passes(c: Context, judge: Path, names: list[str], *first: str) -> None:
-    for at in range(0, len(names) or 1, _FILES):
-        code, said = script(judge, c.tree, *first, *names[at:at + _FILES])
-        if code != 0:
-            raise Refused(said)
+def _passes(c: Context, judge: Path, files: dict[str, bytes]) -> None:
+    """The judge on those files, as the head holds them: each a plain file in a folder of their own, which no
+    filter of the worktree and no change on its disk reaches. Each name is given as ./name, so a file named
+    like an option is still a file; one that cannot be written there is no pass."""
+    names = [f"./{n}" for n in files]
+    with tempfile.TemporaryDirectory(prefix="vadgr-judged-") as folder:
+        root = Path(folder).resolve()
+        for name, data in files.items():
+            path = (root / name).resolve()
+            try:
+                if root not in path.parents:
+                    raise OSError("it is outside the folder")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+            except OSError as exc:
+                raise Refused(f"{name} cannot be judged: {exc}") from None
+        for at in range(0, len(names), _FILES):
+            code, said = script(judge, root, *names[at:at + _FILES])
+            if code != 0:
+                raise Refused(said)
 
 
 def _own_script(name: str, files: bool = False) -> Callable[[Context], str]:
@@ -167,16 +202,20 @@ def _own_script(name: str, files: bool = False) -> Callable[[Context], str]:
         hit = changes_its_judge(c.changed(), judged_by(c.tree, judge))
         if hit is not None:
             raise Refused(f"the head changes {hit}, which judges it")
-        _passes(c, c.tree / judge, _prose(c) if files else [], "--git-range", f"{c.base}..{c.head}")
+        # The repository's own judge, and for the files the skill's too: a product's copy may be older.
+        for one in (c.tree / judge, *((c.home / "skill" / judge,) if files else ())):
+            code, said = script(one, c.tree, "--git-range", f"{c.base}..{c.head}")
+            if code != 0:
+                raise Refused(said)
+            if files:
+                _passes(c, one, _prose(c))
         return ""
     return gate
 
 
 def _style(c: Context) -> str:
     judge = c.home / "skill" / "scripts" / "check_style.py"
-    names = _prose(c)
-    if names:
-        _passes(c, judge, names)
+    _passes(c, judge, _prose(c))
     return ""
 
 
@@ -200,7 +239,7 @@ def _no_machine(c: Context) -> None:
     places = [(c.tree, c.base)]
     if c.worktree.repo not in PUBLIC:
         places += [(clone, _BASE) for clone in (c.home / "repos" / name for name in {name for _, name in CELL_GATES}) if clone.is_dir()]
-    texts = [(n, (c.tree / n).read_bytes()) for n in c.changed() if (c.tree / n).is_file()]
+    texts = list(c.blobs().items())
     for name, data in [("a file name", "\n".join(n for n, _ in texts).encode()), *texts, ("a commit message", c.git("log", "--format=%B", f"{c.base}..{c.head}").encode())]:
         if tailnet(data, held(*places)) is not None:
             raise Refused(f"{name} names a machine of a tailnet: write <tailnet address>")
@@ -210,22 +249,20 @@ def _public_text(c: Context) -> str:
     _no_machine(c)
     if c.worktree.repo not in PUBLIC:
         return "a private repository"
-    wide = next((n for n in c.changed() if (c.tree / n).is_file() and (c.tree / n).read_bytes()[:2] in (BOM_UTF16_LE, BOM_UTF16_BE)), None)
+    head, base = c.blobs(), c.blobs(c.base)
+    wide = next((n for n, data in head.items() if data[:2] in (BOM_UTF16_LE, BOM_UTF16_BE)), None)
     if wide is not None:
         raise Refused(f"{wide} is UTF-16, which no check reads: write UTF-8")
-    name, in_header = "", False
-    for line in c.git("diff", "--unified=0", "--no-color", "--no-renames", c.base, c.head).split("\n"):
-        # A file's header lines come between "diff --git" and its first "@@"; after that a
-        # line that starts with "+++" or "---" is an added or a removed line.
-        if line.startswith("diff --git "):
-            in_header = True
-        elif line.startswith("@@"):
-            in_header = False
-        elif in_header:
-            if line.startswith("+++ "):
-                name = line[6:]
-        elif line.startswith("+") and _PRIVATE.search(line[1:]):
-            raise Refused(f"{name} names what is private: {line[1:].strip()[:120]}")
+    new = next((n for n in head if n not in base and _PRIVATE.search(n)), None)
+    if new is not None:
+        raise Refused(f"a file name names what is private: {new[:120]}")
+    # The lines the head adds, read from the blobs and in every width: no attribute of git's hides one.
+    for name, data in head.items():
+        before = {line for text in readings(base.get(name, b"")) for line in text.splitlines()}
+        for text in readings(data):
+            line = next((one for one in text.splitlines() if one not in before and _PRIVATE.search(one.decode("utf-8", "replace"))), None)
+            if line is not None:
+                raise Refused(f"{name} names what is private: {line.decode('utf-8', 'replace').strip()[:120]}")
     for line in c.git("log", "--format=%B", f"{c.base}..{c.head}").splitlines():
         if _PRIVATE.search(line):
             raise Refused(f"a commit message names what is private: {line.strip()[:120]}")
@@ -334,6 +371,8 @@ def _negative_proof(c: Context) -> str:
     of_this = c.git("rev-list", f"{c.base}..{c.head}").split()
     if c.red is None or c.red not in of_this:
         raise Refused("name a commit of this change that only the rest of the change makes green")
+    if len(c.git("rev-list", "--parents", "-n", "1", c.red).split()) != 2:
+        raise Refused(f"{c.red[:8]} is a merge, which is no red commit")
     if not [n for n in c.changed(f"{c.red}^", c.red) if _TESTS.search(n)]:
         raise Refused(f"{c.red[:8]} changes no test")
     failed = _run(c, names, c.head)

@@ -373,6 +373,15 @@ class FindingTests(ReviewCase):
         self.assertEqual(self.review("close", "--key", self.key, "--finding", one, "--fix", fix)[1]["result"], "done")
         self.assertEqual(self.left(), [])
 
+    def test_a_fix_older_than_its_finding_closes_nothing(self):
+        old = self.write({"old.md": "before"})
+        self.head = self.write({"new.md": "after"})
+        (one,) = self.reviewed(self.finding())
+        got = self.review("close", "--key", self.key, "--finding", one, "--fix", old)[1]
+        self.assertEqual(got["result"], "error", got)
+        fix = self.write({"more.md": "better"})
+        self.assertEqual(self.review("close", "--key", self.key, "--finding", one, "--fix", fix)[1]["result"], "done")
+
     def test_the_fix_has_no_review_of_its_head(self):
         (one,) = self.reviewed(self.finding())
         fix = self.write({"more.md": "better"})
@@ -405,7 +414,7 @@ class FindingTests(ReviewCase):
         hook = self.remote / "hooks" / "update"
         hook.write_text("#!/bin/sh\nexit 1\n", newline="\n")
         hook.chmod(0o755)
-        with mock.patch("commands.host.push_retry_s", lambda clone: 0.1):
+        with mock.patch("commands.host.push_retry_s", lambda clone, control: 0.1):
             self.assertEqual(self.take(rid)[1]["result"], "error")
         hook.unlink()
         self.assertEqual(self.take(rid)[1]["result"], "pass")

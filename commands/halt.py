@@ -29,7 +29,7 @@ def main(argv: list[str]) -> int:
     host, code = H.opened(args.home, mapped=True)
     if host is None:
         return code
-    view = LedgerView(host.ledger.clone, ledger_branch=host.ledger.branch)
+    view = LedgerView(host.ledger.clone, ledger_branch=host.ledger.branch, control_branch=H.control_branch(args.home))
     readable = True
     try:
         view.refresh()

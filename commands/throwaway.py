@@ -12,6 +12,7 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from commands.host import owners  # noqa: E402
 from commands.clones import remove_tree  # noqa: E402
 from commands.probes import Run, run_tool  # noqa: E402
 from commands.toolchain import Fetch, download  # noqa: E402
@@ -54,6 +55,7 @@ def prove(run: Run, fetch: Callable[[Fetch, Path | None], bool], home: Path, fol
 
 
 def main(argv: list[str]) -> int:
+    owners("commands/throwaway.py")
     parser = argparse.ArgumentParser(prog="commands/throwaway.py")
     parser.add_argument("--home", required=True, type=Path)
     home, folder = parser.parse_args(argv).home, run_tool(["wslpath", "-u", _WHERE], _CALL_S)

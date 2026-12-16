@@ -20,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from commands.host import owners  # noqa: E402
 from commands.level import request  # noqa: E402
 from ledger.control import CEILING, MODE, ceiling_of, mode_of  # noqa: E402
 from owner.control import DONE, Control  # noqa: E402
@@ -30,6 +31,7 @@ def now() -> datetime:
 
 
 def main(argv: list[str]) -> int:
+    owners("owner/level.py")
     parser = argparse.ArgumentParser(prog="owner/level.py")
     parser.add_argument("words", nargs="+")
     parser.add_argument("--clone", type=Path, required=True)      # his clone of the documents

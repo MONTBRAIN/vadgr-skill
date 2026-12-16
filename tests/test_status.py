@@ -121,6 +121,11 @@ class ToldTests(unittest.TestCase):
         self.assertFalse([line for line in lines(view) if line.startswith("reports")])
         self.assertNotIn("last end", " ".join(named_thing(view, S.gather(view), "macos-01").lines))
 
+    def test_a_retired_host_says_so_on_its_line(self):
+        gone = record("vadgr-win-01", "retirement", 5, {"host": "vadgr-macos-01", "reason": "x", "by": "owner"})
+        line = next(one for one in lines(FakeView(records={"vadgr-win-01": [gone]})) if one.startswith("macos-01"))
+        self.assertIn("retired", line)
+
     def test_a_long_reason_is_cut_on_the_screen_and_whole_in_the_facts(self):
         rows = [self.told("vadgr-win-01", f"c{n}", 60, "y" * n, state="set") for n in (100, 101)]
         view = FakeView(records={"vadgr-win-01": rows})

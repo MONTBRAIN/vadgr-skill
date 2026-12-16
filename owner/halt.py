@@ -12,10 +12,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from commands.host import owners  # noqa: E402
 from owner.control import DONE, Control  # noqa: E402
 
 
 def main(argv: list[str]) -> int:
+    owners("owner/halt.py")
     parser = argparse.ArgumentParser(prog="owner/halt.py")
     parser.add_argument("reason", nargs="?")
     parser.add_argument("--clear", action="store_true")

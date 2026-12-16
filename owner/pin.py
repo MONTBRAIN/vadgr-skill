@@ -16,6 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from ledger.control import validate_pin  # noqa: E402
+from commands.host import owners  # noqa: E402
 from owner.control import DONE, REFUSED, Control  # noqa: E402
 
 PIN = "skill-pin"
@@ -35,6 +36,7 @@ def _json(text: str | None):
 
 
 def main(argv: list[str]) -> int:
+    owners("owner/pin.py")
     parser = argparse.ArgumentParser(prog="owner/pin.py")
     parser.add_argument("commit", type=_commit)
     parser.add_argument("--host")

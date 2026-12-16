@@ -62,12 +62,13 @@ def save(args: list[str], path: Path, timeout_s: float) -> Call:
         return run_tool(args, timeout_s, into=out)
 
 
-def run_tool(args: list[str], timeout_s: float, cwd: str | None = None, into: Any = None) -> Call:
+def run_tool(args: list[str], timeout_s: float, cwd: str | None = None, into: Any = None, env: dict | None = None) -> Call:
+    """`env` replaces the environment of this process, as a judge needs that of git."""
     # Resolved here because Windows starts a .cmd shim only by its full name.
     tool = shutil.which(args[0])
     if tool is None:
         return Call(None, "", f"{args[0]} is not installed")
-    env = {**os.environ, "GH_PROMPT_DISABLED": "1", "NO_COLOR": "1"}
+    env = {**(os.environ if env is None else env), "GH_PROMPT_DISABLED": "1", "NO_COLOR": "1"}
     # Files, not pipes: the answer is the tool's own exit, whatever a child it
     # left behind still holds open, and a long output never fills a pipe.
     try:

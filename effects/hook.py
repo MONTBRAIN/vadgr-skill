@@ -270,7 +270,8 @@ def settings(python: str, skill: Path, home: Path) -> dict[str, Any]:
                 {"type": "command", "command": f'"{python}" -B "{hook}"', "timeout": 30}]}],
                       "Stop": [{"hooks": [
                 {"type": "command", "command": f'"{python}" -B "{turn}" --home "{home.as_posix()}"', "timeout": 30}]}]},
-            "env": {"VADGR_HOME": home.as_posix()},
+            # The mark that the owner's commands refuse: see commands/host.py.
+            "env": {"VADGR_HOME": home.as_posix(), "VADGR_SESSION": "1"},
             "statusLine": {"type": "command", "command": f'"{python}" -B "{meter}" --home "{home.as_posix()}"'}}
 
 

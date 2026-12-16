@@ -349,7 +349,7 @@ class CommandTests(OutCase):
         broken = GitError(("show",), None, "no such ref")
         for why in (broken, OSError("torn")):
             with mock.patch("commands.gone.LedgerView.host_map", side_effect=why):
-                self.assertIsNone(gone.out_here(self.mine))
+                self.assertIsNone(gone.out_here(self.mine, "control"))
 
     def test_a_retired_host_may_still_be_stopped(self):
         self.retire()
