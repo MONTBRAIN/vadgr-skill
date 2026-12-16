@@ -399,11 +399,14 @@ class ReconcileTests(RunnerCase):
     def test_a_command_that_cannot_be_made_fails_and_does_not_hide_the_next(self):
         self.open_intent("thing", {"name": "a", "how": "do"})
         self.open_intent("thing", {"name": "b", "how": "do"})
-        got = self.runner(kinds=UNMADE).reconcile()
+        # A fixed clock: the wall clock of a WSL machine can step back between the two, and a step back
+        # is no reason to wait.
+        now = [1000.0]
+        got = self.runner(kinds=UNMADE, clock=lambda: now[0]).reconcile()
         self.assertEqual([g.state for g in got], ["failed", "done"])
         self.assertIn("no build of this hash", got[0].why)
         self.assertEqual(self.world.did(), ["b"])
-        self.assertEqual([g.state for g in self.runner(kinds=UNMADE).reconcile()], ["waiting"])
+        self.assertEqual([g.state for g in self.runner(kinds=UNMADE, clock=lambda: now[0]).reconcile()], ["waiting"])
 
     def test_oldest_first_and_one_failure_does_not_hide_the_next(self):
         self.open_intent("thing", {"name": "a", "how": "fail-before"})

@@ -21,7 +21,7 @@ from verify.cells import blob
 from verify.owners import PLACES, Owners, matches
 from verify.record import NotFetched
 from verify.workflow_yaml import Refused, load
-from verify.workflows import Rules, is_workflow, tree as workflow_tree, with_key
+from verify.workflows import Rules, fold, is_workflow, tree as workflow_tree, with_key
 
 ROOT = "root"
 _LINK, _SUBMODULE, EXECUTABLE = "120000", "160000", "100755"
@@ -691,7 +691,7 @@ class _Walk:
             runner_shell = (None if not isinstance(runs_on, str) or "${{" in runs_on
                             else "pwsh" if runs_on.startswith("windows-")
                             else "sh" if runs_on.startswith(("ubuntu-", "macos-")) else None)
-            ready = False
+            ready, checkouts = False, 0
             for number, s in enumerate(steps, start=1):
                 at = f"job {jid}: step {number}: "
                 if not isinstance(s, dict):
@@ -700,13 +700,19 @@ class _Walk:
                 self.env(path, s.get("env"), at)
                 uses = s.get("uses")
                 given = s.get("with") if isinstance(s.get("with"), dict) else {}
+                action = fold(uses.split("@")[0]).rstrip("/") if isinstance(uses, str) else None
+                if action == "actions/checkout":
+                    checkouts += 1
+                    overlay = _overlay(given, checkouts)
+                    if overlay is not None:
+                        self.refuse(path, f"{at}{overlay}")
                 if isinstance(uses, str):
                     if uses.startswith("./"):
                         self.refuse(path, f"{at}a local action, refused until a set one file needs one")
-                    elif uses.split("@")[0] == "actions/setup-python":
+                    elif action == "actions/setup-python":
                         version = with_key(given, "python-version")
                         ready = version is not None and given[version] == self.pin      # the last one decides
-                    elif uses.split("@")[0] == "actions/github-script" and with_key(given, "script") is not None:
+                    elif action == "actions/github-script" and with_key(given, "script") is not None:
                         self.refuse(path, f"{at}with.script: JavaScript that no rule parses")
                 folder = self.folder(path, s.get("working-directory", job_folder), at)
                 if folder is None:
@@ -1457,6 +1463,22 @@ class _Walk:
         if end != len(text):
             raise _Unfit(f"{text}: an item that is not one word")
         return word
+
+
+def _overlay(given: dict, number: int) -> str | None:
+    """A checkout that puts another commit's files where the walk read this commit's."""
+    if number > 1:
+        return "a second checkout in one job runs or writes another commit's files"
+    if with_key(given, "path") is not None:
+        return "with.path: a checkout into a folder of the walked tree"
+    repository, ref = with_key(given, "repository"), with_key(given, "ref")
+    named = None if repository is None else "".join(str(given[repository]).split())
+    this = named in (None, "${{github.repository}}")
+    if not this and "${{" in named:
+        return "with.repository: an expression other than ${{ github.repository }}, so the walk cannot tell which"
+    if this and ref is not None and "".join(str(given[ref]).split()) != "${{github.sha}}":
+        return "with.ref: another commit of this repository than the one walked"
+    return None
 
 
 def _qualify(node, aliases: dict) -> str | None:

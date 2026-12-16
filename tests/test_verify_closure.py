@@ -248,6 +248,42 @@ class RootTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
+    CHECKOUT = "      - uses: actions/checkout@x\n"
+
+    def checkout(self, **given):
+        lines = "".join(f"          {k}: {v}\n" for k, v in given.items())
+        return self.CHECKOUT + ("        with:\n" + lines if lines else "")
+
+    def test_a_checkout_that_overlays_the_walked_tree_is_refused(self):
+        for steps, why in ((self.checkout(ref="${{ github.head_ref }}"), "ref"),
+                           (self.checkout(ref="main", repository="${{ github.repository }}"), "ref"),
+                           (self.checkout(ref="main", repository="${{github.repository}}"), "ref"),
+                           (self.checkout(path="tools"), "path"),
+                           (self.checkout() + self.checkout(), "second"),
+                           (self.checkout() + self.checkout(repository="ORG/other", path="other"), "second"),
+                           (self.checkout(repository="ORG/other", path="other"), "path")):
+            with self.subTest(steps=steps):
+                self.assertIn(why, flow(steps)[1].get(WF, ""))
+        for steps in (self.checkout(), self.checkout(ref="${{ github.sha }}"), self.checkout(ref="${{github.sha}}"),
+                      self.checkout(repository="MONTBRAIN/vadgr-skill", ref="${{ needs.fetch.outputs.skill }}"),
+                      self.checkout(**{"fetch-depth": "0", "persist-credentials": "false"})):
+            with self.subTest(steps=steps):
+                self.assertEqual(flow(steps)[1], {})
+
+    def test_the_action_names_are_read_as_github_reads_them(self):
+        for steps, why in (("      - uses: Actions/Checkout@x\n        with:\n          path: tools\n", "path"),
+                           (self.checkout() + "      - uses: ACTIONS/checkout@x\n", "second"),
+                           (self.checkout() + "      - uses: actions/checkout/@x\n", "second"),
+                           ("      - uses: Actions/Github-Script@x\n        with:\n          script: x\n", "JavaScript")):
+            with self.subTest(steps=steps):
+                self.assertIn(why, flow(steps)[1].get(WF, ""))
+
+    def test_a_repository_named_by_another_expression_is_refused(self):
+        for named in ("${{ github.event.repository.full_name }}", "${{ GITHUB.REPOSITORY }}",
+                      "${{ github['repository'] }}", "${{ github.event.pull_request.head.repo.full_name }}"):
+            with self.subTest(named=named):
+                self.assertIn("with.repository", flow(self.checkout(repository=named))[1].get(WF, ""))
+
     def test_local_uses_refused(self):
         _, refused = flow("      - uses: ./tools/act\n", {"tools/act/action.yml": "runs:\n  using: composite\n"})
         self.assertIn("local", refused[WF])
