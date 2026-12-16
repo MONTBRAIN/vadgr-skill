@@ -188,11 +188,13 @@ def _patch(pull: Pull, name: str, item: str, order: list[Iteration], tags: list,
 
 
 def iteration(pull: Pull, kind: tuple, order: list[Iteration], tags: list, open_name: str | None,
-              waiting: list[int]) -> Finding | None:
+              waiting: list[int], unknown: str = "") -> Finding | None:
     """An item is of the open iteration, a patch by the rules above, and a design of a row of the
     plan. waiting are the merges of the repository that its highest release does not hold."""
     what, phase, number, item, _ = kind
     name = f"{phase}.{number}"
+    if unknown and what in ("item", "patch", "design"):
+        return Finding("iteration", "unread", unknown)       # the plan or the facts were not read
     if what == "item":
         if item == "design":
             return Finding("iteration", "refused", "an item named design: a design pull request is in the documents only")

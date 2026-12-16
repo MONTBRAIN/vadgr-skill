@@ -82,9 +82,9 @@ class Judge:
             # What was just closed is read before anybody is judged.
             records = [r for r in self._view.all_records() if r.host != me] + self._ledger.records(me)
         if now is not None and host_map is not None:
-            # A host that is not judged has no death to come back to.
+            # A host that is not judged has no death to come back to, and the conductor is alive while it judges.
             for kind in _DATED:
-                for host in sorted({str(r.body.get("host")) for r in records if r.kind == kind and not r.opaque} - {*hosts, me}):
+                for host in sorted({str(r.body.get("host")) for r in records if r.kind == kind and not r.opaque} - set(hosts)):
                     self._say(kind, host, newest(records, kind, host), False, now)
         self.hiding, self.verdicts = [], {}
         self.unreadable = sorted({r.host for r in records if r.opaque and r.kind in ("obligation", "request")} - {None})

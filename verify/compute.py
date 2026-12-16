@@ -41,7 +41,7 @@ from verify.facts import Facts
 from verify.mode import modes as mode_table, open_iteration, read_facts
 from verify.pulls import Pull, considered, evidence_commit, folder, kind, unreleased
 from verify.record import Record, read
-from verify.records import current, is_host_id, newest, parse_lines
+from verify.records import SCHEMA, current, is_host_id, newest, parse_lines
 from verify.replay import Replay, history, listing, manifest, rows
 
 CONSTANTS, HOSTS, SETTINGS = "constants.json", "hosts.json", "authority/settings.json"
@@ -151,7 +151,13 @@ def _ledger(record: Record, docs: str) -> list:
     for path in sorted(files, key=_byte_order):
         parts = path.split("/")
         if len(parts) == 3 and parts[0] == "hosts" and is_host_id(parts[1]) and parts[2] == "records.jsonl":
-            found += parse_lines(bytes_of(files, path).decode("utf-8"))
+            # A line torn inside a character is skipped, as the hosts skip it.
+            found += parse_lines(bytes_of(files, path).decode("utf-8", "replace"))
+    newer = next((r for r in found if r.opaque and type(r.schema) is int and r.schema > SCHEMA), None)
+    if newer is not None:
+        # Skipped, an older record of the item or the brake would decide: the job is behind the hosts.
+        raise ValueError(f"the ledger holds a record of schema {newer.schema}, newer than this job's {SCHEMA}: "
+                         "the pinned skill of the jobs is behind the hosts")
     return found
 
 
@@ -410,7 +416,7 @@ class _Reader:
         if what in ("item", "patch", "design"):
             tags = [t.get("name") for t in listed(self.get, f"repos/{full}/tags?")] if what == "patch" else []
             add(checks.iteration(p, k, self.modes.order, tags, self.modes.open_name,
-                                 self.waiting(full, highest(tags)) if what == "patch" else []))
+                                 self.waiting(full, highest(tags)) if what == "patch" else [], unknown=self.modes.why))
         if what in ("item", "patch", "evidence"):
             items = checks.item_gates(p, k, run.records, head, rows(run.record, full, p.head) if what != "evidence" else [],
                                       run.hosts, committed, run.settings["products"])

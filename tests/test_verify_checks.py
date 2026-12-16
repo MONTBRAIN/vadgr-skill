@@ -508,6 +508,13 @@ class IterationTests(unittest.TestCase):
         self.assertIsNone(self.it("vadgr/4.1/design", role="docs", repo=DOCS))
         self.assertEqual(self.it("vadgr/4.9/design", role="docs", repo=DOCS).kind, "refused")
 
+    def test_when_the_modes_cannot_be_computed_the_iteration_is_unread(self):
+        for ref, role, repo in (("vadgr/4.2/x", "product", PRODUCT), ("vadgr/4.2/design", "docs", DOCS)):
+            p = pull(ref, repo=repo)
+            got = iteration(p, kind(p, role), [], [], None, [], unknown="no mode can be computed")
+            self.assertEqual((got.gate, got.kind), ("iteration", "unread"), ref)
+        self.assertEqual(self.it("vadgr/4.2/x", open_name=None).kind, "refused")
+
     def test_other_kinds_have_no_iteration_gate(self):
         self.assertIsNone(self.it("vadgr/4.9/x", role="docs", repo=DOCS))
         self.assertIsNone(self.it("host-01/x"))
