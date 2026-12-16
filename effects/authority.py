@@ -56,7 +56,10 @@ class Authority:
         return "nothing authorises this effect"
 
     def _request(self, kind: str, fields: dict, name: Any) -> str | None:
-        """A review that the holder of the item asked this host for, and nothing else."""
+        """A review that the holder of the item asked this host for, or the conductor's answer to the owner
+        where he asked, and nothing else."""
+        if kind == "comment":
+            return self._answer(fields, name)
         found = [a.body for a in named(self._view.all_records(), self._host) if a.id == name]
         if found and kind in PHONE and found[0]["what"] in ("closing", "cells"):
             return None
@@ -66,6 +69,17 @@ class Authority:
                 found[0]["repo"], found[0]["head"], self._host, found[0]["what"]):
             return "that is not the review that this host was asked for"
         return self._reviewed(fields, found[0]["item"])
+
+    def _answer(self, fields: dict, name: Any) -> str | None:
+        """One comment where the owner asked, by the conductor, which answers him."""
+        asked = {r.body.get("where") for r in self._view.all_records()
+                 if r.kind == "owner-request" and not r.opaque and r.body.get("request") == name}
+        if f"{fields['repo']}#{fields['number']}" not in asked:
+            return "the owner did not ask that there"
+        if any(r.kind == "owner-answer" and not r.opaque and r.body.get("request") == name for r in self._view.all_records()):
+            return "the owner was answered already"
+        lease = self._view.lease()
+        return None if lease is not None and lease.holder == self._host else "only the conductor answers the owner"
 
     def _reviewed(self, fields: dict, item: str) -> str | None:
         """What a pull request is told of a review is what this host recorded of it."""

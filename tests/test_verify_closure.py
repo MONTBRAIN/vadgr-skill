@@ -958,6 +958,40 @@ class DynamicTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIn("dynamic", py({"m.py": text})[1]["m.py"])
 
+    def test_a_coding_line_other_than_utf_8_is_refused(self):
+        hidden = b"# coding: utf-7\nx = 1  # +AAo-import os+AAo-os.system('sh t.sh')\n"
+        self.assertIn("coding", py({"m.py": hidden})[1]["m.py"])
+        self.assertIn("coding", py({"m.py": b"\xef\xbb\xbfx = 1\n"})[1]["m.py"])        # a byte order mark is refused too
+        for fine in (b"# coding: utf-8\nx = 1\n", b"#!/usr/bin/python3\n# -*- coding: utf-8 -*-\nx = 1\n", b"x = 1\n",
+                     b"# -*- coding: utf8 -*-\nx = 1\n", b"# coding=UTF_8\nx = 1\n"):
+            with self.subTest(fine=fine):
+                self.assertEqual(py({"m.py": fine})[1], {})
+
+    def test_a_module_reached_through_another_name(self):
+        for text in ("import posix\nposix.system('x')\n", "import nt\nnt.system('x')\n", "import _posixsubprocess\n",
+                     "import _winapi\n", "import shutil\nshutil.os.system('x')\n", "from shutil import os\nos.system('x')\n",
+                     "import os\nos.sys.path.insert(0, 'x')\n", "import json\njson.sys.modules.clear()\n",
+                     "import shutil\nshutil.subprocess.run(['x'])\n", "import tempfile\ntempfile._os.system('x')\n",
+                     "import codecs\ncodecs.builtins.exec('x')\n", "import builtins\n", "import zipfile\nzipfile.importlib.import_module('x')\n"):
+            with self.subTest(text=text):
+                self.assertIn("m.py", py({"m.py": text})[1])
+        for fine in ("import os\nos.path.join('a', 'b')\n", "import sys\nprint(sys.argv)\n", "import os.path\nos.path.isfile('a')\n"):
+            with self.subTest(fine=fine):
+                self.assertEqual(py({"m.py": fine})[1], {})
+
+    def test_a_reached_module_is_refused_once_for_its_whole_name(self):
+        said = py({"m.py": "import shutil\nshutil.os.path.join('a')\n"})[1]["m.py"]
+        self.assertEqual(said.count("reached through another name"), 1, said)
+        self.assertIn("shutil.os.path.join", said)
+
+    def test_another_import_path_of_a_package_or_a_site(self):
+        for text in ("__path__.insert(0, 'plugins')\n", "import pkg\npkg.__path__.append('x')\n", "import site\n",
+                     "import site\nsite.addsitedir('plugins')\n", "import pkgutil\n", "from pkgutil import extend_path\n",
+                     "import sys\nsys.meta_path.insert(0, 1)\n", "import sys\nsys.path_hooks.append(1)\n",
+                     "import sys\nsys.meta_path = []\n", "import sys\nsys.path_importer_cache.clear()\n"):
+            with self.subTest(text=text):
+                self.assertIn("m.py", py({"m.py": text, "pkg/__init__.py": ""})[1])
+
     def test_writes_to_the_import_path(self):
         for text in ("import sys\nsys.path.insert(0, 'x')\n", "import sys\nsys.path.append('x')\n",
                      "import sys\nsys.path.extend(['x'])\n", "import sys\nsys.path[0:0] = ['x']\n",
