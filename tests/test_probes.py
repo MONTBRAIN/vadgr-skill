@@ -78,6 +78,7 @@ class RunToolTests(unittest.TestCase):
 
     def test_a_grandchild_left_behind_by_a_finished_call_is_ended(self):
         marker = Path(tempfile.mkdtemp(prefix="vadgr-probe-")) / "late"
+        self.addCleanup(__import__("shutil").rmtree, marker.parent, True)
         grandchild = f"import time, pathlib; time.sleep(3); pathlib.Path({str(marker)!r}).write_text('x')"
         child = (f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {grandchild!r}], "
                  "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); print('done')")
@@ -89,6 +90,7 @@ class RunToolTests(unittest.TestCase):
     def test_a_call_made_alone_leaves_what_it_started_running(self):
         # The agent's background service, started by the first call that needs it, outlives the call.
         marker = Path(tempfile.mkdtemp(prefix="vadgr-probe-")) / "late"
+        self.addCleanup(__import__("shutil").rmtree, marker.parent, True)
         grandchild = f"import time, pathlib; time.sleep(3); pathlib.Path({str(marker)!r}).write_text('x')"
         child = (f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {grandchild!r}], "
                  "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); print('done')")
@@ -99,6 +101,7 @@ class RunToolTests(unittest.TestCase):
 
     def test_a_call_made_alone_is_still_bounded_and_ends(self):
         marker = Path(tempfile.mkdtemp(prefix="vadgr-probe-")) / "late"
+        self.addCleanup(__import__("shutil").rmtree, marker.parent, True)
         began = time.monotonic()
         call = P.run_tool([sys.executable, "-c", f"import time, pathlib; time.sleep(3); pathlib.Path({str(marker)!r}).write_text('x')"],
                           1, alone=True)
@@ -109,6 +112,7 @@ class RunToolTests(unittest.TestCase):
 
     def test_a_call_made_alone_runs_the_tool_once(self):
         tally = Path(tempfile.mkdtemp(prefix="vadgr-probe-")) / "tally"
+        self.addCleanup(__import__("shutil").rmtree, tally.parent, True)
         call = P.run_tool([sys.executable, "-c", f"open({str(tally)!r}, 'a').write('x')"], 30, alone=True)
         self.assertEqual(call.code, 0)
         time.sleep(2)

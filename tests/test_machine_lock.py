@@ -26,6 +26,7 @@ def holder(name: str) -> Holder:
 class LockCase(unittest.TestCase):
     def setUp(self) -> None:
         self.home = Path(tempfile.mkdtemp(prefix="vadgr-lock-"))
+        self.addCleanup(__import__("shutil").rmtree, self.home, True)
         self.procs = []
 
     def tearDown(self) -> None:

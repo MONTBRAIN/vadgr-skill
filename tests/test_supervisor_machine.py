@@ -25,6 +25,7 @@ class BootTests(unittest.TestCase):
 
     def test_the_source_of_each_platform(self):
         d = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, d, True)
         f = d / "boot_id"
         f.write_text("abc-1" + chr(10), encoding="utf-8")
         for platform in ("linux", "wsl"):
@@ -134,6 +135,7 @@ class ProcessTests(unittest.TestCase):
     @unittest.skipUnless(PLATFORM in ("linux", "wsl"), "the kernel's own file")
     def test_a_program_name_with_spaces_and_brackets_is_read(self):
         d = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, d, True)  # after the process below ends: cleanups run last first
         target = d / "a) b (c"
         target.symlink_to(sys.executable)
         p = subprocess.Popen([str(target), "-c", "import time; time.sleep(60)"])

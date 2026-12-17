@@ -116,7 +116,9 @@ class NothingLeftTests(RemoteCase):
         self.assertEqual(list(folder.iterdir()), [])
 
     def test_a_folder_that_cannot_be_deleted_stops_no_beat(self):
-        with mock.patch("commands.clones.remove_tree", side_effect=OSError("in use")):
+        # The folder that is not deleted lands in the test's own, which is.
+        with mock.patch("commands.clones.remove_tree", side_effect=OSError("in use")), \
+                mock.patch.object(tempfile, "tempdir", str(self.tmp)):
             self.assertIsNone(R.heartbeat(self.remote_url, "vadgr-win-01", "waiting", "setup"))
 
 
