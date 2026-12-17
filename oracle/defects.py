@@ -50,7 +50,8 @@ def defects(found: list[Signal]) -> list[Defect]:
     out = []
     for chain in sorted(chains, key=lambda c: (_first(c).at or "", _first(c).source)):
         first = _first(chain)
-        minors = [s.minor for s in chain if s.minor]
+        # A revert's newest release that shipped the defect too: its patch can only be on the newest line.
+        minors = [m for s in chain for m in (s.minor, s.newest) if m]
         own = {c for s in chain for c in _own(s)}
         fits = [p for p in patches if p.repo == first.repo and p.at is not None and p.at > (first.at or "")
                 and (_above(p, minors) or own & p.commits)]

@@ -49,6 +49,12 @@ class DefectTests(unittest.TestCase):
         (only,) = defects([one, two, gate])
         self.assertEqual((only.key, only.minors), ("revert:c1:r1", ("0.7.8", "0.8.0", "0.8.1")))
 
+    def test_its_minors_hold_the_newest_release_that_shipped_it(self):
+        late = Signal("revert", "vadgr", "0.7.8", "2027-01-02T00:00:00Z", frozenset({"c1", "r1"}), 1, "revert:c1", "0.8.0")
+        patch = sig("patch", "0.8.1", "2027-01-03T00:00:00Z", {"x"}, "patch:v0.8.1")
+        (one,) = defects([late, patch])
+        self.assertEqual((one.minors, "patch" in one.kinds), (("0.7.8", "0.8.0"), True))
+
     def test_a_revert_of_a_revert_joins_it(self):
         again = sig("revert", "0.7.8", "2027-01-04T00:00:00Z", {"c9", "c1"}, "revert:c9")
         self.assertEqual([d.key for d in defects([REVERT, again])], ["revert:c1"])
