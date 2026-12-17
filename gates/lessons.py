@@ -34,8 +34,10 @@ _MOST, _TIMEOUT_S = 2000, 600
 
 
 def still_open(records: list[Record]) -> list[dict]:
-    closed = {r.body.get("lesson") for r in records if r.kind == "encoding" and not r.opaque}
-    return [r.body for r in records if r.kind == "lesson" and not r.opaque and r.body.get("lesson") not in closed]
+    # A name that is no text closes nothing and is not closed: it stays open, where the owner sees it.
+    closed = {r.body.get("lesson") for r in records if r.kind == "encoding" and not r.opaque and isinstance(r.body.get("lesson"), str)}
+    return [r.body for r in records if r.kind == "lesson" and not r.opaque
+            and not (isinstance(r.body.get("lesson"), str) and r.body["lesson"] in closed)]
 
 
 def add(desk: Desk, observation: str) -> dict:

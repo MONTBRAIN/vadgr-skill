@@ -35,7 +35,7 @@ from gates.mode import listed, settings_of  # noqa: E402
 from ledger import gitcmd  # noqa: E402
 from ledger import lease as L  # noqa: E402
 from ledger.records import Record  # noqa: E402
-from ledger.store import Ledger, LedgerUnreachable  # noqa: E402
+from ledger.store import Ledger, LedgerUnreachable, PushOutcome  # noqa: E402
 from supervisor.config import read_config  # noqa: E402
 from supervisor.cycle import SAME  # noqa: E402
 from supervisor.tokens import main_problem  # noqa: E402
@@ -109,7 +109,10 @@ class Relay:
                 return SAME
             found, read = self.found()
             for kind, body in found:
-                L.conductor_record(self._ledger, kind, body)
+                outcome = L.conductor_record(self._ledger, kind, body)
+                if outcome is not PushOutcome.PUSHED:
+                    # Each record that waits costs a retry window; what is in the clone is not written twice.
+                    return f"the owner's requests wait: the ledger push is {outcome.value}"
             if read is None:
                 return "the merged pull requests are not read: GitHub gives no time"
             self._read = read                 # only now: what was not written is read again
