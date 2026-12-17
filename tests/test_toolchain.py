@@ -166,7 +166,10 @@ class HomeTests(unittest.TestCase):
         home = Path(tempfile.mkdtemp(prefix="vadgr-sdk-"))
         self.addCleanup(__import__("shutil").rmtree, home, True)
         def left():
-            return [m for m in T.missing(run_tool, "windows" if os.name == "nt" else "linux", 6, home) if m.tool == "android licences"]
+            # Only git runs, which reads the licence file; no other tool of this machine is run.
+            def only_git(args, timeout):
+                return run_tool(args, timeout) if args[0] == "git" else Call(1, "", "")
+            return [m for m in T.missing(only_git, "windows" if os.name == "nt" else "linux", 6, home) if m.tool == "android licences"]
         (one,) = left()
         self.assertIn("not accepted", one.why)
         self.assertIn(f"--sdk_root={home.as_posix()}/tools/android-sdk", one.commands[0])

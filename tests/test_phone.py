@@ -196,7 +196,7 @@ class ForcedTests(ArbiterCase):
     def forced(self, asked, *argv):
         out = io.StringIO()
         with mock.patch.dict("os.environ", {"SSH_ORIGINAL_COMMAND": asked}), contextlib.redirect_stdout(out), \
-                contextlib.redirect_stderr(io.StringIO()), mock.patch.object(arbiter, "Arbiter", lambda home: Arbiter(home, boot=lambda: "b")):
+                contextlib.redirect_stderr(io.StringIO()), mock.patch.object(arbiter, "Arbiter", lambda home: Arbiter(home, boot=lambda: "b", run=self.run_tool)):
             try:
                 code = arbiter.main(list(argv))
             except SystemExit as exc:
@@ -317,6 +317,11 @@ class UseCase(TokenCase):
         listed = mock.patch.object(arbiter, "device", lambda run: ("p", ""))
         listed.start()
         self.addCleanup(listed.stop)
+        # Nor does any test run the adb of this PC: a real one starts a server that outlives the test.
+        self.ran = []
+        local = mock.patch.object(arbiter, "run_tool", lambda args, timeout: self.ran.append(args) or Call(0, "", ""))
+        local.start()
+        self.addCleanup(local.stop)
 
     def run_tool(self, args, timeout):
         self.sent.append(args)
@@ -519,6 +524,7 @@ class UseTests(UseCase):
                 close_handle(handle, PLATFORM)
             self.assertEqual(notes(self.home), ["c" * 32])
             self.assertEqual(self.call("adb", "-s", "p", "shell", "pm", "path", "x")[1]["state"], "ran")
+        self.assertEqual(self.ran, [["adb", "-s", "p", "shell", "pm", "path", "x"]])
 
     def test_the_main_session_serves_the_child_that_holds_among_several_that_ask(self):
         self.bridge("m1")
