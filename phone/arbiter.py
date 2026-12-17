@@ -59,10 +59,10 @@ def _ports(rest: list[str]) -> bool:
 
 class Arbiter:
     def __init__(self, home: Path, *, boot: Callable[[], str | None] | None = None, monotonic: Callable[[], float] = time.monotonic,
-                 stale_s: float = 1200, run=run_tool):
+                 stale_s: float = 1200, run=None):
         self._home, self._state, self._platform = Path(home), State(home), host_platform()
         self._boot = boot or (lambda: machine.boot_id(self._platform))
-        self._monotonic, self.stale_s, self._run = monotonic, stale_s, run
+        self._monotonic, self.stale_s, self._run = monotonic, stale_s, run or run_tool
 
     def holder(self) -> dict | None:
         """None when it is free. One that cannot be read holds it."""
