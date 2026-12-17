@@ -435,13 +435,6 @@ class MachineTests(unittest.TestCase):
         self.assertEqual(len(reasons), 2)
         self.assertTrue(any("not in the stored logins" in r for r in reasons))
 
-    def test_the_stored_logins_are_read_without_a_token_in_the_environment(self):
-        github = FakeGitHub()
-        with mock.patch.dict(os.environ, {"GH_TOKEN": "x", "GITHUB_TOKEN": "y"}):
-            P.check_owner_credentials(github, self.user, "linux", BOT)
-        self.assertIsNotNone(github.auth_env)
-        self.assertFalse({"GH_TOKEN", "GITHUB_TOKEN"} & set(github.auth_env))
-
     def test_an_unreadable_login_list_refuses(self):
         for call in (Call(None, "", "absent"), Call(0, "x", ""), Call(0, "[]", ""), Call(0, '{"hosts": 3}', ""),
                      Call(0, '{"hosts": {"github.com": [{"login": 3}]}}', ""), Call(1, "{}", ""),

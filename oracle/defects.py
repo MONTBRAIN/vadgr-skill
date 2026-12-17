@@ -30,10 +30,20 @@ def _above(patch: Signal, minors: list[str]) -> bool:
     return mine is not None and any((n := number(m)) is not None and n[:2] == mine[:2] and n[2] < mine[2] for m in minors)
 
 
+def _own(s: Signal) -> set[str]:
+    """The revert commit of a revert: its source is revert:<commit>, or revert:<commit>:<reverted>."""
+    return {s.source.split(":")[1]} if s.kind == "revert" else set()
+
+
+def _joined(a: Signal, b: Signal) -> bool:
+    """A shared commit, other than the one revert commit of both: one commit that reverts two is two."""
+    return bool((a.commits & b.commits) - (_own(a) & _own(b)))
+
+
 def defects(found: list[Signal]) -> list[Defect]:
     chains: list[list[Signal]] = []
     for one in sorted((s for s in found if s.kind != "patch"), key=lambda s: (s.at or "", s.source)):
-        same = [c for c in chains if c[0].repo == one.repo and any(s.commits & one.commits for s in c)]
+        same = [c for c in chains if c[0].repo == one.repo and any(_joined(s, one) for s in c)]
         chains = [c for c in chains if c not in same] + [[s for c in same for s in c] + [one]]
     patches = sorted((s for s in found if s.kind == "patch"), key=lambda s: number(s.minor) or (0, 0, 0))
     taken: set[tuple[str, str]] = set()
@@ -41,7 +51,7 @@ def defects(found: list[Signal]) -> list[Defect]:
     for chain in sorted(chains, key=lambda c: (_first(c).at or "", _first(c).source)):
         first = _first(chain)
         minors = [s.minor for s in chain if s.minor]
-        own = {s.source[len("revert:"):] for s in chain if s.kind == "revert"}
+        own = {c for s in chain for c in _own(s)}
         fits = [p for p in patches if p.repo == first.repo and p.at is not None and p.at > (first.at or "")
                 and (_above(p, minors) or own & p.commits)]
         chosen = fits[0] if fits else None

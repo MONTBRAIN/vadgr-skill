@@ -31,6 +31,28 @@ class DefectTests(unittest.TestCase):
         other = sig("revert", "0.7.8", "2027-01-02T01:00:00Z", {"c2", "r2"}, "revert:c2")
         self.assertEqual(len(defects([REVERT, other])), 2)
 
+    def test_one_commit_that_reverts_two_is_two_and_its_patch_is_taken_by_both(self):
+        one = sig("revert", "0.7.8", "2027-01-02T00:00:00Z", {"c1", "r1"}, "revert:c1:r1")
+        two = sig("revert", "0.8.0", "2027-01-02T00:00:00Z", {"c1", "r2"}, "revert:c1:r2")
+        patch = sig("patch", "0.8.1", "2027-01-03T00:00:00Z", {"c1"}, "patch:v0.8.1")
+        found = defects([one, two, patch])
+        self.assertEqual([(d.key, d.minors, d.weight) for d in found],
+                         [("revert:c1:r1", ("0.7.8",), 1), ("revert:c1:r2", ("0.8.0",), 1)])
+        self.assertTrue(all("patch" in d.kinds for d in found))
+
+    def test_another_signal_on_the_revert_commit_joins_its_two_signals(self):
+        # A failed gate on that commit, or a quiet fix that it is, holds it as a commit of its own:
+        # one defect, as before the split, and never fewer.
+        one = sig("revert", "0.7.8", "2027-01-02T00:00:00Z", {"c1", "r1"}, "revert:c1:r1")
+        two = sig("revert", "0.8.0", "2027-01-02T00:00:00Z", {"c1", "r2"}, "revert:c1:r2")
+        gate = sig("failed-gate", "0.8.1", "2027-01-02T01:00:00Z", {"c1"}, "failed-gate:7")
+        (only,) = defects([one, two, gate])
+        self.assertEqual((only.key, only.minors), ("revert:c1:r1", ("0.7.8", "0.8.0", "0.8.1")))
+
+    def test_a_revert_of_a_revert_joins_it(self):
+        again = sig("revert", "0.7.8", "2027-01-04T00:00:00Z", {"c9", "c1"}, "revert:c9")
+        self.assertEqual([d.key for d in defects([REVERT, again])], ["revert:c1"])
+
     def test_one_patch_of_two_chains_leaves_two(self):
         other = sig("revert", "0.7.8", "2027-01-02T01:00:00Z", {"c2", "r2"}, "revert:c2")
         patch = sig("patch", "0.7.9", "2027-01-03T00:00:00Z", {"c1", "c2"}, "patch:v0.7.9")

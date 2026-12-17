@@ -9,6 +9,7 @@ import shutil
 import sys
 from pathlib import Path
 from typing import Callable
+import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape
 
 from commands import probes
@@ -105,6 +106,10 @@ def first_pair(store: PairStore, clone: SkillClone, pin: str | None, records: li
     if why is None and pairs.installed is None:
         store.install(commit)
     return why
+
+
+_TASK_NS = "http://schemas.microsoft.com/windows/2004/02/mit/task"
+_ANOTHER = "the revival unit runs another home; give setup the home that it runs"
 
 
 def task_xml(*, user: str, command: str, arguments: str, cadence_s: int, parallel: bool) -> str:
@@ -236,9 +241,36 @@ WantedBy=graphical-session.target
 
     # -- what is asked of it ---------------------------------------------------------
 
+    def _runs_home(self) -> bool | None:
+        """Whether the unit that is installed runs this home; None when none is. The task's name is the
+        host's and the other units' are the account's, so a second home would take the unit over, and
+        the supervisor of the first goes on until a reboot: two for one host."""
+        if self.platform in ("windows", "wsl"):
+            call = self._run([self._schtasks, "/Query", "/TN", self._task, "/XML"], _TIMEOUT_S)
+            if call.code != 0:
+                return None
+            try:
+                arguments = ET.fromstring(call.out.lstrip("\ufeff").strip()).findtext(f".//{{{_TASK_NS}}}Arguments") or ""
+            except ET.ParseError:
+                return False
+            if self.platform == "wsl":
+                return f'--home "{self.home.as_posix()}"' in arguments
+            return f'--home "{self.home}"'.lower() in arguments.lower()        # a Windows path has no case
+        try:
+            if self.platform == "linux":
+                text = (self._user_home / ".config" / "systemd" / "user" / f"{_NAME}.service").read_text(encoding="utf-8")
+                return f'--home "{self.home.as_posix()}"' in text
+            return plistlib.loads(self._plist.read_bytes())["ProgramArguments"][-2:] == ["--home", str(self.home)]
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, KeyError, TypeError, plistlib.InvalidFileException):
+            return False
+
     def install(self) -> str | None:
         if '"' in str(self.home) or '"' in self._python:
             return "a path with a quotation mark cannot be given to the system"
+        if self._runs_home() is False:
+            return _ANOTHER
         make: Callable[[], str | None] = {"windows": self._create_task, "wsl": self._create_task,
                                           "linux": self._create_systemd, "macos": self._create_agent}[self.platform]
         try:
@@ -253,7 +285,9 @@ WantedBy=graphical-session.target
                            "wsl": (self._schtasks, "/Query", "/TN", self._task, "/XML"),
                            "linux": ("systemctl", "--user", "is-enabled", f"{_NAME}.timer"),
                            "macos": ("launchctl", "print", f"{self._domain()}/{_LABEL}")}[self.platform])
-        return None if why is None else f"the revival unit is not there: {why}"
+        if why is not None:
+            return f"the revival unit is not there: {why}"
+        return _ANOTHER if self._runs_home() is False else None
 
     def remove(self) -> str | None:
         if self.platform in ("windows", "wsl"):

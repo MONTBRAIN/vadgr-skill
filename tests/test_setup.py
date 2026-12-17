@@ -38,6 +38,7 @@ class SetupCase(ControlCase):
         if not clone.exists():
             self.any_clone("skill")
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch.dict(os.environ), \
                 mock.patch.object(setup, "host_platform", lambda: platform), \
                 mock.patch("commands.machine_lock.host_platform", lambda: LOCK_PLATFORM), \
                 mock.patch.object(setup, "os_hostname", lambda p: hostname), \
@@ -52,6 +53,28 @@ class SetupCase(ControlCase):
 
 
 class SetupTests(SetupCase):
+    def test_the_ledger_has_no_folder_of_the_account(self):
+        told = setup._told(setup.Result(4, "shelf", "blocked", [f"others can read the files; run: chmod o-rwx {self.user.as_posix()}",
+                                                               f"{self.user / 'vadgr'} cannot be read"]), self.user)
+        self.assertEqual(told["reasons"], ["others can read the files; run: chmod o-rwx ~", f"~{os.sep}vadgr cannot be read"])
+        self.assertEqual((told["step"], told["state"]), (4, "blocked"))
+
+    def test_every_check_reads_the_login_that_a_reboot_keeps(self):
+        # A token in the environment is not what a supervisor that a reboot starts has.
+        self.protect()
+        seen, real = [], self.github
+
+        def run(args, timeout_s, cwd=None, env=None):
+            if args[0] == "gh":
+                given = env if env is not None else os.environ
+                seen.append((given.get("GH_TOKEN"), given.get("GITHUB_TOKEN")))
+            return real(args, timeout_s, cwd, env)
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "t", "GITHUB_TOKEN": "u"}):
+            self.github = run
+            self.run_setup()
+        self.assertTrue(seen)
+        self.assertEqual(set(seen), {(None, None)})
+
     def test_a_protected_machine_passes_both_steps(self):
         self.protect()
         code, out = self.run_setup()

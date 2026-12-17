@@ -383,6 +383,17 @@ class RefusalTests(StepsCase):
         self.assertIn("node", records[2]["body"]["reason"])
         self.assertIn("winget install", json.dumps(records[1]))
 
+    def test_the_ledger_has_no_folder_of_the_account(self):
+        # On Linux and macOS the account's folder names the account, and GitHub keeps the record.
+        folder = self.user / "x"
+        missing = [Missing("x", f"{folder} cannot be read", [["fix", folder.as_posix()]], False, False)]
+        with mock.patch.object(setup.toolchain, "ensure", lambda run, platform, step, *rest: missing if step == 4 else []):
+            self.run_setup(elevated=False)
+        self.assertIn(str(folder), self.reasons(4)[0])
+        steps = json.dumps(self.record()[1])
+        self.assertNotIn(self.user.name, steps)
+        self.assertIn("~", steps)
+
     def test_the_command_to_type_is_quoted(self):
         self.machine.machine = Machine(absent=["c compiler"])
         self.run_setup(elevated=False)

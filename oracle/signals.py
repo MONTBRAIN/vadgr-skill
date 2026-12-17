@@ -320,8 +320,10 @@ def reverts(repo: Repo, line: Line, times, pulls: Pulls) -> list[Signal]:
         at = times.commit(c)
         if at < START:
             continue
-        minors = sorted((m for m in (line.minor_of(r) for r in targets) if m), key=number)
-        found.append(Signal("revert", repo.name, minors[0] if minors else "", at, frozenset({c, *targets}), 1, f"revert:{c}"))
+        # One for each reverted commit: one commit that reverts two weighs what two reverts weigh.
+        for r in sorted(targets):
+            source = f"revert:{c}" if len(targets) == 1 else f"revert:{c}:{r}"
+            found.append(Signal("revert", repo.name, line.minor_of(r), at, frozenset({c, r}), 1, source))
     return found
 
 
