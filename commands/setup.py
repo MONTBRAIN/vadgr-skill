@@ -176,7 +176,7 @@ def _is_retired(context: Context) -> bool:
 def _register(context: Context) -> Result:
     if _is_retired(context):
         (context.home / ENABLED_FILE).unlink(missing_ok=True)     # that admission is over: the test runs again
-    steps = [_plain(r) for r in context.results]
+    steps = [_told(r, user_home()) for r in context.results]
     waits = [r for r in context.results if r.state == BLOCKED]
     if (context.home / ENABLED_FILE).exists():
         state, reason = "admitted", ""
@@ -252,6 +252,16 @@ def _plain(result: Result) -> dict:
     return {k: v for k, v in asdict(result).items() if k != "code"}
 
 
+def _told(result: Result, home: Path) -> dict:
+    """What the ledger is told of a step: each reason with the account's folder, which names the
+    account, as ~. logs/setup.json on this host keeps it as it is."""
+    def plain(reason: str) -> str:
+        for named in (str(home), home.as_posix()):
+            reason = reason.replace(named, "~")
+        return reason
+    return {**_plain(result), "reasons": [plain(r) for r in result.reasons]}
+
+
 def _log(context: Context, results: list[Result]) -> None:
     path = context.home / "logs" / "setup.json"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -281,6 +291,10 @@ def _said(results: list[Result]) -> int:
 
 
 def main(argv: list[str]) -> int:
+    # Every check, the expiry date and the supervisor that setup starts then use the login that a
+    # reboot keeps, and not a token that the session which runs setup was given.
+    for name in ("GH_TOKEN", "GITHUB_TOKEN"):
+        os.environ.pop(name, None)
     owners("/vadgr setup")
     parser = argparse.ArgumentParser(prog="/vadgr setup")
     parser.add_argument("--home", required=True, type=Path)

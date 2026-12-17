@@ -283,6 +283,18 @@ class RevertTests(CloneCase):
         found = S.reverts(self.c.repo(), self.line(), FixedTimes(), FakePulls())
         self.assertEqual([(s.source, s.minor, s.weight) for s in found], [(f"revert:{full}", "0.7.8", 1), (f"revert:{short}", "0.7.8", 1)])
 
+    def test_one_commit_that_reverts_two_is_one_signal_for_each_with_its_own_minor(self):
+        # One squash of two reverts would else weigh what one revert weighs, and name the lower minor only.
+        a = self.c.commit({"src/a.rs": "1"})
+        self.c.tag("v0.7.8")
+        b = self.c.commit({"src/b.rs": "1"})
+        self.c.tag("v0.8.0")
+        both = self.c.commit({"src/a.rs": "0", "src/b.rs": "0"}, f"Revert two\n\nThis reverts commit {a}.\nThis reverts commit {b}.")
+        found = S.reverts(self.c.repo(), self.line(), FixedTimes(), FakePulls())
+        self.assertEqual(sorted((s.source, s.minor, s.commits, s.weight) for s in found),
+                         sorted([(f"revert:{both}:{a}", "0.7.8", frozenset({both, a}), 1),
+                                 (f"revert:{both}:{b}", "0.8.0", frozenset({both, b}), 1)]))
+
     def test_one_inside_a_merge_commit_counts_for_the_line_commit(self):
         bad = self.c.commit({"src/a.rs": "1"})
         git(self.c.path, "checkout", "-q", "-b", "side")

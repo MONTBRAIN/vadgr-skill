@@ -23,7 +23,7 @@ class Machine:
     """The calls that the units make, with what they change."""
 
     def __init__(self):
-        self.calls, self.fail, self.xml, self.enabled = [], None, None, False
+        self.calls, self.fail, self.xml, self.enabled, self.told = [], None, None, False, {}
 
     def __call__(self, args, timeout_s, cwd=None):
         self.calls.append(args)
@@ -35,11 +35,15 @@ class Machine:
         if tool == "id":
             return Call(0, "501\n", "")
         if tool == "wslpath":
+            self.told["\\\\wsl.localhost\\Ubuntu\\x"] = args[-1]     # the file that Windows is given
             return Call(0, "\\\\wsl.localhost\\Ubuntu\\x\n", "")
         if tool == "schtasks" and "/Create" in args:
             self.enabled = True
+            named = args[args.index("/XML") + 1]
+            given = Path(self.told.get(named, named))
+            self.xml = given.read_bytes().decode("utf-16") if given.exists() else "<Task/>"
         if tool == "schtasks" and "/Query" in args:
-            return Call(0, "<Task/>", "") if self.enabled else Call(1, "", "cannot find")
+            return Call(0, self.xml, "") if self.enabled else Call(1, "", "cannot find")
         if tool == "systemctl" and "enable" in args:
             self.enabled = True
         if tool == "systemctl" and "is-enabled" in args:
@@ -163,8 +167,22 @@ class InstallTests(UnitCase):
         self.assertEqual(plist["ProgramArguments"][-2:], ["--home", str(self.home)])
         self.assertTrue(self.machine.ran("bootstrap", "gui/501"))
 
+    def test_a_unit_of_another_home_is_refused_and_kept(self):
+        # Two supervisors would run one host: the one of the old home goes on until a reboot.
+        other = self.home.parent / "other-home"
+        for platform in ("windows", "wsl", "linux", "macos"):
+            self.machine = Machine()
+            self.assertIsNone(self.unit(platform).install(), platform)
+            moved = U.Unit(platform, HOST, other, self.machine, cadence_s=900, user_home=self.user, python="/py/python3",
+                           distro="Ubuntu-24.04")
+            self.assertIn("another home", moved.install() or "", platform)
+            self.assertIn("another home", moved.problem() or "", platform)
+            self.assertIsNone(self.unit(platform).problem(), platform)
+            self.assertEqual(len([c for c in self.machine.calls if "/Create" in c or "bootstrap" in c or "enable" in c]), 1, platform)
+
     def test_twice_is_the_same_once(self):
         for platform in ("windows", "wsl", "linux", "macos"):
+            self.machine = Machine()             # one machine is one platform
             unit = self.unit(platform)
             for _ in range(2):
                 self.assertIsNone(unit.install(), platform)

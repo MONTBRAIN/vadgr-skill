@@ -434,10 +434,8 @@ def check_token(api: Api, machine_account: str) -> list[str]:
 
 
 def _stored_logins(run: probes.Run) -> set[str] | None:
-    """The logins gh keeps. With a token in the environment gh shows that one, not what it keeps, so it is
-    asked without one."""
-    env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
-    call = run(["gh", "auth", "status", "--json", "hosts"], _API_TIMEOUT_S, env=env)
+    """The logins gh keeps; setup runs with no token in the environment, so gh shows what it keeps."""
+    call = run(["gh", "auth", "status", "--json", "hosts"], _API_TIMEOUT_S)
     if call.code != 0:
         return None
     try:
