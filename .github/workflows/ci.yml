@@ -4,7 +4,8 @@ name: ci
 # public repository; each job's timeout and the cancel below keep a stuck or replaced
 # run short. The slower runners run the suite in shards (tests/shard.py), each module in
 # exactly one shard, so every job ends well inside its timeout. Linux has 45 minutes: it
-# needs about 21, and a slow runner was cut off at 30.
+# needs about 21, and a slow runner was cut off at 30. macOS has three parts: on 2026-12-16
+# the second of two took 57 of its 60 minutes.
 on:
   pull_request:
   push:
@@ -28,10 +29,13 @@ jobs:
             shard: "1/1"
           - os: macos-latest
             minutes: 60
-            shard: "1/2"
+            shard: "1/3"
           - os: macos-latest
             minutes: 60
-            shard: "2/2"
+            shard: "2/3"
+          - os: macos-latest
+            minutes: 60
+            shard: "3/3"
           - os: windows-latest
             minutes: 120
             shard: "1/4"
