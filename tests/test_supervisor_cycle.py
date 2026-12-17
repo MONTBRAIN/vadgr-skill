@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
@@ -471,6 +472,18 @@ class RecoveryTests(CycleCase):
 
 
 class ChoreTests(CycleCase):
+    def test_a_supervisor_that_handed_over_runs_no_chore(self):
+        ran, gone = [], []
+
+        def gate():
+            gone.append(True)
+            return Phase("waiting", "handed over")
+
+        self.chores.update(a=lambda: ran.append("a"))
+        self.cycle.parts = replace(self.cycle.parts, gate=gate, gone=lambda: bool(gone))
+        self.assertEqual(self.once(), Phase("waiting", "handed over"))
+        self.assertEqual(ran, [])
+
     def test_every_chore_runs_every_cycle_and_one_failure_stops_none(self):
         ran = []
 

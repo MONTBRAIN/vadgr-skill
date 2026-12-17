@@ -36,7 +36,10 @@ class Lease:
 
     @classmethod
     def from_json(cls, text: str) -> "Lease":
-        obj = json.loads(text)
+        try:
+            obj = json.loads(text)
+        except RecursionError as exc:            # every reader takes a ValueError as a lease it cannot read
+            raise ValueError("lease.json is too deep to read") from exc
         if not isinstance(obj, dict):
             raise ValueError("lease.json is not an object")
         for key, kind in (("holder", str), ("role", str)):

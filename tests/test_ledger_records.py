@@ -24,6 +24,10 @@ class LeaseFormatTests(unittest.TestCase):
         self.assertEqual(obj["role"], "conductor")
         self.assertEqual(obj["schema"], 1)
 
+    def test_a_lease_too_deep_to_read_is_a_value_error(self):
+        with self.assertRaises(ValueError):
+            Lease.from_json("[" * 100000 + "]" * 100000)
+
     def test_the_lease_is_one_line(self):
         # Any two different leases then differ on their only line, so any merge conflicts.
         text = Lease(holder="vadgr-win-01", fencing_number=7, sequence=112, duration_s=900).to_json()

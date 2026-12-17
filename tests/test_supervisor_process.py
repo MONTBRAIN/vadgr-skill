@@ -342,19 +342,24 @@ class RunTests(HostCase):
         with mock.patch("commands.view.LedgerView.constants", lambda view: defaults):
             self.run_it(asked_and_started)
         self.assertEqual(children.answer(self.home, self.rid)["state"], "started")
-    def test_new_constants_take_effect_while_it_runs(self):
-        built, real = [], P.Cycle
+    def test_new_constants_take_effect_in_the_one_cycle_while_it_runs(self):
+        # A new cycle would forget its backoff and what it has told.
+        built, backoffs, real = [], [], P.Cycle
 
         def cycle(parts):
-            built.append(parts.failed_limit)
-            return real(parts)
+            built.append(real(parts))
+            backoffs.append(parts.backoff)
+            return built[-1]
 
         answers = iter([{**full_constants(), "supervisor_cycle_s": 1}] * 2)      # for the ledger, and for the rest
-        after = {**full_constants(), "supervisor_cycle_s": 1, "failed_start_limit": 9}
+        after = {**full_constants(), "supervisor_cycle_s": 1, "failed_start_limit": 9, "backoff_initial_s": 7, "backoff_max_s": 70}
         with mock.patch("commands.view.LedgerView.constants", lambda view: next(answers, after)), \
                 mock.patch.object(P, "Cycle", cycle):
-            self.run_it(lambda: len(built) > 1 and self.phase() == "running")
-        self.assertEqual(built, [3, 9])
+            self.run_it(lambda: any(c.parts.failed_limit == 9 for c in built) and self.phase() == "running")
+        self.assertEqual(len(built), 1)
+        self.assertEqual(built[0].parts.failed_limit, 9)
+        self.assertIs(built[0].parts.backoff, backoffs[0])
+        self.assertEqual((backoffs[0].first_s, backoffs[0].last_s), (7, 70))
 
     def test_what_the_owner_writes_is_read_at_every_cycle(self):
         constants = {**full_constants(), "supervisor_cycle_s": 1}
@@ -362,14 +367,14 @@ class RunTests(HostCase):
         built, real, written = [], P.Cycle, []
 
         def cycle(parts):
-            built.append(parts.failed_limit)
-            return real(parts)
+            built.append(real(parts))
+            return built[-1]
 
         def seen():
             if self.phase() == "running" and not written:
                 written.append(1)
                 self.owner_writes("constants.json", json.dumps({**constants, "failed_start_limit": 9}), "nine")
-            return 9 in built
+            return any(c.parts.failed_limit == 9 for c in built)
 
         with mock.patch.object(P, "Cycle", cycle):
             self.run_it(seen)
@@ -628,6 +633,25 @@ class RunTests(HostCase):
         self.assertEqual((seen, len(self.fake.sessions)), ([None], 1))
         for name in ("exit-request", "handover-ack"):
             self.assertFalse(State(self.home).path(name).exists(), name)
+
+    def test_the_cycle_ends_when_its_handover_is_acknowledged(self):
+        # Before its chores: the new copy runs them now.
+        made, built, real_hand, real_cycle = [], [], P.Handover, P.Cycle
+
+        def handover(*a, **kw):
+            made.append(real_hand(*a, **kw))
+            return made[-1]
+
+        def cycle(parts):
+            built.append(real_cycle(parts))
+            return built[-1]
+
+        with mock.patch.object(P, "Handover", handover), mock.patch.object(P, "Cycle", cycle):
+            self.run_it(lambda: bool(built) and self.phase() == "running")
+        (hand,), (one,) = made, built
+        self.assertFalse(one.parts.gone())
+        hand.gone = True
+        self.assertTrue(one.parts.gone())
 
     def test_a_new_copy_takes_the_lock_from_no_other_process(self):
         first = Supervisor(self.home, PLATFORM)

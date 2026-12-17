@@ -60,7 +60,7 @@ class Record:
         line = line.rstrip("\r\n")
         try:
             obj = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):        # too deep to read is one more line that cannot be read
             return cls._opaque(line, {})
         if not isinstance(obj, dict):
             return cls._opaque(line, {})

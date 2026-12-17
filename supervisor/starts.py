@@ -86,12 +86,13 @@ class Starts:
 
 class Backoff:
     def __init__(self, first_s: float, last_s: float):
-        self._first, self._last = first_s, last_s
+        self.first_s, self.last_s = first_s, last_s        # new constants change them, and keep the step
         self._now = first_s
 
     def next(self) -> float:
-        now, self._now = self._now, min(self._now * 2, self._last)
+        now = min(max(self._now, self.first_s), self.last_s)
+        self._now = min(now * 2, self.last_s)
         return now
 
     def reset(self) -> None:
-        self._now = self._first
+        self._now = self.first_s

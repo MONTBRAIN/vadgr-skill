@@ -217,6 +217,16 @@ class BackoffTests(unittest.TestCase):
         b.reset()
         self.assertEqual(b.next(), 60)
 
+    def test_new_limits_keep_the_step_and_hold_at_once(self):
+        b = Backoff(60, 3600)
+        self.assertEqual([b.next(), b.next()], [60, 120])
+        b.first_s, b.last_s = 300, 1000
+        self.assertEqual([b.next() for _ in range(3)], [300, 600, 1000])
+        b.last_s = 500
+        self.assertEqual(b.next(), 500)
+        b.reset()
+        self.assertEqual(b.next(), 300)
+
 
 if __name__ == "__main__":
     unittest.main()

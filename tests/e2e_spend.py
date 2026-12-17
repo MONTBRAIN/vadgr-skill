@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve()
@@ -92,9 +92,9 @@ def main(evidence: Path) -> int:
              len(seen) >= 4 and seen == sorted(seen) and len(costs) == 1)
         stops = [r.body for r in ledger.records(HOST) if r.kind == "stop"]
         spends = [r.body for r in ledger.records(HOST) if r.kind == "spend"]
-        cell("E2E-SP2 the budget stop", "at the ceiling one budget stop until GitHub's next day, written while the session "
+        cell("E2E-SP2 the budget stop", "at the ceiling one budget stop with no end of its own, written while the session "
              "still worked", {"stops": stops, "spend": spends, "state_then": running_when_stopped, "day": str(day)},
-             len(stops) == 1 and stops[0]["until"].startswith(str(day + timedelta(days=1)))
+             len(stops) == 1 and stops[0]["until"] is None
              and running_when_stopped == "working" and day is not None and spends and spends[0]["day"] == str(day))
         transcript = [p for p in (Path.home() / ".claude" / "projects").glob(f"*{work.name.replace('_', '-')}*/*.jsonl")]
         rows = [json.loads(line) for p in transcript for line in p.read_text(encoding="utf-8").splitlines()]

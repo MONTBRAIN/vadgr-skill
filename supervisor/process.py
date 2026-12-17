@@ -395,7 +395,7 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
 
         from revival.launcher import marker_chore
 
-        def build(values: dict) -> Cycle:
+        def build(values: dict) -> Parts:
             if beats.period_s != values["heartbeat_period_s"]:
                 beats.period_s = values["heartbeat_period_s"]
                 beats.beat_now()         # not after the old period
@@ -412,11 +412,12 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
             watch.stale_s, ends.interval_s, machine_is.interval_s = values["stale_limit_s"], values["reprobe_interval_s"], values["reprobe_interval_s"]
             stuck.stuck_s, stuck.past_stuck_s = values["stuck_threshold_s"], values["supervisor_restart_past_stuck_s"]
             stuck.past_declared_s = values["supervisor_restart_past_declared_s"]
+            backoff.first_s, backoff.last_s = values["backoff_initial_s"], values["backoff_max_s"]
             for chore in (fleet, relay, sweep, pin, result, binder, wake):
                 chore.interval_s = values["lease_renewal_interval_s"]
             result.window_s, alone.window_s = values["canary_window_s"], values["observer_takeover_window_s"]
             children.grace_s, children.longest_s = values["stuck_grace_s"], values["longest_declared_duration_s"]
-            return Cycle(Parts(
+            return Parts(
                 state=supervisor.state, sessions=sessions, stamp=stamp,
                 recovery=Recovery(home, platform, worktree_keys=lambda: [w.key for w in registry.read()],
                                   clones=[home / "ledger", *(home / c.path for c in config.clones)],
@@ -424,7 +425,7 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
                                   reclone=reclone(home, host.host_id, config), touch=stamp.touch,
                                   vital=[home / "ledger"]),
                 preflight=preflight, starts=starts,
-                backoff=Backoff(values["backoff_initial_s"], values["backoff_max_s"]),
+                backoff=backoff,
                 ticks=lambda token: ticks.read(supervisor.state, token).completed, log=lambda entry: cli.log(entry.id) if entry.id else "",
                 boot=lambda: machine.boot_id(platform), beat=beats.beat_now,
                 escalate=raise_it, over=raise_it.over, lasting=raise_it.lasting, ended=say_end(ledger),
@@ -436,7 +437,7 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
                         "heartbeat": lambda: beats.last, "ledger": lambda: _pending(ledger)},
                 failed_limit=values["failed_start_limit"], grace_s=values["stale_limit_s"], now=facts.now,
                 monotonic=time.monotonic, gate=pin.gate, limit=pin.limit, completed=pin.completed,
-                unlock=lambda: unlock(home, lambda: machine.git_running(platform)), stopped=stopped))
+                unlock=lambda: unlock(home, lambda: machine.git_running(platform)), stopped=stopped, gone=lambda: hand.gone)
 
         def own() -> list:
             return ledger.records(host.host_id)
@@ -554,7 +555,8 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
         wake = Wake(supervisor.state, api, host_id=host.host_id, docs=config.home_repo, records=judging.all_records,
                     halted=judging.halted, run=run, interval_s=values["lease_renewal_interval_s"], monotonic=time.monotonic)
         beats = Heartbeat(beat, lambda: stamp.phase, values["heartbeat_period_s"])
-        cycle = build(values)
+        backoff = Backoff(values["backoff_initial_s"], values["backoff_max_s"])
+        cycle = Cycle(build(values))          # one for the whole run: it keeps its backoff and what it told
         beats.start()
         while True:
             cycle.once()
@@ -566,7 +568,7 @@ def run(home: Path, *, stop: threading.Event, run=run_tool, model: Callable[[], 
                 pass                         # the last one that was read holds
             fresh = view.constants()
             if fresh != values:
-                values, cycle = fresh, build(fresh)
+                values, cycle.parts = fresh, build(fresh)
             if stop.wait(values["supervisor_cycle_s"]):
                 return 0
     finally:
