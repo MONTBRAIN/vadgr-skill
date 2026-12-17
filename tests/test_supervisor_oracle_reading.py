@@ -376,6 +376,12 @@ class ChoreTests(unittest.TestCase):
         brakes = [b for k, b in self.written if k == "brake"]
         self.assertEqual([(b["tripped_at"], b["lifts_after"]) for b in brakes[1:]], [(at(DAY / 2), at(DAY / 2 + SOAK)), (at(DAY / 2), at(DAY + SOAK))])
 
+    def test_a_brake_that_cannot_be_read_is_written_anew(self):
+        # Every reader takes it as none, and the verifying job releases nothing: only a new one heals it.
+        self.records.append(Record("old", "h", "brake", "", {"state": "on", "minors": [1], "lease": [9, 9]}))
+        self.assertIsNone(self.step())
+        self.assertEqual(self.kinds(), ["defect", "brake"])
+
     def test_an_untimed_tag_is_reported_once(self):
         self.reading = Reading((), (("vadgr", "v0.4.11"),), self.now)
         self.step()

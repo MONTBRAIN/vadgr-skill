@@ -288,7 +288,10 @@ class Oracle:
                 self._report(f"untimed-tag {repo} {tag}", f"{repo} {tag} has no release and no push run, so it counts from when it was first seen")
         values = self._constants()
         b = brake(list(reading.defects), self._now(), values["oracle_events_freeze"], values["evidence_soak_attended_s"])
-        old_brake = newest(records)
+        try:
+            old_brake = newest(records)
+        except ValueError:
+            old_brake = None             # one that cannot be read is healed by the one written now
         mine = (b.state, b.tripped_at, b.lifts_after, b.minors)
         if old_brake is None or mine != (old_brake.state, old_brake.tripped_at, old_brake.lifts_after, old_brake.minors):
             self._record("brake", _body(b))

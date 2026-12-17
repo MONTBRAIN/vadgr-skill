@@ -393,6 +393,14 @@ class RecordTests(JudgeCase):
         self.assertEqual([b["state"] for b in self.kept("first-stale")], ["open", "closed"])
         self.assertEqual([b["state"] for b in self.kept("first-dead")], ["open"])
 
+    def test_a_gap_closed_whole_closes_nothing_again(self):
+        self.restarted = "gap"
+        self.step(stale=False, known=False)
+        self.restarted = ""
+        self.step(stale=True)
+        self.when += timedelta(seconds=C["restart_grace_s"])
+        self.assertEqual(self.step(stale=True).name, "dead")
+
     def test_a_dead_host_stays_dead_across_a_gap_and_its_death_keeps_its_date(self):
         self.step(stale=True)
         self.when += timedelta(seconds=C["restart_grace_s"])
@@ -467,6 +475,26 @@ class RecordTests(JudgeCase):
 
 
 class StalledTests(JudgeCase):
+    def test_a_gap_whose_closing_waits_is_closed_whole_in_the_next_pass(self):
+        # A host whose stale look stayed open would be judged dead across the observer's outage.
+        other = self.joined(LINUX)
+        other.append("setup", {"state": "admitted", "reason": ""})
+        other.push()
+        self.seen = {LINUX: seen(stale=True), MAC: seen(stale=True)}
+        self.judge.step()
+
+        def waits(ledger, kind, body):
+            L.write_conductor_record(ledger, kind, body)
+            return PushOutcome.PENDING
+        self.restarted, self.seen = "gap", {LINUX: seen(stale=True, known=False), MAC: seen(stale=True, known=False)}
+        with mock.patch.object(judge.L, "conductor_record", waits):
+            self.judge.step()
+        self.restarted = ""
+        self.judge.step()
+        closes = {h: [r.body["state"] for r in self.mine.records(HOST) if r.kind == "first-stale" and r.body.get("host") == h]
+                  for h in (LINUX, MAC)}
+        self.assertEqual(closes, {LINUX: ["open", "closed"], MAC: ["open", "closed"]})
+
     def test_no_more_records_after_one_the_ledger_did_not_take(self):
         # Each record that waits costs a retry window: one pass must stay below the hang limit.
         calls = []

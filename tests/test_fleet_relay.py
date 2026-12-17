@@ -16,7 +16,7 @@ from fleet import relay
 from gates import items
 from gates.findings import findings, still_open
 from ledger import lease as L
-from ledger.store import Ledger
+from ledger.store import Ledger, PushOutcome
 from supervisor.cycle import SAME
 
 OWNER = "TheOwner"
@@ -195,6 +195,22 @@ class RelayTests(RelayCase):
         with mock.patch.object(L, "write_conductor_record", side_effect=L.NotHolder("the lease names another")):
             self.assertIsNone(self.step())
         self.assertEqual(self.relayed(), [])
+
+    def test_no_more_records_after_one_the_ledger_did_not_take(self):
+        # Each record that waits costs a retry window: one pass must stay below the hang limit.
+        self.pull(DOCS, 3, "vadgr/1.14/design")
+        self.said(DOCS, 3, "issues/{n}/comments", *({"id": 30 + n, "user": {"login": OWNER}, "body": f"x{n}"} for n in range(3)))
+        calls = []
+
+        def waits(ledger, kind, body):
+            calls.append(kind)
+            L.write_conductor_record(ledger, kind, body)
+            return PushOutcome.PENDING
+        with mock.patch.object(L, "conductor_record", waits):
+            self.assertIn("pending", self.step() or "")
+        self.assertEqual((len(calls), len(self.relayed())), (1, 1))
+        self.assertIsNone(self.step())                       # the rest is read again, and the first is not written twice
+        self.assertEqual(len(self.relayed()), 6)             # each comment on the design is a finding on both open items
 
     def test_nothing_under_halt(self):
         self.owner_writes("HALT", "", "stop")

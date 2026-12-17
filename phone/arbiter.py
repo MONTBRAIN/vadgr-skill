@@ -73,7 +73,7 @@ class Arbiter:
     def _alone(self, act: Callable[[], dict]) -> dict:
         folder = self._home / "phone"
         folder.mkdir(parents=True, exist_ok=True)
-        handle = open_exclusive(folder / "lock", self._platform)
+        handle = open_exclusive(folder / "lock", self._platform, shared=True)
         if handle is None:
             return {"state": "busy", "by": self._named(self.holder())}
         try:
@@ -138,8 +138,8 @@ class Arbiter:
     def _own_files(self, rest: list[str]) -> bool:
         """The files on this machine that a verb reads or writes: every word of install, all but the
         last of push, and the last of pull, which must be named. Each is in <home>/artifacts/phone."""
-        if "--" in rest:
-            return False                 # after it adb reads every word as a path, also one that starts with "-"
+        if "--" in rest or (rest[0] == "install" and rest[-1].startswith("-")):
+            return False                 # adb reads every word after "--", and the last of install, as a path
         words = [w for w in rest[1:] if not w.startswith("-")]
         local = words if rest[0] == "install" else words[:-1] if rest[0] == "push" else words[-1:] if len(words) >= 2 else []
         folder = (self._home / "artifacts" / "phone").resolve()

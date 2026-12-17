@@ -20,8 +20,7 @@ from gates.reviewed import lines as review_lines  # noqa: E402
 from supervisor import blocked as waiting, hosted  # noqa: E402
 from ledger.control import CEILING, ceiling_of  # noqa: E402
 from ledger.records import Record  # noqa: E402
-from ledger.lease import newest  # noqa: E402
-from oracle.brake import shown  # noqa: E402
+from verify.records import brake_shown  # noqa: E402
 from phone.said import holder_words, newest as said_newest  # noqa: E402
 from phone.use import bridge_host  # noqa: E402
 from supervisor.meter import is_usd  # noqa: E402
@@ -153,12 +152,12 @@ def gather(view) -> Status:
     for h in host_map["hosts"]:
         records = view.records(h["host_id"])
         state, reason = ("retired", "") if h["host_id"] in gone else _setup(records)
-        stops_of[h["host_id"]], spent_of[h["host_id"]] = _stops(h["host_id"], records, now, state == "admitted" and h["host_id"] not in gone), _spent(records)
-        if h["host_id"] not in gone:
+        stops_of[h["host_id"]], spent_of[h["host_id"]] = _stops(h["host_id"], records, now, state == "admitted") if h["host_id"] not in gone else [], _spent(records)
+        if h["host_id"] not in gone:             # nobody can end a stop, a report or a date of a retired host
             told_of[h["host_id"]] = [_told(r, now) for r in told.shown(records, now)]
             end_of.update({h["host_id"]: _told(r, now) for r in records if r.kind == "session-end" and not r.opaque})
-        ends += [(days, f"{screen.short(h['host_id'])} {name} {_end_text(days)}")
-                 for name, days in _ends(records, view.expiry_lead_s(), now)]
+            ends += [(days, f"{screen.short(h['host_id'])} {name} {_end_text(days)}")
+                     for name, days in _ends(records, view.expiry_lead_s(), now)]
         how = (work.word(everything, h["host_id"], holder, now, constants), _does(h["host_id"], works, owed)) \
             if state == "admitted" else (None, "")
         hosts.append(HostStatus(h["host_id"], h["machine_id"], state, reason, screen.age_of(records, now), holder == h["host_id"], *how))
@@ -167,7 +166,7 @@ def gather(view) -> Status:
     needs, phone = _phone_says(view, host_map, now)
     needs += _waits(everything, works) + _approvals(everything, works)
     # The brake of the newest record; "-" says the oracle has never computed one.
-    ceiling, today = f"{ceiling_words(ceiling_of(view.control_text(CEILING)))}, {shown(newest(everything))}", now.strftime("%Y-%m-%d")
+    ceiling, today = f"{ceiling_words(ceiling_of(view.control_text(CEILING)))}, {brake_shown(everything)}", now.strftime("%Y-%m-%d")
     return Status(view.halted(), hosts, view.control_problems() + needs + told.for_owner(everything, [h["host_id"] for h in host_map["hosts"]]) + [line for _, line in ends],
                   [line for lines in stops_of.values() for line in lines],
                   _spend_line(list(spent_of.values()), hosted.reviews_usd(everything, today)), phone, ceiling,

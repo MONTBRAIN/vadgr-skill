@@ -43,11 +43,11 @@ class HostLevelTests(HostCase):
 
     def test_it_shows_the_whole_brake(self):
         from oracle.brake import Brake
-        with mock.patch.object(level, "newest", lambda records: Brake("on", "2027-01-01T00:00:00Z", "2027-01-08T00:00:00Z",
+        with mock.patch("verify.records.newest", lambda records: Brake("on", "2027-01-01T00:00:00Z", "2027-01-08T00:00:00Z",
                                                                      ("vadgr 0.6.2", "vadgr 0.7.8"))):
             out = self.show()[1]
         self.assertEqual(out[-1], "brake on, tripped at 2027-01-01T00:00:00Z, lifts after 2027-01-08T00:00:00Z, minors vadgr 0.6.2, vadgr 0.7.8")
-        with mock.patch.object(level, "newest", lambda records: Brake("off", None, None, ())):
+        with mock.patch("verify.records.newest", lambda records: Brake("off", None, None, ())):
             self.assertEqual(self.show()[1][-1], "brake off")
 
     def test_it_shows_what_the_owner_recorded(self):

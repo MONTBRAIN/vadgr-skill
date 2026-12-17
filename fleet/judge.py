@@ -72,13 +72,14 @@ class Judge:
             self._closing = "gap" if "gap" in (began, self._closing) else began
         began = self._closing
         if began and now is not None:
-            self._closing = ""
             # A silence is never inherited, and a gap of the observer closes a stale look too, so
             # an outage of the observer kills nobody. A host that takes the role over inherits the
             # stale looks, and every observer inherits the deaths.
             for host in hosts:
                 for kind in ("first-silent", "first-stale") if began == "gap" else ("first-silent",):
                     self._say(kind, host, newest(records, kind, host), False, now)
+            if self._stalled is None:
+                self._closing = ""       # only when all of it is closed: a close in the clone is not written twice
             # What was just closed is read before anybody is judged.
             records = [r for r in self._view.all_records() if r.host != me] + self._ledger.records(me)
         if now is not None and host_map is not None:

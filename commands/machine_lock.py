@@ -61,8 +61,9 @@ def read_holder(home: Path, platform: str | None = None) -> Holder | None:
 
 # -- the operating-system lock ----------------------------------------------
 
-def open_exclusive(path: Path, platform: str) -> Any:
-    """The open lock handle, or None while another handle holds it."""
+def open_exclusive(path: Path, platform: str, shared: bool = False) -> Any:
+    """The open lock handle, or None while another handle holds it. `shared`: on POSIX another account
+    opens it too, which a lock needs no write for; any other lock is this account's alone."""
     if platform == "windows":
         import ctypes
         from ctypes import wintypes
@@ -85,8 +86,10 @@ def open_exclusive(path: Path, platform: str) -> Any:
 
     import fcntl
 
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    fd = os.open(path, os.O_RDONLY | os.O_CREAT, 0o644) if shared else os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
+        if shared and os.fstat(fd).st_uid == os.getuid():
+            os.fchmod(fd, 0o644)                 # whatever the umask: the other account reads it
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         os.close(fd)

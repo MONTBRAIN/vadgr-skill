@@ -3,6 +3,7 @@ import hashlib
 import io
 import itertools
 import json
+import os
 import sqlite3
 import unittest
 from dataclasses import replace
@@ -52,6 +53,17 @@ class ArbiterCase(TokenCase):
 
 
 class HoldTests(ArbiterCase):
+    @unittest.skipIf(os.name == "nt", "a POSIX bridge: the lock of one account is opened by the other")
+    def test_the_lock_is_one_the_other_account_can_open(self):
+        self.addCleanup(os.umask, os.umask(0o077))         # whatever the umask of the account that makes it
+        self.assertEqual(self.take()["state"], "held")
+        lock = self.home / "phone" / "lock"
+        self.assertEqual(lock.stat().st_mode & 0o777, 0o644)
+        lock.chmod(0o444)                   # as it is for the account that did not make it
+        self.assertEqual(self.take(OTHER)["state"], "busy")
+        self.arbiter.release(**ME)
+        self.assertEqual(self.take(OTHER)["state"], "held")
+
     def test_one_session_at_a_time(self):
         self.assertEqual(self.take()["state"], "held")
         got = self.take(OTHER)
@@ -168,7 +180,9 @@ class AdbTests(ArbiterCase):
                      # adb reads every word after "--" as a path; Windows resolves "-/.." with no folder "-".
                      ("-s", "p", "push", "--", "-/../../k", str(mine / "a"), "/sdcard/"),
                      ("-s", "p", "pull", "--", "/sdcard/k", str(mine / "x"), "-/../../d"),
-                     ("-s", "p", "install", "--", str(mine / "x.apk"))):
+                     ("-s", "p", "install", "--", str(mine / "x.apk")),
+                     # adb installs its last word, also one that starts with "-".
+                     ("-s", "p", "install", "--no-streaming", str(mine / "x.apk"), "-/../../../k.apk")):
             self.assertEqual(self.adb(*args)["state"], "refused", args)
         self.assertEqual(self.ran, [])
         for args in (("-s", "p", "pull", "/sdcard/k", str(mine / "k")), ("-s", "p", "push", str(mine / "a"), str(mine / "b"), "/sdcard/"),

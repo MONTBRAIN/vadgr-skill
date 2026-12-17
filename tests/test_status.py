@@ -121,6 +121,17 @@ class ToldTests(unittest.TestCase):
         self.assertFalse([line for line in lines(view) if line.startswith("reports")])
         self.assertNotIn("last end", " ".join(named_thing(view, S.gather(view), "macos-01").lines))
 
+    def test_a_retired_host_shows_no_stop_and_no_date(self):
+        # Nobody can end one of a retired host.
+        gone = record("vadgr-win-01", "retirement", 5, {"host": "vadgr-macos-01", "reason": "x", "by": "owner"})
+        view = FakeView(records={"vadgr-win-01": [gone], "vadgr-macos-01": [
+            record("vadgr-macos-01", "stop", 60, {"stop": "usage-limit", "state": "set", "until": None, "reason": "limit hit"}),
+            record("vadgr-macos-01", "stop", 61, {"stop": "cannot-start", "state": "set", "until": None, "reason": "no start"}),
+            record("vadgr-macos-01", "expiry", 62, {"dates": {"agent-login": "2026-12-01T00:00:00Z"}})]})
+        out = " ".join(lines(view))
+        for word in ("LIMIT", "NO START", "agent-login"):
+            self.assertNotIn(word, out)
+
     def test_a_retired_host_says_so_on_its_line(self):
         gone = record("vadgr-win-01", "retirement", 5, {"host": "vadgr-macos-01", "reason": "x", "by": "owner"})
         line = next(one for one in lines(FakeView(records={"vadgr-win-01": [gone]})) if one.startswith("macos-01"))
@@ -198,6 +209,14 @@ class CeilingLineTests(unittest.TestCase):
 
 
 class LessonLineTests(unittest.TestCase):
+    def test_a_brake_or_a_lesson_that_cannot_be_read_hides_nothing(self):
+        bad = [Record("a", "vadgr-win-01", "brake", "", {"state": "on", "minors": 5, "lease": [2, 1]}),
+               record("vadgr-win-01", "encoding", 8, {"lesson": ["x"], "kind": "test"}),
+               record("vadgr-win-01", "lesson", 9, {"lesson": {"a": 1}, "observation": "x"})]
+        out = lines(FakeView(records={"vadgr-win-01": bad}, halt=Halt("The Owner", "a test")))
+        self.assertIn("HALT", out[0])
+        self.assertIn("brake cannot be read", " ".join(out))
+
     def test_the_count_of_open_lessons(self):
         rows = [record("vadgr-win-01", "lesson", 9, {"lesson": "l1", "observation": "x"}),
                 record("vadgr-wsl-01", "lesson", 8, {"lesson": "l2", "observation": "y"}),

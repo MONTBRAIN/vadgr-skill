@@ -104,6 +104,14 @@ class NewestTests(unittest.TestCase):
         unread = Record("h-9", "vadgr-win-01", "brake", "", {"state": "on", "lease": [3, 9]}, opaque=True)
         self.assertIsNone(R.newest([unread]))
 
+    def test_minors_that_are_no_list_of_text_cannot_be_read(self):
+        for minors in (5, "ab", {"a": 1}, ["r 0.1", 7]):
+            row = Record("h-1", "vadgr-win-01", "brake", "", {"state": "on", "lease": [3, 9], "minors": minors})
+            with self.assertRaises(ValueError, msg=minors):
+                R.newest([row])
+        row = Record("h-1", "vadgr-win-01", "brake", "", {"state": "on", "lease": [3, 9], "minors": ["d-1", "d-2"]})
+        self.assertEqual(R.newest([row]).minors, ("d-1", "d-2"))
+
 
 class InOrderTests(unittest.TestCase):
     def order(self, *rows):

@@ -12,7 +12,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 
-from oracle.brake import Brake
+from oracle.brake import Brake, shown
 
 SCHEMA = 1
 # An item id, as the host's item gates take it and as a branch of an iteration names it.
@@ -127,7 +127,18 @@ def newest(records: list) -> Brake | None:
     if not rows:
         return None
     b = max(rows, key=place).body
-    return Brake(str(b.get("state")), b.get("tripped_at"), b.get("lifts_after"), tuple(b.get("minors") or ()))
+    minors = b.get("minors") or ()
+    if not isinstance(minors, (list, tuple)) or not all(isinstance(m, str) for m in minors):
+        raise ValueError("the brake cannot be read: its minors are no list of text")
+    return Brake(str(b.get("state")), b.get("tripped_at"), b.get("lifts_after"), tuple(minors))
+
+
+def brake_shown(records: list, whole: bool = False) -> str:
+    """The brake as status and level print it; one that cannot be read is said, and hides nothing else."""
+    try:
+        return shown(newest(records), whole)
+    except ValueError:
+        return "brake cannot be read"
 
 
 # -- the work item ----------------------------------------------------------------------
