@@ -78,6 +78,10 @@ class TaskTests(unittest.TestCase):
             self.assertEqual(self.text(root, f".//t:Settings/t:{name}"), want, name)
         self.assertEqual(self.text(self.task(parallel=False), ".//t:Settings/t:MultipleInstancesPolicy"), "IgnoreNew")
 
+    def test_at_the_normal_priority_that_the_supervisor_and_its_children_take(self):
+        # With none, Task Scheduler gives 7, below normal, and every process after it takes that.
+        self.assertEqual(self.text(self.task(), ".//t:Settings/t:Priority"), "4")
+
     def test_in_the_desktop_of_the_account_without_its_password(self):
         root = self.task()
         self.assertEqual(self.text(root, ".//t:Principal/t:LogonType"), "InteractiveToken")

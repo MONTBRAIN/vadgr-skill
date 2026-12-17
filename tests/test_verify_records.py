@@ -81,10 +81,11 @@ class RecordFormatTests(unittest.TestCase):
         self.assertEqual(rec.to_line(), line)
 
     def test_unreadable_line_is_opaque_not_an_error(self):
-        rec = Record.from_line("{not json")
-        self.assertTrue(rec.opaque)
-        self.assertIsNone(rec.kind)
-        self.assertIsNone(rec.id)
+        for line in ("{not json", "[" * 100000 + "]" * 100000):
+            rec = Record.from_line(line)
+            self.assertTrue(rec.opaque)
+            self.assertIsNone(rec.kind)
+            self.assertIsNone(rec.id)
 
 
 class HostIdTests(unittest.TestCase):

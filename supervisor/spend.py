@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -97,7 +97,8 @@ class Spend:
         if book["usd"] - book["told"] >= _STEP_USD or (over and held is None):
             records.append(("spend", {"day": book["day"], "usd": round(book["usd"], 2), "ceiling": ceiling}))
         if over and held is None:
-            records.append(("stop", {"stop": "budget", "state": "set", "until": self._next_day(book),
+            # No end of its own: a host clock says nothing about GitHub's day, whose new total clears it.
+            records.append(("stop", {"stop": "budget", "state": "set", "until": None,
                                      "reason": f"spent ${book['usd']:.0f} of ${ceiling:.0f}"}))
         elif held is not None and not over:
             records.append(("stop", {"stop": "budget", "state": "cleared", "until": None, "reason": ""}))
@@ -108,15 +109,6 @@ class Spend:
         self._state.write(BOOK, {**book, "told": book["usd"]})
         outcome = self._ledger.push()
         return None if outcome is PushOutcome.PUSHED else f"the ledger push is {outcome.value}"
-
-    def _next_day(self, book: dict) -> str:
-        day = date.fromisoformat(book["day"]) if book["day"] is not None else self._now().date()
-        until = datetime.combine(day + timedelta(days=1), datetime.min.time(), timezone.utc)
-        if until <= self._now():
-            # That day has ended and the new one cannot be read yet: still stopped,
-            # an hour at a time, and never a record at every cycle.
-            until = self._now() + timedelta(hours=1)
-        return f"{until:%Y-%m-%dT%H:%M:%SZ}"
 
     def _silent(self, costs: dict) -> str | None:
         live = self._live()

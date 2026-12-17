@@ -111,19 +111,25 @@ class SpendTests(SpendCase):
         self.s.step()
         self.assertEqual(self.s.today_usd, 7)
 
-    def test_a_stop_past_midnight_with_no_date_holds_an_hour_at_a_time(self):
-        # The day's stop has ended, and the new day cannot be read: still stopped,
-        # but never one record at every cycle.
+    def test_a_stop_holds_while_the_new_day_cannot_be_read_with_one_record(self):
         self.cost(A, 60)
         self.s.step()
         self.day = None
-        self.now = datetime(2026, 12, 1, 0, 30, tzinfo=timezone.utc)
-        for minute in range(0, 50, 5):
-            self.now = datetime(2026, 12, 1, 0, 30 + minute // 5, tzinfo=timezone.utc)
+        for hour in range(0, 30, 3):
+            self.now = datetime(2026, 12, 1, tzinfo=timezone.utc) + timedelta(hours=hour)
             self.s.step()
-            self.assertIsNotNone(self.held(), minute)
-        self.assertEqual(len([b for b in self.bodies("stop") if b["state"] == "set"]), 2)
-        self.assertEqual(self.bodies("stop")[-1]["until"], "2026-12-01T01:30:00Z")
+            self.assertIsNotNone(self.held(), hour)
+        self.assertEqual([b["state"] for b in self.bodies("stop")], ["set"])
+
+    def test_a_host_clock_that_is_ahead_opens_no_stop(self):
+        # The day is GitHub's: a clock past its midnight says nothing about the day.
+        self.cost(A, 60)
+        self.s.step()
+        self.now = datetime(2026, 12, 1, 4, 35, tzinfo=timezone.utc)
+        self.assertIsNotNone(self.held())
+        self.s.step()
+        self.assertIsNotNone(self.held())
+        self.assertEqual([b["state"] for b in self.bodies("stop")], ["set"])
 
     def test_a_new_day_starts_from_nothing(self):
         self.cost(A, 30)
@@ -163,10 +169,14 @@ class SpendTests(SpendCase):
         self.s.step()
         self.s.step()
         (stop,) = self.bodies("stop")
-        self.assertEqual((stop["stop"], stop["state"], stop["until"]), ("budget", "set", "2026-12-01T00:00:00Z"))
+        self.assertEqual((stop["stop"], stop["state"], stop["until"]), ("budget", "set", None))
         self.assertIn("50", stop["reason"])
         self.assertEqual(self.bodies("spend")[-1]["usd"], 50)
         self.now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        self.assertIsNotNone(self.held())
+        self.day = date(2026, 12, 1)
+        self.s.step()
+        self.assertEqual([b["state"] for b in self.bodies("stop")], ["set", "cleared"])
         self.assertIsNone(self.held())
 
     def test_more_spent_the_next_day_is_another_stop(self):

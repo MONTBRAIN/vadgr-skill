@@ -45,6 +45,7 @@ class Parts:
     over: Callable[[str], None] = lambda condition: None
     ended: Callable[[Ending, ExitRecord | None], None] = lambda ending, record: None   # an end that was not planned
     gate: Callable[[], Phase | None] = lambda: None     # before a start
+    gone: Callable[[], bool] = lambda: False            # handed over: this supervisor ends, and does nothing more
     limit: Callable[[], None] = lambda: None            # the failed-start limit was reached
     completed: Callable[[], None] = lambda: None        # a session completed its first tick
     unlock: Callable[[], None] = lambda: None           # a session is proved ended
@@ -74,6 +75,8 @@ class Cycle:
             phase = Phase("waiting", f"the cycle failed: {exc}")
             self._tell("start", phase.reason)
         self._set(phase)
+        if p.gone():
+            return phase
         for name, chore in p.chores.items():
             try:
                 why = chore()

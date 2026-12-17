@@ -127,6 +127,7 @@ def task_xml(*, user: str, command: str, arguments: str, cadence_s: int, paralle
     <Enabled>true</Enabled>
     <Hidden>true</Hidden>
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>4</Priority>
   </Settings>
   <Actions Context="Author"><Exec>
     <Command>{escape(command)}</Command><Arguments>{escape(arguments)}</Arguments>
