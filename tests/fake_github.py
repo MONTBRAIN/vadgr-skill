@@ -88,7 +88,7 @@ class FakeGitHub:
         self.answers = copy.deepcopy(a)
         self.status: dict[str, int | None] = {}
         self.good_body_on_errors = False
-        self.scopes = "repo, workflow"
+        self.scopes = "repo, workflow, read:org"
         self.logins = [BOT]
         self.agent = {"loggedIn": True, "email": "fleet@secret.example"}
         self.fable: Call | None = None      # overrides the answer of the model

@@ -211,7 +211,7 @@ class Run:
         machine = [r for r in got["reasons"] if not r.startswith("MONTBRAIN/")]
         scopes = [l for l in call(["gh", "api", "-i", "rate_limit"]).stdout.splitlines()
                   if l.lower().startswith("x-oauth-scopes")]
-        extra = {s.strip() for s in scopes[0].partition(":")[2].split(",")} != {"repo", "workflow"}
+        extra = {s.strip() for s in scopes[0].partition(":")[2].split(",")} != {"repo", "workflow", "read:org"}
         connector = "claude.ai" in call([shutil.which("claude"), "mcp", "list"]).stdout
         self.cell("E2E-T5 this machine", "the owner's login, its scopes and the agent's connector are reasons",
                   {"reasons": machine, "scopes_differ": extra, "connector": connector},
