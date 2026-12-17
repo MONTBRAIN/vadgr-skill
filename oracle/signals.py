@@ -45,6 +45,7 @@ class Signal:
     commits: frozenset
     weight: int
     source: str
+    newest: str = ""        # a revert's: the newest version tag that shipped what it reverts without it
 
 
 @dataclass(frozen=True)
@@ -162,6 +163,11 @@ class Line:
     def minor_of(self, sha: str) -> str:
         """The lowest version tag that contains the commit, or "" when none does."""
         return next((name[1:] for _, name, commit in self.versions() if self.ancestor(sha, commit)), "")
+
+    def shipped(self, sha: str, fix: str) -> str:
+        """The newest version tag that contains the commit and not its fix, or "" when none does."""
+        return next((name[1:] for _, name, commit in reversed(self.versions())
+                     if self.ancestor(sha, commit) and not self.ancestor(fix, commit)), "")
 
     def before(self, name: str) -> tuple[str, str] | None:
         """The version tag before a tag: the highest lower version whose commit is its ancestor."""
@@ -323,7 +329,7 @@ def reverts(repo: Repo, line: Line, times, pulls: Pulls) -> list[Signal]:
         # One for each reverted commit: one commit that reverts two weighs what two reverts weigh.
         for r in sorted(targets):
             source = f"revert:{c}" if len(targets) == 1 else f"revert:{c}:{r}"
-            found.append(Signal("revert", repo.name, line.minor_of(r), at, frozenset({c, r}), 1, source))
+            found.append(Signal("revert", repo.name, line.minor_of(r), at, frozenset({c, r}), 1, source, line.shipped(r, c)))
     return found
 
 

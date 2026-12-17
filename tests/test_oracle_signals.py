@@ -295,6 +295,29 @@ class RevertTests(CloneCase):
                          sorted([(f"revert:{both}:{a}", "0.7.8", frozenset({both, a}), 1),
                                  (f"revert:{both}:{b}", "0.8.0", frozenset({both, b}), 1)]))
 
+    def test_it_names_the_newest_release_that_shipped_the_reverted_commit_without_its_revert(self):
+        # The owner's word of 2026-12-17: the fix of a defect that a later line shipped too passes the brake there.
+        bad = self.c.commit({"src/a.rs": "1"})
+        self.c.tag("v0.7.8")
+        self.c.commit({"src/b.rs": "1"})
+        self.c.tag("v0.8.0")
+        self.c.tag("v0.8.1")
+        revert = self.c.commit({"src/a.rs": "0"}, f"Revert\n\nThis reverts commit {bad}.")
+        (untagged,) = S.reverts(self.c.repo(), self.line(), FixedTimes(), FakePulls())
+        self.assertEqual(untagged.newest, "0.8.1")      # the decision is made before the patch is tagged
+        self.c.tag("v0.8.2")                    # it holds the revert: it shipped the fix
+        self.c.tag("v0.9.0")                    # a new line that never shipped it without the revert
+        (one,) = S.reverts(self.c.repo(), self.line(), FixedTimes(), FakePulls())
+        self.assertEqual((one.minor, one.newest), ("0.7.8", "0.8.1"))
+        from oracle.brake import brake
+        from oracle.defects import defects
+        from verify.decision import on_braked_line
+        second = S.Signal("revert", one.repo, "0.7.8", one.at, frozenset({"x", "y"}), 1, "revert:x")
+        on = brake(defects([one, second]), "2026-12-06T01:00:00Z", 2, 7 * 86400)
+        self.assertEqual(on.state, "on")
+        self.assertTrue(on_braked_line(list(on.minors), f"o/{one.repo}", "v0.8.3"))
+        self.assertFalse(on_braked_line(list(on.minors), f"o/{one.repo}", "v0.9.1"))
+
     def test_one_inside_a_merge_commit_counts_for_the_line_commit(self):
         bad = self.c.commit({"src/a.rs": "1"})
         git(self.c.path, "checkout", "-q", "-b", "side")
