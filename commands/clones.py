@@ -170,10 +170,15 @@ def ensure_clone(path: Path, origin: str, upstream: str | None) -> str | None:
 def throwaway(host_id: str) -> Path:
     """An empty repository in a temporary folder, for a push that needs no clone."""
     path = Path(tempfile.mkdtemp(prefix="vadgr-push-"))
-    gitcmd.run(path, "init", "-q", timeout=_GIT_TIMEOUT_S)
-    for key, value in (("user.name", host_id), ("user.email", f"{host_id}@vadgr.invalid"),
-                       ("commit.gpgsign", "false"), ("core.autocrlf", "false")):
-        gitcmd.run(path, "config", key, value, timeout=_GIT_TIMEOUT_S)
+    try:
+        gitcmd.run(path, "init", "-q", timeout=_GIT_TIMEOUT_S)
+        for key, value in (("user.name", host_id), ("user.email", f"{host_id}@vadgr.invalid"),
+                           ("commit.gpgsign", "false"), ("core.autocrlf", "false")):
+            gitcmd.run(path, "config", key, value, timeout=_GIT_TIMEOUT_S)
+    except BaseException:
+        # The caller never holds the folder, so nobody else could remove it.
+        discard(path)
+        raise
     return path
 
 

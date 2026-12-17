@@ -78,6 +78,8 @@ class RemoteCase(unittest.TestCase):
 
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="vadgr-ledger-"))
+        # A cleanup and not only tearDown: subclasses override tearDown without calling it.
+        self.addCleanup(discard, self.tmp)
         self.remote = self.tmp / "remote.git"
         git(self.tmp, "init", "--bare", "-q", str(self.remote))
         self.remote_url = self.remote.as_uri()

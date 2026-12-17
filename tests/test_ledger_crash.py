@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.support import FakeClock, RemoteCase, git
+from tests.support import FakeClock, RemoteCase, discard, git
 
 from ledger import gitcmd
 from ledger import lease as L
@@ -525,6 +525,7 @@ class StaleStateTests(RemoteCase):
     def test_credentials_given_through_the_environment_reach_git(self):
         import tempfile
         repo = Path(tempfile.mkdtemp(prefix="vadgr-env-"))
+        self.addCleanup(discard, repo)
         git(repo, "init", "-q")
         given = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "!echo given"}
         with mock.patch.dict(os.environ, given):
@@ -718,6 +719,7 @@ class LockTests(unittest.TestCase):
     def setUp(self):
         import tempfile
         self.path = Path(tempfile.mkdtemp(prefix="vadgr-lock-")) / "ledger.lock"
+        self.addCleanup(discard, self.path.parent)
 
     def test_a_second_thread_waits_for_the_first(self):
         lock = LedgerLock(self.path)
@@ -778,6 +780,7 @@ class TimeoutTests(unittest.TestCase):
     def test_a_hung_helper_does_not_outlive_the_timeout(self):
         import tempfile
         repo = Path(tempfile.mkdtemp(prefix="vadgr-hang-"))
+        self.addCleanup(discard, repo)
         git(repo, "init", "-q")
         pid_file = repo / "helper.pid"
         helper = repo / "helper.py"

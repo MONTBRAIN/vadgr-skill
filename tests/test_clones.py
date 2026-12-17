@@ -1,8 +1,10 @@
 import os
 import stat
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests.fake_github import BOT, DOCS, SETTINGS, SKILL, STORE
 from tests.support import FakeClock, RemoteCase, git
@@ -282,6 +284,21 @@ class StoreTests(HubCase):
     def test_an_absent_store_is_a_reason(self):
         work = self.work(settings=dict(SETTINGS, store="ORG/absent"))
         self.assertTrue(C.probe_store(work))
+
+
+class ThrowawayTests(unittest.TestCase):
+    def test_a_throwaway_that_cannot_be_made_leaves_no_folder(self):
+        # A heartbeat makes one on each tick, so a git that fails would leave a folder each time.
+        root = Path(tempfile.mkdtemp(prefix="vadgr-test-"))
+        self.addCleanup(C.discard, root)
+
+        def broken(path, *args, **kw):
+            raise C.gitcmd.GitError(args, None, "init failed")
+
+        with mock.patch.object(tempfile, "tempdir", str(root)), mock.patch.object(C.gitcmd, "run", broken):
+            with self.assertRaises(C.gitcmd.GitError):
+                C.throwaway("h1")
+        self.assertEqual(list(root.iterdir()), [])
 
 
 if __name__ == "__main__":
