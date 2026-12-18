@@ -414,6 +414,19 @@ class OldLockTests(unittest.TestCase):
             self.assertEqual(before_this_boot(lock, now=now, up_s=up), want, age)
         self.assertFalse(before_this_boot(folder / "none", now=now, up_s=1000))
 
+    def test_the_time_since_boot_counts_a_suspend(self):
+        # Monotonic time leaves a suspend out on Linux and macOS, so a lock written before one would look older
+        # than the boot. Linux counts it in CLOCK_BOOTTIME, macOS in CLOCK_MONOTONIC.
+        from supervisor import recovery as R
+        clocks = {7: 500.0, 6: 400.0}
+        with mock.patch.object(R.time, "clock_gettime", lambda c: clocks[c], create=True), \
+                mock.patch.object(R.time, "CLOCK_BOOTTIME", 7, create=True), \
+                mock.patch.object(R.time, "CLOCK_MONOTONIC", 6, create=True), \
+                mock.patch.object(R.time, "monotonic", lambda: 1.0):
+            for platform, want in (("linux", 500.0), ("darwin", 400.0), ("win32", 1.0)):
+                with mock.patch.object(R.sys, "platform", platform):
+                    self.assertEqual(R.since_boot_s(), want, platform)
+
 
 if __name__ == "__main__":
     unittest.main()

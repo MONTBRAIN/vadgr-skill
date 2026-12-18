@@ -4,6 +4,7 @@ stale locks, git's own check, and only then the new boot id."""
 from __future__ import annotations
 
 import subprocess
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -27,10 +28,20 @@ def stale_locks(repo: Path) -> list[Path]:
     return [p for p in folder.rglob("*") if p.is_file() and (p.name.endswith(".lock") or p.name == "gc.pid")]
 
 
+def since_boot_s() -> float:
+    """The seconds since this boot, a suspend included: monotonic time leaves it out on Linux and macOS, so after
+    a VM was paused a lock of this boot would look older than the boot."""
+    if sys.platform.startswith("linux"):
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    if sys.platform == "darwin":
+        return time.clock_gettime(time.CLOCK_MONOTONIC)       # on macOS it goes on while the system sleeps
+    return time.monotonic()
+
+
 def before_this_boot(path: Path, *, now: float | None = None, up_s: float | None = None) -> bool:
     """Whether a file was last written before this boot, so no process of it can hold
     it. A clock that went back says no, and then git itself is asked."""
-    now, up_s = time.time() if now is None else now, time.monotonic() if up_s is None else up_s
+    now, up_s = time.time() if now is None else now, since_boot_s() if up_s is None else up_s
     try:
         return now - path.stat().st_mtime > up_s + _MARGIN_S
     except OSError:

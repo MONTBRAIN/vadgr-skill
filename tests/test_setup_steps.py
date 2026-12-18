@@ -88,6 +88,7 @@ class StepsCase(HubCase):
         self.machine = FullMachine(self)
         self.outcomes = [Outcome("package", "blocked", "no script yet")]
         self.units, self.unit_problem, self.supervised, self.up = [], None, [], "supervisor started"
+        self.throughs = []
 
     def admit(self, work, platform, products):
         # The cells themselves are proved in test_admission.
@@ -100,10 +101,15 @@ class StepsCase(HubCase):
             def install(self):
                 case.units.append((platform, host_id, "install"))
                 return case.unit_problem
+
+            def start(self):
+                case.units.append((platform, host_id, "start"))
+                return None
         return Unit()
 
-    def supervise(self, home):
+    def supervise(self, home, through=None):
         self.supervised.append(home)
+        self.throughs.append(through)
         return self.up
 
     def publish(self):
@@ -317,6 +323,27 @@ class FullRunTests(StepsCase):
         self.assertEqual(self.states()[9], "pass", self.reasons(9))
         self.assertEqual(len(self.record("vadgr-macos-01")), 5)
         self.assertEqual(len(self.record("vadgr-win-01")), 5)
+
+    def test_on_macos_the_first_supervisor_is_started_by_its_unit(self):
+        self.outcomes = [Outcome("package", "pass", "")]
+        self.run_setup()
+        self.assertEqual(self.throughs, [None])                 # on Windows setup starts it itself
+        self.home = self.tmp / "home2"
+        self.skill = self.home / "skill"
+        self.machine = FullMachine(self, node="M2")
+        for name in ("vadgr", "vadgr-mobile", "skill"):
+            self.machine.github.answers[f"repos/{BOT}/{name}"] = {"fork": True, "parent": {"full_name": f"ORG/{name}"}}
+        self.run_setup(platform="macos", hostname="M2")
+        self.assertEqual(len(self.throughs), 2, self.reasons(10))
+        self.assertIsNone(self.throughs[1]())
+        self.assertIn(("macos", "vadgr-macos-01", "start"), self.units)
+
+    def test_on_linux_and_macos_and_nowhere_else_the_unit_starts_it(self):
+        from types import SimpleNamespace
+        unit = SimpleNamespace(start=lambda: None)
+        with mock.patch.object(setup, "_unit", lambda context: unit):
+            for platform, by_unit in (("linux", True), ("macos", True), ("windows", False), ("wsl", False)):
+                self.assertEqual(setup._starter(SimpleNamespace(platform=platform)) is unit.start, by_unit, platform)
 
     def test_no_credential_reaches_the_log_the_ledger_or_the_screen(self):
         (self.home / "credentials").mkdir(parents=True)

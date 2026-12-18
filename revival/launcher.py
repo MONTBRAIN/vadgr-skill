@@ -26,7 +26,7 @@ from ledger.control import DEFAULT_CONSTANTS  # noqa: E402
 from supervisor import exits, ticks  # noqa: E402
 from supervisor.alive import hung  # noqa: E402
 from supervisor.loop import holder  # noqa: E402
-from supervisor.machine import Process, boot_id, end, holders, started  # noqa: E402
+from supervisor.machine import Process, boot_id, end, started, supervisors  # noqa: E402
 from supervisor.pairs import PairStore, Pairs, SkillClone  # noqa: E402
 from supervisor.canary import Flag  # noqa: E402
 from supervisor.config import read_config  # noqa: E402
@@ -80,10 +80,10 @@ def strays(home: Path, platform: str) -> list[Process]:
     """Supervisor processes of this home, by their command lines: for a lock whose
     holder never wrote its name."""
     boot = boot_id(platform)
-    mine, here = holders("process.py", platform), holders(str(home), platform)
-    if boot is None or mine is None or here is None:
+    mine = supervisors(str(home), platform)
+    if boot is None or mine is None:
         return []
-    return [Process(pid, at, boot) for pid in sorted(set(mine) & set(here)) if pid != os.getpid()
+    return [Process(pid, at, boot) for pid in sorted(set(mine)) if pid != os.getpid()
             for at in [started(pid, platform)] if at is not None]
 
 

@@ -117,11 +117,21 @@ def _clones(context: Context) -> Result:
     return found(7, "forks, clones and the ledger", REFUSED, *reasons)
 
 
+def _unit(context: Context) -> Unit:
+    return Unit(context.platform, context.row["host_id"], context.home, context.run,
+                cadence_s=context.view.constants()["revival_cadence_s"], user_home=user_home())
+
+
+def _starter(context: Context) -> Callable[[], str | None] | None:
+    """On Linux and macOS the unit starts the first supervisor, so it is in the tree of every later one: the tree
+    that holds the macOS privacy grants, and the graphical session on Linux."""
+    return _unit(context).start if context.platform in ("linux", "macos") else None
+
+
 def _revival(context: Context) -> Result:
     clone = SkillClone(context.skill)
     store, pin = PairStore(context.home, clone), context.view.skill_pin(context.row["host_id"])[0]
-    unit = Unit(context.platform, context.row["host_id"], context.home, context.run,
-                cadence_s=context.view.constants()["revival_cadence_s"], user_home=user_home())
+    unit = _unit(context)
 
     def hook() -> str | None:
         path = context.home / "agent" / ".claude" / "settings.json"
@@ -237,7 +247,7 @@ def _admission(context: Context) -> Result:
         # After the record, so a host is never enabled that the ledger does
         # not know; a cut between the two runs the test again.
         write_durably(enabled, json.dumps({"schema": 1, "host_id": context.row["host_id"]}) + "\n")
-        said = supervise(context.home)
+        said = supervise(context.home, through=_starter(context))
         print(said or "the supervisor did not start: see logs/supervisor.log")
         if said is None:
             return result(BLOCKED, "the host is admitted and its supervisor did not start")
