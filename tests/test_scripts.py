@@ -83,10 +83,56 @@ class AttributionTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(style.main([str(there)]), 0)
                 self.assertNotEqual(style.main([str(Path(folder) / "gone.txt")]), 0)
-                with mock.patch.object(Path, "read_text", side_effect=PermissionError("held")):
+                with mock.patch.object(Path, "read_bytes", side_effect=PermissionError("held")):
                     self.assertNotEqual(style.main([str(there)]), 0)
-            with mock.patch.object(Path, "read_text", side_effect=PermissionError("held")):
+            with mock.patch.object(Path, "read_bytes", side_effect=PermissionError("held")):
                 self.assertTrue(attribution.check_files([there]))
+
+
+class MoreAttributionTests(unittest.TestCase):
+    def test_a_word_of_prohibition_after_a_credit_does_not_excuse_it(self):
+        for text in (CREDIT + "Claude Code, no manual edits.\n", "Written " + "by Opus 5; do not edit by hand\n",
+                     "This tool is not affiliated with anyone.\n" + CREDIT + "Claude Code\n"):
+            self.assertTrue(attribution.findings(text, "README.md", prose=True), text)
+        for rule in ("we never write " + CREDIT + "Claude\n", "Do not write\n" + CREDIT + "Claude footers\n",
+                     "A line such as `" + CREDIT + "Claude` is refused.\n"):
+            self.assertEqual(attribution.findings(rule, "AGENTS.md", prose=True), [], rule)
+        # A quote in code may be the text that the code writes.
+        self.assertTrue(attribution.findings('footer = "' + CREDIT + 'Claude Code"\n', "src/out.py", prose=True))
+
+    def test_more_forms_of_a_credit(self):
+        for text in (CREDIT + "**Claude Code**", CREDIT + "[**Claude Code**](https://x)", "Generated " + "via Claude Code",
+                     "Made " + "with Claude", "Co-" + "developed-by: Claude Opus", "Helped" + "-by: Claude <x@y>"):
+            self.assertTrue(attribution.findings(text + "\n", "commit"), text)
+
+    def test_the_author_and_the_committer_of_a_commit_are_read(self):
+        # Each alone: the identity of the model, which no message shows.
+        for options in ((["--author=Claude <" + IDENTITY + ">"], []), ([], ["-c", "user.email=" + IDENTITY])):
+            with tempfile.TemporaryDirectory() as folder:
+                repo = Path(folder)
+                git(repo, "init", "-q", "-b", "main")
+                git(repo, "commit", "-q", "--allow-empty", "-m", "chore: base")
+                git(repo, *options[1], "commit", "-q", "--allow-empty", *options[0], "-m", "fix: x")
+                got = subprocess.run([sys.executable, "-B", str(SCRIPTS / "check_no_ai_attribution.py"), "--git-range",
+                                      "HEAD~1..HEAD"], cwd=repo, capture_output=True)
+            self.assertEqual(got.returncode, 1, (options, got))
+
+    def test_a_file_of_two_bytes_a_letter_is_read(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for order in ("utf-16", "utf-16-le", "utf-16-be"):
+                wide = Path(folder) / f"{order}.md"
+                wide.write_bytes(("one " + chr(0x2014) + " two\n" + CREDIT + "Claude\n").encode(order))
+                self.assertTrue(attribution.check_files([wide]), order)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertNotEqual(style.main([str(wide)]), 0, order)
+
+    def test_a_dash_written_as_a_hexadecimal_entity(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for entity in ("&#x" + "2014;", "&#X" + "2013;", "&#x0" + "2014;", "&#0" + "8212;", "&#" + "8211;"):
+                page = Path(folder) / "page.html"
+                page.write_text("<p>a " + entity + " b</p>\n", encoding="utf-8")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertNotEqual(style.main([str(page)]), 0, entity)
 
 
 class SecretTests(unittest.TestCase):
@@ -138,6 +184,25 @@ class SecretTests(unittest.TestCase):
                                  cwd=repo, capture_output=True)
         said = (got.stdout + got.stderr).decode("utf-8", "replace")
         self.assertEqual((got.returncode, "wide.txt" in said), (1, True), said)
+
+    def test_no_word_on_the_line_excuses_a_token(self):
+        code, said = self.scan({"a.txt": f"key {TOKEN}  # secret-scan: " + "allow-test-fixture\n"})
+        self.assertEqual((code, "a.txt" in said), (1, True), said)
+
+    def test_a_tailscale_key(self):
+        code, said = self.scan({"t.env.txt": "TS_AUTHKEY=tskey-" + "auth-k1234567CNTRL-" + "AbCdEf0123456789XyZ0123\n"})
+        self.assertEqual((code, "t.env.txt" in said), (1, True), said)
+
+    def test_a_token_in_a_commit_message_of_the_range(self):
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder)
+            git(repo, "init", "-q", "-b", "main")
+            git(repo, "commit", "-q", "--allow-empty", "-m", "chore: base")
+            git(repo, "commit", "-q", "--allow-empty", "-m", f"fix: x\n\nthe key was {TOKEN}")
+            got = subprocess.run([sys.executable, "-B", str(SCRIPTS / "secret_patterns.py"), "--git-range", "HEAD~1..HEAD"],
+                                 cwd=repo, capture_output=True)
+        said = (got.stdout + got.stderr).decode("utf-8", "replace")
+        self.assertEqual((got.returncode, "message" in said), (1, True), said)
 
     def test_a_fine_grained_token(self):
         code, said = self.scan({"b.txt": f"key {FINE_GRAINED}\n"})

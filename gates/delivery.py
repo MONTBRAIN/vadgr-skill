@@ -367,6 +367,8 @@ class Delivery:
             if not isinstance(fields, dict) or not all(isinstance(fields.get(k), str) for k in ("repo", "branch")):
                 raise Unjudged("a push of this item cannot be read")
             branches.add((fields["repo"], fields["branch"]))
+        # The design branch is the iteration's: every item pushes it, and its patches build on it later.
+        branches = {(repo, branch) for repo, branch in branches if branch != design_branch(self.item.phase, self.item.iteration)}
         for repo, branch in sorted(branches):
             if self.read(f"repos/{fork_of(self.desk, repo)}/git/ref/heads/{branch}", missing=True) is not None:
                 left.append(f"{repo} {branch}")

@@ -27,9 +27,9 @@ PATTERNS = {
     "signed JWT": re.compile(rb"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}"),
     "GitHub token": re.compile(rb"gh[pousr]_[A-Za-z0-9]{30,}"),
     "GitHub fine-grained token": re.compile(rb"github_pat_[A-Za-z0-9_]{50,}"),
+    "Tailscale key": re.compile(rb"tskey-[a-z]+-[A-Za-z0-9-]{16,}"),
     "private key": re.compile(rb"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
 }
-ALLOW_TEST_FIXTURE = b"secret-scan: allow-test-fixture"
 KNOWN_TEST_VALUES = (b"sk-ant-oat01-" + b"VERYSECRETTOKEN",)
 def git(*args: str, check: bool = True) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(
@@ -69,8 +69,6 @@ def _lines(data: bytes) -> list[bytes]:
 
 
 def has_unallowed_match(pattern: re.Pattern[bytes], line: bytes) -> bool:
-    if ALLOW_TEST_FIXTURE in line:
-        return False
     for value in KNOWN_TEST_VALUES:
         line = line.replace(value, b"")
     return pattern.search(line) is not None
@@ -157,9 +155,12 @@ def scan(git_range: str | None, event_file: pathlib.Path | None, values=()) -> s
         for path in tracked_paths(commit):
             if unsafe_env_path(path):
                 findings.add((short, path, "tracked environment file"))
+        message = git("show", "-s", "--format=%B", commit).stdout
         for label, pattern in PATTERNS.items():
             for path in pattern_paths(commit, label, pattern):
                 findings.add((short, path, label))
+            if any(has_unallowed_match(pattern, item) for item in _lines(message)):
+                findings.add((short, "commit message", label))
 
     if values:
         for path in exact_value_paths(values):

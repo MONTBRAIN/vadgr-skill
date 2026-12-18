@@ -16,6 +16,7 @@ PATTERNS = {
     "signed JWT": re.compile(rb"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}"),
     "GitHub token": re.compile(rb"gh[pousr]_[A-Za-z0-9]{30,}"),
     "GitHub fine-grained token": re.compile(rb"github_pat_[A-Za-z0-9_]{50,}"),
+    "Tailscale key": re.compile(rb"tskey-[a-z]+-[A-Za-z0-9-]{16,}"),
     "private key": re.compile(rb"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
 }
 

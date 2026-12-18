@@ -66,6 +66,33 @@ def _looks_like(text: str) -> bool:
     return False
 
 
+def _substitutions(text: str, ps: bool) -> list[list[str]]:
+    """The commands that a text which the shell expands runs: each $( ), and in bash each backtick pair."""
+    found, j = [], 0
+    while j < len(text):
+        if text.startswith("$(", j):
+            depth, k = 1, j + 2
+            while k < len(text) and depth:
+                depth += {"(": 1, ")": -1}.get(text[k], 0)
+                k += 1
+            if depth:
+                raise Unclosed(")")
+            found.extend(_commands(text[j + 2:k - 1], ps))
+            j = k
+        elif not ps and text[j] == "`":
+            k = text.find("`", j + 1)
+            if k < 0:
+                raise Unclosed("`")
+            found.extend(_commands(text[j + 1:k], ps))
+            j = k + 1
+        else:
+            j += 1
+    return found
+
+
+_HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|(\\?)([\w.-]+))")
+
+
 def _commands(text: str, ps: bool = False) -> list[list[str]]:
     """The simple commands of a shell text, with those inside a substitution. PowerShell's escape is the
     backtick and its backslash is a letter; in both a script block's braces end a command."""
@@ -99,7 +126,33 @@ def _commands(text: str, ps: bool = False) -> list[list[str]]:
         found.extend(_commands(text[start:j], ps))
         return j + 1
 
+    def bodies(j: int) -> int:
+        """Reads the body of each heredoc of the line that ended, and gives the place after the last. A body
+        that a shell of the line reads, as `bash <<EOF` or `cat <<EOF | bash`, is commands."""
+        run = any(_unwrapped(words)[:1] and _name(_unwrapped(words)[0]) in _SHELLS | {"ssh", "source", "."}
+                  for words in out[first:])
+        for delimiter, expands, tabs in pending:
+            lines = []
+            while True:
+                if j >= n:
+                    raise Unclosed("<<")
+                k = text.find("\n", j)
+                k = n if k < 0 else k
+                line = text[j:k]
+                j = k + 1
+                if (line.lstrip("\t") if tabs else line).rstrip("\r") == delimiter:
+                    break
+                lines.append(line)
+            if run:
+                found.extend(_commands("\n".join(lines), ps))
+            elif expands:
+                found.extend(_substitutions("\n".join(lines), ps))
+        pending.clear()
+        return j
+
     found: list[list[str]] = []
+    pending: list[tuple[str, bool, bool]] = []          # the heredocs of this line: delimiter, expanded, tabs cut
+    first = 0                                           # where the commands of this line begin in out
     while i < n:
         c = text[i]
         if ps and c == "`" and i + 1 < n:
@@ -155,12 +208,35 @@ def _commands(text: str, ps: bool = False) -> list[list[str]]:
             else:
                 found.extend(_commands(text[i + 1:j - 1], ps))
                 word, has_word, i = word + text[i:j], True, j          # and it stays a word of this command
+        elif not ps and text.startswith("<<<", i):
+            end_word()                  # a here-string of bash: the word after it is read as any word
+            i += 3
+        elif not ps and text.startswith("<<", i):
+            # A heredoc: its body, from the next line to the delimiter, is what the command reads, not commands.
+            here = _HEREDOC.match(text, i)
+            if here is None:
+                raise Unclosed("<<")
+            end_word()
+            delimiter = next(g for g in (here[2], here[3], here[5]) if g is not None)
+            pending.append((delimiter, here[5] is not None and not here[4], here[1] == "-"))
+            i = here.end()
+        elif ps and c == "@" and not has_word and text[i + 1:i + 2] in ("'", '"') and text[i + 2:i + 4].lstrip("\r")[:1] == "\n":
+            # A here-string: its text ends at the quote and @ that begin a line.
+            close = re.compile(r"\n" + re.escape(text[i + 1]) + "@").search(text, i + 2)
+            if close is None:
+                raise Unclosed(text[i + 1] + "@")
+            body = text[text.index("\n", i) + 1:close.start()]
+            if text[i + 1] == '"':
+                found.extend(_substitutions(body, True))
+            word, has_word, i = word + body, True, close.end()
         elif c == "#" and not has_word:
             j = text.find("\n", i)
             i = n if j < 0 else j
         elif c in ";|&()\n":
             end_command()
-            i += 1
+            i = bodies(i + 1) if c == "\n" and pending else i + 1
+            if c == "\n":
+                first = len(out) - 1
         elif c.isspace():
             end_word()
             i += 1
