@@ -425,6 +425,13 @@ class UseTests(UseCase):
         self.assertIsNone(Arbiter(self.home).holder())
         self.assertEqual(notes(self.home), [])
 
+    def test_a_help_option_of_adb_is_adbs(self):
+        self.bridge("m2")
+        self.call("take", "--cell", "F01")
+        self.answer = Call(0, json.dumps({"state": "ran", "code": 0, "out": "x"}), "")
+        self.assertEqual(self.call("adb", "-s", "p", "shell", "df", "-h")[1]["state"], "ran")
+        self.assertIn("-h", self.sent[-1][-1])
+
     def test_the_command_goes_as_it_is(self):
         self.bridge("m2")
         self.call("take", "--cell", "F01")

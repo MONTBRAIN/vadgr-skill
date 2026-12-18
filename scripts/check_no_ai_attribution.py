@@ -29,10 +29,11 @@ import sys
 # The models by their own names too, which a credit can use with no vendor.
 MODELS = r"opus|sonnet|haiku|fable|mythos"
 PATTERNS: list[tuple[str, str]] = [
-    (r"(?im)^[^\S\n]*co-authored-by\s*:.*\b(claude|gpt|codex|copilot|cursor|gemini|anthropic|openai|" + MODELS + r")\b",
-     "a Co-Authored-By trailer crediting a model or its vendor"),
-    # A tool's own footer puts its name in a link: "with [Name](...)".
-    (r"(?i)\b(generated|written|authored|created)[\s-]+(with|by|using)\s*:?\s*\[?"
+    # Any trailer of the form Name-by: that names one, as Co-Authored-By or Co-developed-by.
+    (r"(?im)^[^\S\n]*[a-z]+(-[a-z]+)*-by\s*:.*\b(claude|gpt|codex|copilot|cursor|gemini|anthropic|openai|" + MODELS + r")\b",
+     "a trailer crediting a model or its vendor"),
+    # A tool's own footer puts its name in a link or in bold: "with [**Name**](...)".
+    (r"(?i)\b(generated|written|authored|created|made)[\s-]+(with|by|using|via)\s*:?\s*[\[*_]*"
      r"(claude|chatgpt|gpt-[0-9]|codex|copilot|cursor|gemini|" + MODELS + r"|an?\s+(ai|llm))\b",
      "a generated-with credit"),
     (r"(?i)\b(claude|codex|copilot|" + MODELS + r")\s+(code\s+)?(wrote|generated|authored)\b",
@@ -74,12 +75,28 @@ def findings(text: str, where: str, prose: bool = False) -> list[str]:
         for match in re.finditer(pattern, text):
             number = text[: match.start()].count("\n") + 1
             line = lines[number - 1] if number <= len(lines) else ""
-            # The line before matters too, because prose wraps.
+            # A rule names the form after the word that forbids it, in the same sentence, which may begin
+            # on the line before, as prose wraps; or it quotes the form.
             previous = lines[number - 2] if number >= 2 and pattern != _IDENTITY else ""
-            if prose and pattern != _TRAILER and (PROHIBITION.search(line) or PROHIBITION.search(previous)):
+            column = match.start() - (text.rfind("\n", 0, match.start()) + 1)
+            sentence = re.split(r"[.!?;]\s", previous + "\n" + line[:column])[-1]
+            quoted = column > 0 and line[column - 1] == "`"          # a quote in code may be what it writes
+            if prose and pattern != _TRAILER and (PROHIBITION.search(sentence) or quoted):
                 continue
             out.append(f"{where}:{number}: {why}")
     return out
+
+
+def text_of(data: bytes) -> str:
+    """A text in the width it was written in: UTF-16 by its byte order mark, or by the NUL byte that
+    stands beside each ASCII letter; else UTF-8."""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16", "ignore")
+    if data[1::2].count(0) > len(data) // 4:
+        return data.decode("utf-16-le", "ignore")
+    if data[0::2].count(0) > len(data) // 4:
+        return data.decode("utf-16-be", "ignore")
+    return data.decode("utf-8", "ignore")
 
 
 def git(*args: str) -> str:
@@ -96,6 +113,8 @@ def check_range(git_range: str) -> list[str]:
     for rev in revs:
         message = git("show", "-s", "--format=%B", rev)
         problems += findings(message, f"commit {rev[:12]}")
+        # Who the commit says wrote it and made it, which no message shows.
+        problems += findings(git("show", "-s", "--format=%an <%ae>%n%cn <%ce>", rev), f"commit {rev[:12]} author")
     return problems
 
 
@@ -127,7 +146,7 @@ def check_files(paths: list[pathlib.Path]) -> list[str]:
             continue
         # A file that is named and cannot be read is no pass.
         try:
-            problems += findings(path.read_text(encoding="utf-8", errors="ignore"), rel, prose=True)
+            problems += findings(text_of(path.read_bytes()), rel, prose=True)
         except OSError as exc:
             problems.append(f"{rel}: it cannot be read: {exc}")
     return problems

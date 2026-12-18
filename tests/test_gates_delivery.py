@@ -288,6 +288,12 @@ class CleanTests(DeliveryCase):
         got = self.gate("clean-trees")[1]
         self.assertEqual((got["result"], f"{HOST}/p" in got["why"]), ("refused", True))
 
+    def test_the_design_branch_is_of_the_iteration_and_not_left_by_the_item(self):
+        # Every item of the iteration pushes it, and the patches of the iteration build on it later.
+        self.pushed(branch="vadgr/1.14/design")
+        self.api.answers[f"repos/{REPO}/git/ref/heads/vadgr/1.14/design"] = {"object": {"sha": self.head}}
+        self.assertEqual(self.result("clean-trees"), "pass")
+
     def test_a_branch_of_another_item_is_not_this_ones(self):
         self.pushed(branch=f"{HOST}/q", item="item-2")
         self.api.answers[f"repos/{REPO}/git/ref/heads/{HOST}/q"] = {"object": {"sha": self.head}}

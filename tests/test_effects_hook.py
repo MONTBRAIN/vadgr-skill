@@ -54,10 +54,21 @@ EFFECTS = (
     "git --git-dir=${D}/.git push", "curl https://api.github.com/repos/${R}/issues -d x", "adb -s ${S} install x.apk",
     "python ${V}/phone/use.py adb install x", "{ git push; }", "adb shell -t pm install x", "adb shell pm install-create",
     "adb shell sh -c 'pm install x'", "adb exec-out pm install x", 'gh api graphql -f query="$Q"',
-    'gh api graphql -f query="$(cat q.graphql)"', "echo {; git push origin b", "git -C {x} push", "adb shell -t input tap 1 2",
+    'gh api graphql -f query="$(cat q.graphql)"', "echo {; git push origin b", "git -C {x} push", "cat <<EOF\nit's $(git push)\nEOF",
+    "bash <<'EOF'\ngit push\nEOF", "sh -s <<'EOF'\ngh pr merge 5\nEOF", "sudo bash <<EOF\ngit push\nEOF",
+    "wsl bash <<'EOF'\ngit push\nEOF", "cat <<'EOF' | bash\ngit push\nEOF", "ssh h <<'EOF'\ngit push\nEOF",
+    "source /dev/stdin <<'EOF'\ngit push\nEOF", 'cat <<< "$(git push)"',
+    'jq . <<< "$(gh api -X POST repos/o/r/issues)"', "cat <<EOF\nit's `git push`\nEOF",
+    "cat <<'EOF'\nx\nEOF\ngit push origin b", "cat <<'EOF'\nit's not closed\ngit push", "adb shell -t input tap 1 2",
     "adb shell sh -c 'input tap 1 2'", "adb shell su 0 input tap 1 2", "python -B \"/v/s/phone/use.py\" --nonce n adb -s S install -r x.apk",
 )
 ALLOWED = (
+    # A message of more lines, with an apostrophe, as the shell tool writes one; and a heredoc of notes.
+    "git commit -m \"$(cat <<'EOF'\nfix: retry the push that did not land\n\nThe runner's answer was lost.\nEOF\n)\"",
+    "cat > findings.txt <<'EOF'\nThe child can't reach gh pr view (yet\nEOF",
+    "cat <<-EOF > notes.txt\n\tgit: it's the push of $HOME\n\tEOF\ngit status",
+    "bash -c 'git log'\ncat > notes.txt <<'EOF'\ngit: it's the push\nEOF",
+    'cat <<< "git: the push"',
     "git commit -m \"$(cat <<'EOF'\nfix: the phone test doesn't find adb\nEOF\n)\"", "git -C ${DIR} log",
     "echo 'it's'; curl https://example.com -d x", "adb shell dumpsys input",
     "git status", "git commit -m 'git push later'", "git log --grep push", "git fetch origin", "git stash push -m x",
@@ -93,11 +104,14 @@ PS_EFFECTS = (
     "Start-Process powershell -ArgumentList '-Command','git push'",
     "Start-Process -FilePath 'C:\\Program Files\\Git\\bin\\git.exe' -ArgumentList push",
     "Start-Process 'C:\\Program Files\\Git\\bin\\git.exe' push",
+    'git commit -m @"\nit\'s $(git push)\n"@', "git commit -m @'\nx\n'@; git push",
     "git -C ${DIR} push origin b",
     'Invoke-RestMethod -Method Post -Headers @{ Authorization = "token $t" } -Uri https://api.github.com/repos/o/r/issues -Body $b',
     'irm -Headers @{Accept="x"} -Uri https://api.github.com/x -Method Post -Body $b',
 )
 PS_ALLOWED = (
+    "git commit -m @'\nfix: retry the push that did not land\n\nThe runner's answer was lost.\n'@",
+    'git commit -m @"\ntest: the hook\'s reading of gh pr view\n"@',
     "git commit -m @'\nfix: doesn't find adb\n'@", "$h = @{ a = 1 }; $h.a", "if ($x) { git log } else { git status }",
     "Invoke-RestMethod -Headers @{Accept='x'} -Uri https://api.github.com/repos/o/r",
     "$x = git status", "Get-ChildItem | ForEach-Object { $_.Name }", 'git -C "C:\\w\\" status', 'Write-Host "a`"b"',

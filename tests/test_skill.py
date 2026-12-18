@@ -22,6 +22,15 @@ class SkillFileTests(unittest.TestCase):
         self.assertIn("\nname: vadgr\n", head)
         self.assertRegex(head, r"\ndescription: \S")
 
+    def test_the_scripts_that_take_no_nonce_are_named(self):
+        # ask.py answer and read take none, and refuse one.
+        rule = next(s for s in " ".join(self.text.split()).split(". ") if "takes `--nonce <nonce> --token <token>`" in s)
+        self.assertIn("ask.py", rule)
+        for word in ("answer", "read"):
+            r = subprocess.run([sys.executable, "-B", str(SKILL / "supervisor/ask.py"), word, "--nonce", "n", "--token", "t"],
+                               capture_output=True, text=True, timeout=60)
+            self.assertIn("unrecognized arguments", r.stderr, word)
+
     def test_every_script_that_it_names_exists(self):
         named = set(re.findall(r"SKILL/([a-z]+/[a-z_]+\.py)", self.text))
         self.assertGreaterEqual(len(named), 6)
@@ -150,6 +159,9 @@ class ItemFileTests(unittest.TestCase):
 
     def test_an_item_that_waits_for_another_host_is_not_blocked(self):
         self.assertIn("never `blocked` to wait for another host", " ".join(self.text.split()))
+
+    def test_it_does_not_say_that_the_verifying_job_is_still_to_be_built(self):
+        self.assertNotIn("until it is built", " ".join(self.text.split()))
 
     def test_the_skill_file_sends_a_session_to_it(self):
         self.assertIn("SKILL/ITEM.md", (SKILL / "SKILL.md").read_text(encoding="utf-8"))

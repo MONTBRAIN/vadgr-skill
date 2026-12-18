@@ -355,6 +355,7 @@ class PatternTests(unittest.TestCase):
         self.assertEqual({k: (v.pattern, v.flags) for k, v in secrets_in.PATTERNS.items()},
                          {k: (v.pattern, v.flags) for k, v in secret_patterns.PATTERNS.items()})
         self.assertFalse(secrets_in.holds("a plain reason"))
+        self.assertTrue(secrets_in.holds("TS_AUTHKEY=tskey-" + "auth-k1234567CNTRL-" + "AbCdEf0123456789XyZ0123"))
         self.assertTrue(secrets_in.holds("-----BEGIN " + "PRIVATE KEY-----"))
         self.assertFalse(secrets_in.holds("\ud800"))
 

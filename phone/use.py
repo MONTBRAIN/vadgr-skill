@@ -113,7 +113,10 @@ def _served(home: Path, token: str) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="phone/use.py")
+    parser = argparse.ArgumentParser(prog="phone/use.py", add_help=False)    # an -h after adb is adb's
+    if argv[:1] in (["-h"], ["--help"]):
+        parser.print_help()
+        return 0
     parser.add_argument("--home", type=Path, default=H.default_home())
     parser.add_argument("--nonce", required=True)
     parser.add_argument("--token", required=True)

@@ -96,8 +96,6 @@ DASHES = {
 ENCODED = {   # style-check: allow
     "&mdash;": "em dash, written as an HTML entity",   # style-check: allow
     "&ndash;": "en dash, written as an HTML entity",   # style-check: allow
-    "&#8212;": "em dash, written as a numeric entity",   # style-check: allow
-    "&#8211;": "en dash, written as a numeric entity",   # style-check: allow
     "\\u2014": "em dash, written as a unicode escape",   # style-check: allow
     "\\u2013": "en dash, written as a unicode escape",   # style-check: allow
 }
@@ -153,9 +151,25 @@ def targets(args: list[str]) -> list[pathlib.Path]:
     return sorted(set(out))
 
 
+# A dash as a number, in decimal or in hexadecimal, with leading zeros or none.
+NUMERIC = re.compile(r"&#(0*821[12]|[xX]0*201[34]);")
+
+
+def text_of(data: bytes) -> str:
+    """A text in the width it was written in: UTF-16 by its byte order mark, or by the NUL byte that
+    stands beside each ASCII letter; else UTF-8."""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16", "ignore")
+    if data[1::2].count(0) > len(data) // 4:
+        return data.decode("utf-16-le", "ignore")
+    if data[0::2].count(0) > len(data) // 4:
+        return data.decode("utf-16-be", "ignore")
+    return data.decode("utf-8", "ignore")
+
+
 def scan(path: pathlib.Path) -> tuple[list[str], list[str]]:
     # A file that cannot be read raises, and main says so: it is no clean file.
-    lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    lines = text_of(path.read_bytes()).splitlines()
     errors, warnings = [], []
     full = path.resolve()
     try:
@@ -188,6 +202,9 @@ def scan(path: pathlib.Path) -> tuple[list[str], list[str]]:
             if enc in line:
                 errors.append(f"{rel}:{n} {label} - it renders as one\n"
                               f"          {line.strip()[:96]}")
+        if NUMERIC.search(line):
+            errors.append(f"{rel}:{n} dash, written as a numeric entity - it renders as one\n"
+                          f"          {line.strip()[:96]}")
         for pat, name in TELLS:
             if pat.search(line):
                 warnings.append(f"{rel}:{n} '{name}'\n"

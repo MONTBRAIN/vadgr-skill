@@ -171,7 +171,19 @@ def _prose(c: Context) -> dict[str, bytes]:
     """The changed files that a person wrote, as the head holds them. A picture has no words, and a capture stays
     as it was, in a private repository."""
     public = c.worktree.repo in PUBLIC
-    return {n: data for n, data in c.blobs().items() if (public or not is_captured_artifact(Path(n))) and b"\0" not in data}
+    return {n: text for n, data in c.blobs().items() if public or not is_captured_artifact(Path(n))
+            for text in [_utf8(data)] if b"\0" not in text}
+
+
+def _utf8(data: bytes) -> bytes:
+    """A text written in UTF-16, by its byte order mark or by the NUL byte beside each ASCII letter, as the
+    judges read text, and as the scripts read it; any other file as it is, so one with NUL bytes stays a picture."""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16", "replace").encode("utf-8")
+    for odd, order in ((data[1::2], "utf-16-le"), (data[0::2], "utf-16-be")):
+        if odd.count(0) > len(data) // 4 and data.count(0) == odd.count(0):
+            return data.decode(order, "replace").encode("utf-8")
+    return data
 
 
 def _passes(c: Context, judge: Path, files: dict[str, bytes]) -> None:

@@ -24,7 +24,7 @@ Run exactly this first, with no other argument. Go on only when it prints `main 
 PY SKILL/commands/resume.py --supervised <nonce> <token>
 ```
 
-Every script after that one but `status` and `network` takes `--nonce <nonce> --token <token>` at its end, and prints one JSON
+Each script after it but `status`, `network` and `ask.py answer` and `read` takes `--nonce <nonce> --token <token>` last, and prints one JSON
 answer: a `state`, or a `result` from a gate script. **When an answer has the state `leave`, `end` or `exit`, end
 your turn at once, with no other call.** The supervisor starts the next session.
 

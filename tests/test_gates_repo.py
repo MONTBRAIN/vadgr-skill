@@ -421,6 +421,16 @@ class ScriptTests(GateCase):
             got = self.gate(gate)[1]
             self.assertEqual((got["result"], "a.txt" in got["why"]), ("refused", True), (gate, got))
 
+    def test_a_text_of_two_bytes_a_letter_is_judged(self):
+        self.real_judges("check_no_ai_attribution")
+        (self.path / "src").mkdir(exist_ok=True)
+        for k, order in enumerate(("utf-16", "utf-16-le", "utf-16-be")):
+            (self.path / "src" / f"b{k}.md").write_bytes(("Notes.\nGenerated " + "with Claude\n").encode(order))
+            git(self.path, "add", "-A")
+            git(self.path, "commit", "-q", "-m", f"feat: y{k}")
+            got = self.gate("attribution")[1]
+            self.assertEqual((got["result"], f"b{k}.md" in got["why"]), ("refused", True), (order, got))
+
     def test_more_files_than_one_command_takes(self):
         self.real_judges("check_no_ai_attribution")
         self.commit("feat: x", {f"src/{'a' * 60}/{'b' * 60}/{n:04}.txt": "fine\n" for n in range(300)})
