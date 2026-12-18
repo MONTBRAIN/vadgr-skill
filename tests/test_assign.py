@@ -731,5 +731,28 @@ class AstrayTests(AssignCase):
         self.assertEqual(marks(), {"vadgr-1.0.0": False, "vadgr-1.1.0": False})
 
 
+
+class AstrayFixTests(unittest.TestCase):
+    def test_a_defect_waits_when_its_patch_is_a_minor_that_is_astray(self):
+        # It would else be written to that item at every call, and no free minor would ever be given.
+        from types import SimpleNamespace
+        from ledger.records import Record
+        from oracle.plans import Iteration
+        from verify.mode import Facts
+        records = [
+            Record("c-1", "cond", "assignment", "2026-12-10T00:00:00Z", {"item": "vadgr-0.6.1", "host": "host-a", "epoch": 1,
+                   "repos": ["o/vadgr", "o/docs"], "phase": 1, "iteration": 13, "repo": "o/vadgr", "minor": "0.6.1", "lease": [1, 1]}),
+            Record("a-1", "host-a", "item", "2026-12-10T00:00:01Z", {"item": "vadgr-0.6.1", "epoch": 1, "state": "blocked", "head": "",
+                   "from": "implementing", "why": "astray", "phase": 1, "iteration": 13, "repo": "o/vadgr", "minor": "0.6.1"}),
+            Record("o-1", "cond", "defect", "2026-12-11T00:00:00Z", {"key": "d1", "repo": "vadgr", "at": "2026-12-11T00:00:00Z",
+                   "kinds": ["revert"], "sources": ["revert:abc"]})]
+        order = [Iteration(1, 13, {"vadgr": ("0.7.0",)}), Iteration(1, 14, {"vadgr": ("0.6.1",)})]
+        facts = Facts((), {("vadgr", "0.6.0"): "2026-12-01T00:00:00Z"})
+        products = {"o/vadgr": Shipped(("v0.6.0",), frozenset({"abc"}), ())}
+        gone = {a["item"] for a in P.astray(order, facts, records, {r: s.tags for r, s in products.items()})}
+        self.assertEqual(gone, {"vadgr-0.6.1"})
+        work = assign._Fixes(SimpleNamespace(ledger=None), "host-b", "o/docs", order, products, {}, records, gone, {})
+        self.assertEqual(work.defects(), [])
+
 if __name__ == "__main__":
     unittest.main()

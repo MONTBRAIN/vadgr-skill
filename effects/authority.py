@@ -94,7 +94,11 @@ class Authority:
         newest: list[dict] = []
         for record in self._view.all_records():
             body = record.body if isinstance(record.body, dict) else {}
-            if record.kind != "assignment" or body.get("item", item) != item:
+            if record.kind != "assignment":
+                continue
+            if not isinstance(body.get("item"), str):
+                return f"an assignment of {item} cannot be read"          # it would else be one of every item
+            if body["item"] != item:
                 continue
             if record.opaque or type(body.get("epoch")) is not int or not isinstance(body.get("repos"), list):
                 return f"an assignment of {item} cannot be read"

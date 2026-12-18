@@ -199,7 +199,7 @@ class _Fixes:
             repo = self._by_name.get(d.repo)
             if repo in self._products and d.key not in self._held and P.asks(d, self._products[repo].tags, self._products[repo].after):
                 into = self._fix(repo)
-                if isinstance(into, P.Fix):
+                if isinstance(into, P.Fix) and into.item not in self._gone:     # an astray item takes nothing
                     found.append((d, into))
         return found
 

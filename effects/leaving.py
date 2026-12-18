@@ -78,7 +78,7 @@ class Leaving:
         pull = object_at(self._tools, f"repos/{fields['repo']}/pulls/{fields['number']}", missing=True)
         ours = (item_branch(record.phase, record.iteration, item), design_branch(record.phase, record.iteration))
         head = text_of(pull, "head", "ref") if pull is not None else None
-        if kind == "close-pull-request" and head == ours[1]:
+        if kind in ("close-pull-request", "close-issue") and head == ours[1]:      # GitHub closes a pull request by either
             return f"{where} is the design pull request of the iteration: every item of it has its design there"
         return None if head in ours else f"{where} is no pull request of {item}"
 

@@ -43,12 +43,15 @@ def _documents(c: Context, item: Item) -> dict[str, str]:
     return {p.name: p.read_text(encoding="utf-8") for p in found}
 
 
+def _prose(text: str) -> str:
+    """The text with each code block as one word, so a heading or a question inside it is neither,
+    and a section that holds only a block, such as a file tree, is still written."""
+    return re.sub(r"^```.*?^```\s*$", "(code)", text, flags=re.MULTILINE | re.DOTALL)
+
+
 def _sections(text: str) -> dict[str, str]:
-    """Each section of the second level. A code block stands as one word, so a
-    heading or a question inside it is neither, and a section that holds only a
-    block, such as a file tree, is still written."""
-    prose = re.sub(r"^```.*?^```\s*$", "(code)", text, flags=re.MULTILINE | re.DOTALL)
-    parts = re.split(r"^## +(.+?)\s*$", prose, flags=re.MULTILINE)
+    """Each section of the second level."""
+    parts = re.split(r"^## +(.+?)\s*$", _prose(text), flags=re.MULTILINE)
     return {name: body for name, body in zip(parts[1::2], parts[2::2])}
 
 
@@ -105,7 +108,7 @@ def _design(c: Context, item: Item, records: list[Record]) -> str:
             body = next((b for n, b in sections.items() if n.lower().startswith(wanted.lower())), None)
             if body is None or not body.strip():
                 raise Refused(f"{name} has no {wanted}")
-        prose = "\n".join(f"## {n}\n{b}" for n, b in sections.items())
+        prose = _prose(text)              # all of it, the text before its first section too
         found = _STANDS_IN.search(prose) or next((m for m in [re.search(r"\?\s*$", line) for line in prose.splitlines()] if m), None)
         if found is not None:
             raise Refused(f"{name} leaves something undecided")

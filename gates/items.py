@@ -81,7 +81,7 @@ class Items:
         why = refreshed(self.view)
         if why is not None:
             raise Refused(why)
-        self.records = self.view.all_records()
+        self.records = self.view.with_own(self.host.ledger)     # the newest result counts, pushed or not yet
 
     def _mine(self, item: str, epoch: int) -> None:
         if not holds(self.view, self.host.host_id, item, epoch):

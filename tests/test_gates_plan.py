@@ -258,6 +258,11 @@ class DesignTests(PlanCase):
             self.design(DESIGN.replace("One thing, and why.\n", "One thing, and why.\n" + text))
             self.assertEqual(self.result("design-documents"), "refused", text)
 
+    def test_what_stands_in_before_the_first_section_counts_too(self):
+        for text in ("Status: TBD\n\n", "Which store do we use?\n\n"):
+            self.design(text + DESIGN)
+            self.assertEqual(self.result("design-documents"), "refused", text)
+
     def test_a_question_in_code_is_no_decision(self):
         self.design(DESIGN.replace("One thing, and why.\n", "One thing.\n\n```\nlet x = y?;\nis it?\n```\n"))
         self.assertEqual(self.result("design-documents"), "pass")
