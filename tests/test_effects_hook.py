@@ -40,9 +40,26 @@ EFFECTS = (
     "Invoke-RestMethod -Method:Delete https://api.github.com/x", "git subtree push --prefix d origin b", "git subtree --prefix=d push origin b", "git subtree -P d push origin b",
     "git lfs push origin main",
     'powershell -Com "git push"', 'pwsh -c "git push"',
-    "timeout 60 adb install x.apk", "python /v/skill/phone/use.py adb install x.apk", "python -B \"/v/s/phone/use.py\" --nonce n adb -s S install -r x.apk",
+    "timeout 60 adb install x.apk", "python /v/skill/phone/use.py adb install x.apk",
+    # The sixteenth audit: a quoted phone command, an install by pm, gh groups that write, commands run by another one.
+    "adb shell 'input text 123456'", 'adb -s S shell "input tap 10 10"', "adb -s S shell pm install /x.apk",
+    "adb shell cmd package install x", "python /v/skill/phone/use.py adb -s S shell pm install /data/x.apk",
+    "gh project item-add 1 --owner o --url u", "gh ssh-key add k.pub", "gh gpg-key add k", "gh auth logout", "gh auth refresh -s x",
+    "gh auth setup-git", "gh alias set p 'pr create'", "gh extension install o/x", "gh api graphql -F query=@q.graphql",
+    "gh api graphql --input body.json", "git submodule foreach git push", "git submodule foreach 'git push'",
+    "find . -name x -exec git -C {} push \\;", "caffeinate git push", "flock /tmp/l git push", "watch -n 5 git push",
+    "curl --data-ascii x https://api.github.com/x", "curl -X POST api.github.com/repos/x",
+    # Fable's review: a ${VAR} before the effect word, and what follows find, the phone's shell or graphql.
+    "git -C ${DIR} push origin b", "gh -R ${REPO} pr merge 5", "gh api repos/${OWNER}/${REPO}/issues -f title=x",
+    "git --git-dir=${D}/.git push", "curl https://api.github.com/repos/${R}/issues -d x", "adb -s ${S} install x.apk",
+    "python ${V}/phone/use.py adb install x", "{ git push; }", "adb shell -t pm install x", "adb shell pm install-create",
+    "adb shell sh -c 'pm install x'", "adb exec-out pm install x", 'gh api graphql -f query="$Q"',
+    'gh api graphql -f query="$(cat q.graphql)"', "echo {; git push origin b", "git -C {x} push", "adb shell -t input tap 1 2",
+    "adb shell sh -c 'input tap 1 2'", "adb shell su 0 input tap 1 2", "python -B \"/v/s/phone/use.py\" --nonce n adb -s S install -r x.apk",
 )
 ALLOWED = (
+    "git commit -m \"$(cat <<'EOF'\nfix: the phone test doesn't find adb\nEOF\n)\"", "git -C ${DIR} log",
+    "echo 'it's'; curl https://example.com -d x", "adb shell dumpsys input",
     "git status", "git commit -m 'git push later'", "git log --grep push", "git fetch origin", "git stash push -m x",
     "git subtree split", "git config push.default simple", "echo git push", "echo 'gh pr create'", "grep -r 'git push' .",
     "cat git-push-notes.md", "git show push", "git checkout push", "git branch push", "git remote -v", "# git push", "ls # then; git push", "# first; git push\nls",
@@ -60,6 +77,32 @@ ALLOWED = (
     "gh api repos/x/y --jq .name", "Invoke-RestMethod -Method:Get https://api.github.com/x",
     "wget -T 10 https://api.github.com/x", "Invoke-RestMethod https://api.github.com/x -TimeoutSec 30",
     "Invoke-RestMethod https://api.github.com/x -FollowRelLink",
+    "find . -name '*.py' -exec grep -l x {} +", "gh search repos x", "gh status", "gh pr checkout 5", "gh run download 5",
+    "gh repo clone x/y", "echo ${HOME}", "ls {a,b}", "gh --version", "gh api graphql -F owner=o -f query='query { x }'",
+)
+# What the same session types in PowerShell: an assignment, a script block, its own escape.
+PS_EFFECTS = (
+    "$out = git push origin b 2>&1", "$null = git push", "$pr = gh pr create -t x", "$r = gh api -X POST repos/x/y/issues",
+    "$out=git push", "[string]$o = git push", "try { git push } catch { $_ }", "Measure-Command { git push }",
+    "Get-ChildItem | ForEach-Object { git -C $_ push }", "% { gh pr merge 5 }", "Invoke-Command { git push }",
+    "Start-Job { git push }", "Start-Process git -ArgumentList push", "Start-Process git -ArgumentList 'push origin b'",
+    'git -C "C:\\w\\" push origin b; git -C "C:\\v\\" status', 'powershell -NoProfile "git push origin b"',
+    'Invoke-RestMethod -Method Post -Uri https://api.github.com/x -Body "{`"body`":`"done`"}"',
+    'curl.exe -X POST https://api.github.com/x -d "{`"a`":1}"', "git -C C:\\w\\ push origin b",
+    "Start-Process git -ArgumentList '-C','x','push'", "Start-Process gh -ArgumentList '--repo','o/r','pr','merge','5'",
+    "Start-Process powershell -ArgumentList '-Command','git push'",
+    "Start-Process -FilePath 'C:\\Program Files\\Git\\bin\\git.exe' -ArgumentList push",
+    "Start-Process 'C:\\Program Files\\Git\\bin\\git.exe' push",
+    "git -C ${DIR} push origin b",
+    'Invoke-RestMethod -Method Post -Headers @{ Authorization = "token $t" } -Uri https://api.github.com/repos/o/r/issues -Body $b',
+    'irm -Headers @{Accept="x"} -Uri https://api.github.com/x -Method Post -Body $b',
+)
+PS_ALLOWED = (
+    "git commit -m @'\nfix: doesn't find adb\n'@", "$h = @{ a = 1 }; $h.a", "if ($x) { git log } else { git status }",
+    "Invoke-RestMethod -Headers @{Accept='x'} -Uri https://api.github.com/repos/o/r",
+    "$x = git status", "Get-ChildItem | ForEach-Object { $_.Name }", 'git -C "C:\\w\\" status', 'Write-Host "a`"b"',
+    "Measure-Command { cargo test }", "$env:A = 'b'; cargo build", "git log `\n  --oneline; Write-Host 'push done'",
+    'git commit -m "say `"hi`" and push"',
 )
 
 
@@ -72,9 +115,25 @@ class JudgeTests(unittest.TestCase):
         for command in ALLOWED:
             self.assertIsNone(H.refusal(command), command)
 
+    def test_powershell_is_read_as_powershell(self):
+        for command in PS_EFFECTS:
+            self.assertIsNotNone(H.refusal(command, "PowerShell"), command)
+        for command in PS_ALLOWED:
+            self.assertIsNone(H.refusal(command, "PowerShell"), command)
+
+    def test_a_long_text_that_cannot_be_read_is_judged_at_once(self):
+        import time
+        start = time.monotonic()
+        # Many names with no effect after them: read by a pattern that goes back over the text, it took
+        # some seconds; once, it takes a hundredth of one. The bound is loose, for a loaded machine.
+        self.assertIsNone(H.refusal("git " * 20000 + "'unclosed"))
+        self.assertLess(time.monotonic() - start, 5)
+
     def test_a_command_that_cannot_be_read_is_refused_when_it_names_an_effect(self):
         self.assertIsNotNone(H.refusal("git push 'unclosed"))
         self.assertIsNone(H.refusal("echo 'unclosed"))
+        for unread in ("curl -X POST https://api.github.com/x -d 'unclosed", "adb shell 'input text 1"):
+            self.assertIsNotNone(H.refusal(unread), unread)
 
     def test_the_refusal_names_the_way(self):
         self.assertIn("effect runner", H.refusal("git push"))
@@ -99,6 +158,10 @@ class HookTests(unittest.TestCase):
         for event in (self.event("git status"), self.event("git push", "Read"),
                       {"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": "x"}}):
             self.assertEqual(self.run_hook(event)[0], 0, event)
+
+    def test_an_error_inside_it_refuses(self):
+        deep = "echo " + "$(echo " * 1500 + ")" * 1500 + "; ls"
+        self.assertEqual(self.run_hook(self.event(deep))[0], 2)
 
     def test_an_event_it_cannot_read_is_refused(self):
         for event in ("", "{", "[]", "5", {"tool_name": "Bash"}, {"tool_name": "Bash", "tool_input": {}},

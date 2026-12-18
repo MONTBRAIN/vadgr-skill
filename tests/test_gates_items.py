@@ -522,5 +522,29 @@ class AnotherTests(ItemCase):
             self.assertEqual(self.move("designed")[0], 0)
 
 
+
+class PendingTests(ItemCase):
+    """What this host wrote and could not push yet counts at its own move: the newest result is the one
+    that counts, and the move would push it with the move."""
+
+    def setUp(self):
+        super().setUp()
+        self.plan()
+        self.gates("planned", "designed")
+        self.move("designed")
+        self.gates("designed", "implementing")
+        self.move("implementing")
+        self.gates("implementing", "gated")
+
+    def test_a_failed_gate_not_yet_pushed_holds_the_move(self):
+        self.mine.append("gate", {"item": "item-1", "epoch": 3, "gate": "suites", "head": HEAD,
+                                  "result": "refused", "why": "vadgr-test: fail exit 101"})
+        self.assertNotEqual(self.move("gated")[1].get("result"), "done")
+
+    def test_a_finding_not_yet_pushed_holds_the_move(self):
+        self.mine.append("finding", {"item": "item-1", "epoch": 3, "finding": "f" * 12, "gate": "design-review", "head": HEAD,
+                                     "kind": "read", "title": "t", "where": "w", "detail": "d", "observed": 1, "on_demand": True})
+        self.assertNotEqual(self.move("gated")[1].get("result"), "done")
+
 if __name__ == "__main__":
     unittest.main()

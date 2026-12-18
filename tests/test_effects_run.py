@@ -191,6 +191,13 @@ class AuthorityTests(HostCase):
                 L.conductor_record(self.mine, "assignment", {"item": "item-1", "host": HOST, "epoch": 3, "repos": [REPO], **change})
                 self.assertIn("cannot be read", self.why())
 
+    def test_an_assignment_that_names_no_item_is_of_none(self):
+        # It would else be an assignment of every item.
+        self.assign()
+        for item in ({}, {"item": 5}):
+            L.conductor_record(self.mine, "assignment", {"host": HOST, "epoch": 7, "repos": [REPO], **item})
+            self.assertIn("an assignment of item-1 cannot be read", self.why(claim=work_claim("item-1", 7)) or "")
+
     def test_halt_and_an_unreachable_ledger(self):
         self.owner_writes("HALT", "", "stop all")
         self.assertIn("stop all", Authority(self.view(), HOST, DOCS).halted())
