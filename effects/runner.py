@@ -257,7 +257,10 @@ class Runner:
             return refused(unauthorised)
         return self._act(kind, command, fields, k)
 
-    def _alone(self, kind: Kind, fields: dict, k: str, reason: str | None, claim: dict) -> Result:
+    def _alone(self, kind: Kind, fields: dict, k: str, reason: str | None, claim: dict) -> Result | None:
+        """With the key claimed, the open intents are read again: read before, another process could open or
+        close one between the read and the claim, and this one would act again, or on what was refused. None:
+        the tick's intent was closed meanwhile, and there is nothing to do."""
         if self._held(k):
             return Result("busy", "a process recorded for this effect may still act", k)
         me = Process.me(self._platform)
@@ -267,7 +270,14 @@ class Runner:
             return Result("busy", "a process recorded for this effect may still act", k)
         self._at("recorded")
         try:
-            return self._settle(kind, fields, k, reason, claim)
+            found = [b for b in self._open() if b.get("key") == k]
+            if not found:
+                return None if reason is None else self._settle(kind, fields, k, reason, claim)
+            got = self._settle(kind, fields, k, None, _claim(found[0]))
+            if reason is not None and got.state == "refused":
+                # Not final: the open intent is the tick's, which acts on it once it may.
+                return Result("blocked", f"{got.why}; its intent stays open and is acted on once it may be", k)
+            return got
         finally:
             self._state.remove(f"{FOLDER}/{k}")
 
@@ -278,13 +288,7 @@ class Runner:
         if why is not None:
             return Result("refused", why, "")
         k = key(kind, fields)
-        found = [b for b in self._open() if b.get("key") == k]
-        claim = claim or {}
-        got = self._alone(self._kinds[kind], fields, k, None if found else reason, _claim(found[0]) if found else claim)
-        if found and got.state == "refused":
-            # Not final: the open intent is the tick's, which acts on it once it may.
-            return Result("blocked", f"{got.why}; its intent stays open and is acted on once it may be", k)
-        return got
+        return self._alone(self._kinds[kind], fields, k, reason, claim or {})
 
     def reconcile(self) -> list[Result]:
         out = []
@@ -300,7 +304,9 @@ class Runner:
             if waiting is not None:
                 out.append(Result("waiting", waiting, k))
                 continue
-            out.append(self._counted(k, self._alone(self._kinds[kind], fields, k, None, _claim(body))))
+            got = self._alone(self._kinds[kind], fields, k, None, _claim(body))
+            if got is not None:
+                out.append(self._counted(k, got))
         return out
 
     # -- a failure that does not pass -------------------------------------------------

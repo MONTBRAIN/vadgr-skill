@@ -179,8 +179,8 @@ def _charge(s: Session, view: LedgerView, cut_off: bool) -> list[str]:
     names = _since(own, mark)
     if mark is None or not mark["open"] or mark.get("boot") != s.boot:
         return names if mark is not None else []
-    if any(r.kind == "worked" for r in _after(own, mark)):
-        return []                        # it was charged, and the session ended before the next mark
+    # What a cut left charged: the rest is charged the same share, and the session ended before the next mark.
+    charged = {r.body.get("item"): r.body.get("seconds") for r in _after(own, mark) if r.kind == "worked" and not r.opaque}
     spent, doing = monotonic() - mark["mono"], mark["doing"]
     if cut_off:
         # No longer than the supervisor lets it live.
@@ -190,9 +190,10 @@ def _charge(s: Session, view: LedgerView, cut_off: bool) -> list[str]:
         spent = min(spent, most)
     held = _held(_assignments(s, view))
     names = set(names) | ({doing["item"]} if doing is not None and doing["item"] in held else set())
-    for name in sorted(names & set(held)):
-        if int(spent / len(names)) > 0:
-            ledger.append("worked", {"item": name, "epoch": held[name], "seconds": int(spent / len(names))})
+    share = next(iter(charged.values())) if charged else int(spent / len(names)) if names else 0
+    for name in sorted(names & set(held) - set(charged)):
+        if isinstance(share, int) and share > 0:
+            ledger.append("worked", {"item": name, "epoch": held[name], "seconds": share})
     return []
 
 
@@ -258,10 +259,10 @@ def declare(s: Session, kind: str, item: str, seconds: int) -> dict:
     done = changed(s.host.ledger.records(s.host.host_id))
     if (s.state.read(DECLARED) or {}).get("changed") == done:
         return {"state": "refused", "why": "this host brought about nothing new since its last declaration"}
-    s.state.write(DECLARED, {"schema": 1, "changed": done})
     if mark is not None:
         s.state.write(MARK, {**mark, "doing": {"item": item, "until": now + seconds}})
     ticks.write(s.state, replace(s.ticks, boot=s.boot or "", doing=ticks.Doing(kind, item, now, now + seconds)))
+    s.state.write(DECLARED, {"schema": 1, "changed": done})          # last: a cut before it lets it be made again
     return {"state": "declared"}
 
 

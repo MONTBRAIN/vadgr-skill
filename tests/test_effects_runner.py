@@ -64,6 +64,43 @@ class RunnerCase(RemoteCase):
         return sorted(p.name for p in folder.iterdir()) if folder.exists() else []
 
 
+class RaceTests(RunnerCase):
+    def test_the_open_intents_are_read_after_the_key_is_claimed(self):
+        # B read them, then waited while A claimed the key, acted and ended; B must see A's intent.
+        blind = {"once": Kind("once", ("name", "how"), True, lambda tools, f: fake_world.Found("absent", ""),
+                              fake_world.command)}
+        a, b = self.runner(kinds=blind), self.runner(kinds=blind)
+        real = b._claim
+
+        def late(*args, **kw):
+            a.perform("once", ONE, "first")
+            return real(*args, **kw)
+
+        with mock.patch.object(b, "_claim", late):
+            got = b.perform("once", ONE, "second")
+        self.assertEqual(got.state, "blocked", got)
+        self.assertEqual(len(self.world.did()), 1)
+        self.assertEqual([k for k, body in self.records() if body.get("key") == key("once", ONE)].count("intent"), 1)
+
+
+    def test_an_intent_closed_after_the_tick_read_it_is_left_alone(self):
+        # The tick read the request's intent as open while its push ran; the request then ended refused.
+        a, b = self.runner(), self.runner()
+        kind = next(n for n, k in KINDS.items() if not k.at_most_once)
+        real_open, seen = b._open, []
+
+        def pending(led):
+            seen.append(real_open())
+            return PushOutcome.PENDING
+
+        with mock.patch.object(type(self.mine), "push", pending):
+            self.assertEqual(a.perform(kind, ONE, "first").state, "refused")
+        reads = iter([seen[0]])
+        with mock.patch.object(b, "_open", lambda: next(reads, None) or real_open()):
+            self.assertEqual(b.reconcile(), [])
+        self.assertEqual(self.world.did(), [])
+
+
 class PerformTests(RunnerCase):
     def test_an_effect_happens_once_and_is_recorded(self):
         got = self.runner().perform("thing", ONE, "why")
@@ -78,6 +115,14 @@ class PerformTests(RunnerCase):
         self.runner().perform("thing", ONE, "why", {"by": "x"})
         self.assertEqual(self.records()[0][1]["claim"], {"by": "x"})
         self.assertEqual(self.claims, [{"by": "x"}] * 2)
+
+    def test_an_open_intent_is_judged_under_its_own_claim(self):
+        fields = {"name": "b", "how": "fail-before"}
+        self.assertEqual(self.runner().perform("thing", fields, "why", {"by": "x"}).state, "failed")
+        asked = len(self.claims)
+        self.runner().perform("thing", fields, "again", {"by": "y"})
+        self.assertEqual(self.claims[asked:][:1], [{"by": "x"}])
+        self.assertNotIn({"by": "y"}, self.claims)
 
     def test_the_order_of_perform(self):
         self.runner().perform("thing", ONE, "why")

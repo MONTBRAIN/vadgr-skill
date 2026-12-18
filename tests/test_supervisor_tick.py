@@ -17,6 +17,7 @@ from ledger.control import DEFAULT_CONSTANTS
 from ledger.gitcmd import GitError
 from ledger.lease import HolderClock, LeaseObserver
 from ledger.records import Lease
+from ledger.store import Ledger
 from supervisor import exits, lead, tick, ticks
 from supervisor import machine as M
 from supervisor.alive import Phase
@@ -338,6 +339,50 @@ class ChargeTests(TickCase):
 
     def worked(self):
         return [(r.body["item"], r.body["epoch"], r.body["seconds"]) for r in self.mine.records(HOST) if r.kind == "worked"]
+
+    def test_a_cut_between_two_charges_charges_the_rest_alike(self):
+        self.call("begin")
+        self.step("item-1")
+        self.step("item-2")
+        self.mono += 600
+        real, n = Ledger.append, [0]
+
+        def append(led, kind, body):
+            if kind == "worked":
+                n[0] += 1
+                if n[0] == 2:
+                    raise KeyboardInterrupt("cut")
+            return real(led, kind, body)
+
+        with mock.patch.object(Ledger, "append", append), self.assertRaises(KeyboardInterrupt):
+            self.call("finish", "--busy")
+        self.mono += 5
+        self.call("begin")
+        self.mono += 60
+        self.call("finish", "--busy")
+        self.assertEqual(sorted(self.worked()), [("item-1", 3, 300), ("item-2", 1, 300)])
+
+    def test_a_charge_that_cannot_be_read_is_no_charge(self):
+        self.call("begin")
+        self.step("item-1")
+        self.step("item-2")
+        line = json.dumps({"schema": 9, "id": "x", "host": HOST, "kind": "worked", "at": "t",
+                           "body": {"item": "item-1", "epoch": 3, "seconds": 999}})
+        path = self.mine.own_file()
+        with open(path, "a", encoding="utf-8", newline=chr(10)) as fh:
+            fh.write(line + chr(10))
+        self.mine.commit([path.relative_to(self.mine.clone).as_posix()], "opaque")
+        self.mono += 600
+        self.call("finish", "--busy")
+        self.assertEqual(sorted(w for w in self.worked() if w[2] != 999), [("item-1", 3, 300), ("item-2", 1, 300)])
+
+    def test_a_cut_inside_a_declaration_lets_it_be_made_again(self):
+        self.call("begin")
+        said = ("--kind", "own-build", "--item", "item-1", "--seconds", "3600")
+        with mock.patch.object(tick.ticks, "write", side_effect=KeyboardInterrupt("cut")), self.assertRaises(KeyboardInterrupt):
+            self.call("declare", *said)
+        self.assertEqual(self.call("declare", *said)[1]["state"], "declared")
+        self.assertIsNotNone(self.ticks().doing)
 
     def tick(self, seconds=600, **kw):
         """One tick, and what was done in it."""
