@@ -583,12 +583,41 @@ class MainTests(LauncherCase):
         self.assertFalse((self.tmp / "none").exists())
 
     def test_strays_are_supervisors_of_this_home_and_nothing_else(self):
-        rows = {"process.py": [11, 13, os.getpid()], str(self.home): [11, 12, os.getpid()]}
-        with mock.patch.object(R, "holders", lambda text, platform: rows.get(text, [])), \
+        asked = []
+
+        def supervisors(home, platform):
+            asked.append(home)
+            return [11, os.getpid()]
+
+        with mock.patch.object(R, "supervisors", supervisors), \
                 mock.patch.object(R, "started", lambda pid, platform: f"s{pid}"):
             self.assertEqual([p.pid for p in R.strays(self.home, PLATFORM)], [11])
-        with mock.patch.object(R, "holders", lambda text, platform: None):
+        self.assertEqual(asked, [str(self.home)])
+        with mock.patch.object(R, "supervisors", lambda home, platform: None):
             self.assertEqual(R.strays(self.home, PLATFORM), [])
+
+
+class SuperviseTests(unittest.TestCase):
+    """The first supervisor of a POSIX host is started by its unit, so it is in the tree of every later one."""
+
+    def test_through_a_unit_nothing_is_started_here_and_its_holder_is_waited_for(self):
+        from commands import launch
+        live, asked = mock.Mock(), []
+        live.alive.return_value = True
+        found = iter([None, None])
+        with mock.patch.object(launch, "holder", lambda home: next(found, live)), \
+                mock.patch.object(launch, "start", lambda *a: self.fail("started here")):
+            self.assertEqual(launch.supervise(Path("h"), 5, through=lambda: asked.append(1)), launch.STARTED)
+        self.assertEqual(asked, [1])
+
+    def test_a_unit_that_cannot_run_starts_nothing(self):
+        from commands import launch
+        live = mock.Mock()
+        live.alive.return_value = True
+        found = iter([None])
+        with mock.patch.object(launch, "holder", lambda home: next(found, live)), \
+                mock.patch.object(launch, "start", lambda *a: self.fail("started here")):
+            self.assertIsNone(launch.supervise(Path("h"), 5, through=lambda: "refused"))
 
 
 if __name__ == "__main__":

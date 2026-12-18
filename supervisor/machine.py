@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
+import subprocess
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -161,24 +163,23 @@ def end(process: "Process", platform: str, wait_s: float = 20) -> bool:
     return True
 
 
-def holders(text: str, platform: str, *, run: probes.Run = probes.run_tool) -> list[int] | None:
-    """The processes whose command line holds the text; None when the table
-    cannot be read. The text is searched for here, so no command line of the
-    search itself holds it."""
+def _table(platform: str, run: probes.Run) -> list[tuple[int, list[str] | None, str]] | None:
+    """Each process with its arguments where the system keeps them apart (Linux), and its command line; None
+    when the table cannot be read. Read here, so no command line of the reading itself holds what is looked for."""
     if platform in ("linux", "wsl"):
-        found = []
+        rows = []
         try:
             folders = [p for p in Path("/proc").iterdir() if p.name.isdigit()]
         except OSError:
             return None
         for folder in folders:
             try:
-                line = (folder / "cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
+                raw = (folder / "cmdline").read_bytes()
             except OSError:
                 continue  # it ended while the table was read
-            if text in line:
-                found.append(int(folder.name))
-        return found
+            argv = raw.decode("utf-8", "replace").split("\0")
+            rows.append((int(folder.name), argv, " ".join(argv)))
+        return rows
     if platform == "windows":
         call = run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
                     "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-CimInstance Win32_Process | "
@@ -186,15 +187,43 @@ def holders(text: str, platform: str, *, run: probes.Run = probes.run_tool) -> l
         if call.code != 0:
             return None
         try:
-            rows = json.loads(call.out)
-            return [r["ProcessId"] for r in (rows if isinstance(rows, list) else [rows])
-                    if text in (r["CommandLine"] or "")]
+            found = json.loads(call.out)
+            return [(r["ProcessId"], None, r["CommandLine"] or "") for r in (found if isinstance(found, list) else [found])]
         except (ValueError, KeyError, TypeError):
             return None
     call = run(["ps", "-axww", "-o", "pid=,command="], 60)
     if call.code != 0 or not call.out.strip():
         return None
-    return [int(line.split(None, 1)[0]) for line in call.out.splitlines() if text in line]
+    return [(int(cut[0]), None, cut[1] if len(cut) > 1 else "") for cut in (line.split(None, 1) for line in call.out.splitlines())]
+
+
+def holders(text: str, platform: str, *, run: probes.Run = probes.run_tool) -> list[int] | None:
+    """The processes whose command line holds the text; None when the table
+    cannot be read."""
+    table = _table(platform, run)
+    return None if table is None else [pid for pid, _, line in table if text in line]
+
+
+_SCRIPT = "/supervisor/process.py"
+_SCRIPT_AT_END = re.compile(r'(?:^|[ /"])supervisor/process\.py$')
+
+
+def runs_supervisor(argv: list[str] | None, line: str, home: str, platform: str) -> bool:
+    """Whether a process runs the supervisor of this home: its arguments hold `<copy>/supervisor/process.py
+    --home <home>`, each whole and in that order. Where only the line is kept, it is read as the system wrote it:
+    quoted as Windows quotes, and joined by spaces on macOS."""
+    if argv is not None:
+        return any(("/" + arg.replace("\\", "/")).endswith(_SCRIPT) and argv[i + 1:i + 3] == ["--home", home]
+                   for i, arg in enumerate(argv))
+    said = subprocess.list2cmdline(["--home", home]) if platform == "windows" else f"--home {home}"
+    return any(_SCRIPT_AT_END.search(line[:m.start()].rstrip('"').replace("\\", "/"))
+               for m in re.finditer(" " + re.escape(said) + "(?= |$)", line))
+
+
+def supervisors(home: str, platform: str, *, run: probes.Run = probes.run_tool) -> list[int] | None:
+    """The processes that run the supervisor of this home; None when the table cannot be read."""
+    table = _table(platform, run)
+    return None if table is None else [pid for pid, argv, line in table if runs_supervisor(argv, line, home, platform)]
 
 
 def git_running(platform: str, *, run: probes.Run = probes.run_tool) -> bool | None:

@@ -269,6 +269,9 @@ WantedBy=graphical-session.target
     def install(self) -> str | None:
         if '"' in str(self.home) or '"' in self._python:
             return "a path with a quotation mark cannot be given to the system"
+        if self.platform == "linux" and any(c in path for path in (self.home.as_posix(), self._python, self._launcher.as_posix())
+                                            for c in "%\\$"):
+            return "a path with %, \\ or $ is rewritten by systemd in the command of a unit"
         if self._runs_home() is False:
             return _ANOTHER
         make: Callable[[], str | None] = {"windows": self._create_task, "wsl": self._create_task,
@@ -288,6 +291,14 @@ WantedBy=graphical-session.target
         if why is not None:
             return f"the revival unit is not there: {why}"
         return _ANOTHER if self._runs_home() is False else None
+
+    def start(self) -> str | None:
+        """The unit run once now, by the system, so what it starts is in its tree and has its session: on macOS
+        the tree that holds the privacy grants, on Linux the graphical session's environment."""
+        if self.platform == "linux":
+            # Without waiting for the oneshot: the wait for a holder is the caller's only clock.
+            return self._call("systemctl", "--user", "start", "--no-block", f"{_NAME}.service")
+        return self._call("launchctl", "kickstart", f"{self._domain()}/{_LABEL}")
 
     def remove(self) -> str | None:
         if self.platform in ("windows", "wsl"):

@@ -146,5 +146,56 @@ class ProcessTests(unittest.TestCase):
         self.assertEqual(M.started(p.pid, PLATFORM), text.rpartition(")")[2].split()[19])
 
 
+class SupervisorTests(unittest.TestCase):
+    """Which processes run the supervisor of a home: whole arguments, never a part of a line."""
+
+    HOME = "/h/vadgr"
+
+    def test_the_arguments_of_a_supervisor(self):
+        ok = ["py", "-B", "/h/vadgr/skill/supervisor/process.py", "--home", self.HOME]
+        self.assertTrue(M.runs_supervisor(ok, "", self.HOME, "linux"))
+        self.assertTrue(M.runs_supervisor(ok + ["--handover", "r", "--old", "{}"], "", self.HOME, "linux"))
+        self.assertTrue(M.runs_supervisor(["py", "supervisor/process.py", "--home", self.HOME], "", self.HOME, "linux"))
+        for no in (["py", "/s/supervisor/process.py", "--home", "/h/vadgr2"],
+                   ["vim", "/h/vadgr/skill/supervisor/process.py"],
+                   ["py", "/s/supervisor/other.py", "--home", self.HOME],
+                   ["py", "/s/process.py", "--home", self.HOME],
+                   ["py", "/s/supervisor/process.py.orig", "--home", self.HOME],
+                   ["py", "/s/mysupervisor/process.py", "--home", self.HOME],
+                   ["py", "/s/supervisor/process.py", "--old", self.HOME],
+                   ["sh", "-c", "py /s/supervisor/process.py --home /h/vadgr"]):
+            self.assertFalse(M.runs_supervisor(no, "", self.HOME, "linux"), no)
+
+    def test_the_line_of_a_supervisor(self):
+        mac = "/usr/bin/python3 -B /h/vadgr/skill/supervisor/process.py --home /h/vadgr"
+        self.assertTrue(M.runs_supervisor(None, mac, self.HOME, "macos"))
+        self.assertTrue(M.runs_supervisor(None, mac + " --handover r", self.HOME, "macos"))
+        self.assertFalse(M.runs_supervisor(None, mac + "2", self.HOME, "macos"))
+        self.assertTrue(M.runs_supervisor(None, "python supervisor/process.py --home /h/vadgr", self.HOME, "macos"))
+        self.assertFalse(M.runs_supervisor(None, "python /s/mysupervisor/process.py --home /h/vadgr", self.HOME, "macos"))
+        self.assertFalse(M.runs_supervisor(None, "less /h/vadgr/skill/supervisor/process.py", self.HOME, "macos"))
+        home = r"D:\vadgr homes\a b\vadgr"
+        win = r'"C:\py.exe" -B "D:\vadgr homes\a b\vadgr\skill\supervisor\process.py" --home "D:\vadgr homes\a b\vadgr"'
+        self.assertTrue(M.runs_supervisor(None, win, home, "windows"))
+        self.assertFalse(M.runs_supervisor(None, win[:-1] + '2"', home, "windows"))
+        self.assertFalse(M.runs_supervisor(None, win.replace(r"supervisor\process.py", r"supervisor\x.py"), home, "windows"))
+
+    def test_a_real_process_of_a_longer_home_is_not_this_homes(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        script = tmp / "supervisor" / "process.py"
+        script.parent.mkdir()
+        script.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+        home = str(tmp / "vadgr")
+        p = subprocess.Popen([sys.executable, "-B", str(script), "--home", home + "2"])
+        self.addCleanup(lambda: (p.kill(), p.wait()))
+        for _ in range(100):
+            if p.pid in (M.supervisors(home + "2", PLATFORM) or []):
+                break
+            time.sleep(0.1)
+        self.assertIn(p.pid, M.supervisors(home + "2", PLATFORM))
+        self.assertNotIn(p.pid, M.supervisors(home, PLATFORM))
+
+
 if __name__ == "__main__":
     unittest.main()

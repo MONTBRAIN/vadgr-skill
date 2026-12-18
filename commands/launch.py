@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import time
 from pathlib import Path
+from typing import Callable
 
 from commands.machine_lock import host_platform
 from supervisor import process
@@ -31,8 +32,9 @@ def command(home: Path) -> list[str]:
     return [sys.executable, "-B", str(root / "supervisor" / "process.py"), "--home", str(home)]
 
 
-def supervise(home: Path, wait_s: float = 60) -> str | None:
-    """What happened, or None when no supervisor is up."""
+def supervise(home: Path, wait_s: float = 60, *, through: Callable[[], str | None] | None = None) -> str | None:
+    """What happened, or None when no supervisor is up. With `through`, the system is asked to run the unit,
+    which starts it, and this only waits for it."""
     # A live one first: the pair is read and built again only to start one.
     platform, before = host_platform(), holder(home)
     if before is not None and before.alive(platform):
@@ -40,14 +42,19 @@ def supervise(home: Path, wait_s: float = 60) -> str | None:
         # running writer succeeds on Linux and macOS, and a second one would
         # leave it writing to a file with no name.
         return ALREADY
-    args = command(home)
-    if not args:
-        return None
-    with log_of(home, "supervisor") as log:
-        child = start(args, log)
+    child = None
+    if through is not None:
+        if through() is not None:
+            return None
+    else:
+        args = command(home)
+        if not args:
+            return None
+        with log_of(home, "supervisor") as log:
+            child = start(args, log)
     deadline = time.monotonic() + wait_s
     while time.monotonic() < deadline:
-        code = child.poll()
+        code = child.poll() if child is not None else None
         if code is not None:
             return ALREADY if code == 0 else None
         now = holder(home)

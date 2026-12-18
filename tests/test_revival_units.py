@@ -167,6 +167,14 @@ class InstallTests(UnitCase):
         self.assertEqual(plist["ProgramArguments"][-2:], ["--home", str(self.home)])
         self.assertTrue(self.machine.ran("bootstrap", "gui/501"))
 
+    def test_the_unit_is_run_once_on_asking(self):
+        self.assertIsNone(self.unit("linux").start())
+        self.assertTrue(self.machine.ran("systemctl", "--user", "start", "--no-block", "vadgr-revival.service"))
+        self.assertIsNone(self.unit("macos").start())
+        self.assertTrue(self.machine.ran("launchctl", "kickstart", "gui/501/app.vadgr.revival"))
+        self.machine.fail = "kickstart"
+        self.assertIsNotNone(self.unit("macos").start())
+
     def test_a_unit_of_another_home_is_refused_and_kept(self):
         # Two supervisors would run one host: the one of the old home goes on until a reboot.
         other = self.home.parent / "other-home"
@@ -223,6 +231,17 @@ class InstallTests(UnitCase):
             self.assertTrue(self.machine.ran(word), platform)
             running = {"windows": "/End", "wsl": "/End", "linux": "stop"}.get(platform)
             self.assertTrue(running is None or self.machine.ran(running), platform)      # one in flight ends too
+
+    def test_a_path_that_systemd_rewrites_is_refused_on_linux(self):
+        # In ExecStart, systemd reads %h as a specifier, \\x41 as an escape and $V as a variable.
+        service = self.user / ".config" / "systemd" / "user" / f"{U._NAME}.service"
+        for name in ("va%hdgr", "va$HOMEdgr") + (() if os.name == "nt" else ("va\\x41dgr",)):
+            self.home = self.home.parent / name
+            self.assertIn("systemd", self.unit("linux").install() or "", name)
+            self.assertFalse(service.exists(), name)
+        self.home = self.home.parent / "vadgr"
+        self.assertIn("systemd", U.Unit("linux", HOST, self.home, self.machine, cadence_s=900, user_home=self.user,
+                                        python="/py%/python3", distro="Ubuntu-24.04").install() or "")
 
     def test_a_home_with_a_quote_is_refused(self):
         self.home = self.home.parent / 'va"dgr'
