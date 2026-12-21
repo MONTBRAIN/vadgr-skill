@@ -17,7 +17,8 @@ GOOD = {"git": "git version 2.53.0.windows.2", "gh": "gh version 2.95.0 (2026-06
         "java": 'openjdk 17.0.20 2026-07-15', "dotnet": "8.0.424 [C:\\sdk]", "flutter": "Flutter 3.44.0 - channel stable",
         "adb": "Android Debug Bridge version 1.0.41", "xcodebuild": "Xcode 16.2", "swift": "Swift version 6.0.3",
         "cc": "cc (Ubuntu 13.2.0) 13.2.0", "curl": "curl 8.5.0", "tar": "tar (GNU tar) 1.35",
-        "go": "go version go1.24.0 linux/amd64", "dpkg": "Package: xvfb", "brew": "Homebrew 5.0.1", "fusermount3": "fusermount3 version: 3.14.0", "cl": "17.12.3"}
+        "go": "go version go1.24.0 linux/amd64", "dpkg": "Package: xvfb", "brew": "Homebrew 5.0.1", "fusermount3": "fusermount3 version: 3.14.0", "cl": "17.12.3",
+        "vadgr-cua": "vadgr-cua 0.7.8", "claude": "Command: {home}/tools/desktop/Scripts/vadgr-cua.exe or {home}/tools/desktop/bin/vadgr-cua"}
 PLATFORMS = ("windows", "linux", "macos", "wsl")
 
 
@@ -35,7 +36,7 @@ class Machine:
         self.fetched.append(item)
         return True
 
-    def __call__(self, args, timeout_s):
+    def __call__(self, args, timeout_s, cwd=None):
         for tool in T.TOOLS:
             for check in tool.check.values():
                 if args == check:
@@ -58,7 +59,7 @@ class Machine:
         if check[-1] == "android-sdk-license":
             return "android licences"
         last = check[0].replace(chr(92), "/").rpartition("/")[2].removesuffix(".bat")
-        return {"vswhere.exe": "cl", "python3.12": "python3"}.get(last, last)
+        return {"vswhere.exe": "cl", "python3.12": "python3", "vadgr-cua.exe": "vadgr-cua"}.get(last, last)
 
 
 def all_missing(run, platform):
@@ -138,7 +139,7 @@ class MissingTests(unittest.TestCase):
             for tool in T.TOOLS:
                 if T.applies(tool, platform):
                     good = Machine()
-                    run = lambda a, t, x=tool: (Call(1, good(a, t).out, "failed")  # noqa: E731
+                    run = lambda a, t, x=tool, cwd=None: (Call(1, good(a, t).out, "failed")  # noqa: E731
                                                 if a == x.check[platform] else good(a, t))
                     self.assertEqual([m.tool for m in all_missing(run, platform)], [tool.name])
 
@@ -220,6 +221,88 @@ class HomeTests(unittest.TestCase):
         for command in commands[1:]:
             path = T._fill(command, None)[0]
             self.assertTrue(path.endswith(".cargo\\bin\\rustup.exe") and path.startswith(str(Path.home())), path)
+
+
+class DesktopToolsTests(unittest.TestCase):
+    """What a session works a screen with."""
+    HOME = Path("/w ork/vadgr")
+
+    def left(self, platform, answers):
+        def run(args, timeout_s, cwd=None):
+            for word, call in answers.items():
+                if word in args[0]:
+                    return call
+            return Call(0, "version 99.0", "")
+        return {m.tool: m for m in T.missing(run, platform, 5, self.HOME) if m.tool.startswith("desktop server")}
+
+    def ran(self, platform):
+        return "/w ork/vadgr/tools/desktop/" + ("Scripts/vadgr-cua.exe" if platform == "windows" else "bin/vadgr-cua")
+
+    def test_a_native_host_has_them_and_wsl_which_has_no_screen_does_not(self):
+        for platform in PLATFORMS:
+            mine = {t.name for t in T.TOOLS if T.applies(t, platform) and t.name.startswith("desktop server")}
+            self.assertEqual(mine, set() if platform == "wsl" else {"desktop server", "desktop server of the sessions"}, platform)
+
+    def test_a_host_that_has_both_misses_neither(self):
+        for platform in T.NATIVE:
+            good = {"vadgr-cua": Call(0, "vadgr-cua 0.7.8", ""), "claude": Call(0, f"  Command: {self.ran(platform)}\n", "")}
+            self.assertEqual(self.left(platform, good), {}, platform)
+            for other in ("vadgr-cua 0.7.7", "vadgr-cua 0.7.10", "vadgr-cua 0.8.0"):
+                self.assertEqual(set(self.left(platform, {**good, "vadgr-cua": Call(0, other, "")})), {"desktop server"}, other)
+
+    def test_they_are_the_released_ones_in_a_folder_of_their_own(self):
+        for platform in T.NATIVE:
+            one = self.left(platform, {"vadgr-cua": Call(None, "", ""), "claude": Call(0, self.ran(platform), "")})["desktop server"]
+            made, filled = one.commands
+            self.assertEqual(made[1:], ["-m", "venv", "--clear", "/w ork/vadgr/tools/desktop"])
+            self.assertEqual(Path(filled[0]).parent, Path(self.ran(platform)).parent)
+            self.assertEqual(filled[1:-1], ["-m", "pip", "install", "-q", "--require-hashes", "--only-binary", ":all:", "-r"])
+            self.assertTrue(Path(filled[-1]).is_file())
+            self.assertFalse(one.elevated or one.by_hand)
+
+    def test_each_file_of_it_is_pinned_to_a_version_and_a_digest(self):
+        text = (Path(T.__file__).parent / "desktop.txt").read_text(encoding="utf-8").replace("\\\n", " ")
+        rows = [line for line in text.splitlines() if line and not line.startswith("#")]
+        for row in rows:
+            self.assertRegex(row, r"\A[a-z0-9-]+==[0-9][0-9a-z.]*( ; sys_platform == \"\w+\"( or sys_platform == \"\w+\")?)? ( *--hash=sha256:[0-9a-f]{64})+\Z")
+        names = {row.partition("==")[0]: row for row in rows}
+        self.assertEqual(len(names), len(rows))
+        self.assertIn("==" + next(t for t in T.TOOLS if t.name == "desktop server").version[2:] + " ", names["vadgr-computer-use"])
+        self.assertTrue({"mcp", "pillow", "pywinauto", "dbus-fast", "pyobjc-framework-quartz"} <= set(names))
+
+    def test_the_folder_that_setup_starts_in_does_not_answer_for_the_sessions(self):
+        seen = {}
+
+        def run(args, timeout_s, cwd=None):
+            if args[0] == "claude":
+                seen["cwd"], seen["held"] = Path(cwd), list(Path(cwd).iterdir())
+                return Call(0, self.ran("linux"), "")
+            return Call(0, "vadgr-cua 0.7.8", "")
+        T.missing(run, "linux", 5, self.HOME)
+        self.assertEqual(seen["held"], [])
+        self.assertNotEqual(seen["cwd"], Path.cwd())
+        self.assertFalse(seen["cwd"].exists())
+
+    def test_a_machine_that_makes_no_empty_folder_has_a_reason(self):
+        good = {"vadgr-cua": Call(0, "vadgr-cua 0.7.8", ""), "claude": Call(0, self.ran("linux"), "")}
+        with mock.patch.object(T.tempfile, "TemporaryDirectory", side_effect=OSError("no space")):
+            left = self.left("linux", good)
+        self.assertEqual(set(left), {"desktop server of the sessions"})
+        self.assertIn("no empty folder", left["desktop server of the sessions"].why)
+
+    def test_the_sessions_run_this_hosts_copy(self):
+        for platform in T.NATIVE:
+            have = {"vadgr-cua": Call(0, "vadgr-cua 0.7.8", "")}
+            one = self.left(platform, {**have, "claude": Call(1, "", "")})["desktop server of the sessions"]
+            self.assertEqual(one.commands, [["claude", "mcp", "add", "--scope", "user", "vadgr-computer-use", "--", self.ran(platform),
+                                             "--transport", "stdio"]])
+            self.assertIn("is not added", one.why)
+            other = self.left(platform, {**have, "claude": Call(0, "  Command: /opt/x/vadgr-cua", "")})["desktop server of the sessions"]
+            self.assertIn("claude mcp remove vadgr-computer-use -s user", other.why)
+
+    def test_they_come_before_what_adds_them(self):
+        names = [t.name for t in T.TOOLS]
+        self.assertLess(names.index("desktop server"), names.index("desktop server of the sessions"))
 
 
 class EnsureTests(unittest.TestCase):
