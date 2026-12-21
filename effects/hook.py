@@ -11,26 +11,32 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import sys
 from pathlib import Path
 from typing import Any
 
 TOOLS = ("Bash", "PowerShell", "Monitor")
+# The shell and the web client of a desktop server, whatever name it was added under.
+_SERVER = re.compile(r"mcp__.+__(shell|http)")
+MATCHER = f"^({'|'.join(TOOLS)}|{_SERVER.pattern})$"      # Claude Code searches with it, so it names a whole tool
 _REASON = "this is an effect outside the ledger: make it through the effect runner, effects/run.py ({what})"
 
 # Each runs the command that comes after its own words: the options of it that take a value, and how many words
 # it wants first.
 _TIMEOUT = ({"-k", "--kill-after", "-s", "--signal"}, 1)
 _WRAPPERS: dict[str, tuple[set[str], int]] = {
-    **{name: (set(), 0) for name in ("nohup", "command", "then", "do", "else", "if", "elif", "while", "until", "!", "{", "&", "start",
+    **{name: (set(), 0) for name in ("nohup", "command", "then", "do", "else", "if", "elif", "while", "until", "!", "{", "&", "call",
                                      "builtin", "winpty", "setsid")},
     "env": ({"-u", "--unset", "-C", "--chdir"}, 0), "time": ({"-f", "-o"}, 0), "exec": ({"-a"}, 0),
     "sudo": ({"-u", "--user", "-g", "--group", "-h", "-p", "-C", "-D", "-R", "-T", "-U"}, 0),
-    "xargs": ({"-n", "-I", "-L", "-P", "-s", "-d", "-a", "-E"}, 0), "nice": ({"-n", "--adjustment"}, 0),
+    "xargs": ({"-n", "-I", "-L", "-P", "-s", "-d", "-a", "-E"}, 0), "nice": ({"-n", "--adjustment"}, 0), "start": ({"/d", "/D"}, 0),
     "ionice": ({"-c", "--class", "-n", "--classdata"}, 0), "stdbuf": ({"-i", "-o", "-e"}, 0), "timeout": _TIMEOUT, "gtimeout": _TIMEOUT,
     "wsl": ({"-d", "--distribution", "-u", "--user", "--cd", "--shell-type"}, 0),
     "caffeinate": ({"-t", "-w"}, 0), "flock": ({"-w", "--wait", "--timeout", "-E", "--conflict-exit-code"}, 1),
     "watch": ({"-n", "--interval"}, 0)}
+_OPTION = re.compile(r"-|[A-Za-z_][A-Za-z0-9_]*=")
+_START_OPTION = re.compile(r"-|/[A-Za-z]+$|$")                 # cmd's start: its options, and an empty title
 _SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "cmd", "powershell", "pwsh", "eval", "iex", "invoke-expression"}
 _GIT_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 # What of the GitHub CLI only reads: a list of what is known, so a group or a subcommand that it does not
@@ -260,9 +266,12 @@ def _unwrapped(words: list[str]) -> list[str]:
             words = words[2:]                           # $out = git push
         elif joined is not None:
             words = [joined["rest"], *words[1:]]        # $out=git push
+        elif words[0].startswith("@"):
+            words = [words[0][1:], *words[1:]]             # cmd's own @git push
         elif first in _WRAPPERS:
             (with_value, first_words), words = _WRAPPERS[first], words[1:]
-            while words and (words[0].startswith("-") or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0])):
+            option = _START_OPTION if first == "start" else _OPTION
+            while words and option.match(words[0]):
                 words = words[2:] if words[0] in with_value else words[1:]
             words = words[first_words:]
         else:
@@ -438,11 +447,32 @@ def refusal(command: str, tool: str = "Bash") -> str | None:
     return None if what is None else _REASON.format(what=what)
 
 
+def _of_server(kind: str, given: dict[str, Any]) -> str | None:
+    """What a desktop server's own shell or web client would do."""
+    op = given["op"].lower()
+    if kind == "http":
+        if op == "get" or not _GITHUB_HOST.search(given["url"]):
+            return None
+        return _REASON.format(what=f"http {op}")
+    if op == "which":
+        return None
+    command = given["command"]
+    if isinstance(command, str) and command.lstrip().startswith("["):
+        try:                     # the server runs a list that comes as its JSON text
+            command = json.loads(command)
+        except ValueError:
+            pass
+    if isinstance(command, list):
+        command = shlex.join(command)
+    # Its shell is not known here, so a command passes only when both readings let it.
+    return refusal(command) or refusal(command, "PowerShell")
+
+
 def settings(python: str, skill: Path, home: Path) -> dict[str, Any]:
     """What <VADGR_HOME>/agent/.claude/settings.json holds."""
     skill, home = Path(skill), Path(home)
     hook, meter, turn = ((skill / part).as_posix() for part in ("effects/hook.py", "supervisor/meter.py", "supervisor/turn.py"))
-    return {"hooks": {"PreToolUse": [{"matcher": "|".join(TOOLS), "hooks": [
+    return {"hooks": {"PreToolUse": [{"matcher": MATCHER, "hooks": [
                 {"type": "command", "command": f'"{python}" -B "{hook}"', "timeout": 30}]}],
                       "Stop": [{"hooks": [
                 {"type": "command", "command": f'"{python}" -B "{turn}" --home "{home.as_posix()}"', "timeout": 30}]}]},
@@ -457,16 +487,17 @@ def main() -> int:
         tool = event["tool_name"]
         if not isinstance(tool, str):
             raise TypeError
-        if tool not in TOOLS:
+        server = _SERVER.fullmatch(tool)
+        if server is None and tool not in TOOLS:
             return 0
-        command = event["tool_input"]["command"]
-        if not isinstance(command, str):
+        given = event["tool_input"]
+        if server is None and not isinstance(given["command"], str):
             raise TypeError
     except (ValueError, KeyError, TypeError, AttributeError):
         print("the tool-use event cannot be read, so the command is refused", file=sys.stderr)
         return 2
     try:
-        why = refusal(command, tool)
+        why = refusal(given["command"], tool) if server is None else _of_server(server[1], given)
     except Exception:            # noqa: BLE001  any error refuses: only exit 2 stops the command
         why = "the command cannot be judged, so it is refused"
     if why is None:

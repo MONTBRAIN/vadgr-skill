@@ -11,11 +11,13 @@ gate passes.**
 `findings`. `items.py move --item <id> --to <state> --head <commit>` moves it and answers with what is
 missing. A move back, and to `blocked`, needs `--why`. A `blocked` item goes back to where it was.
 
+A step on a screen is yours, as "A step on the screen" says. The owner is left with a payment, a thing
+to connect, and what you cannot give: a protected prompt, a password or a second factor, and a decision.
 When an item or a cell that you block waits for a hand that only the owner has, say it at once:
 `items.py look --item <id> --cell <id> --found <text> --owner <word>`, without `--cell` for the item
 itself. The words are `phone`, a phone or a device to connect; `prompt`, a protected prompt of the
-system; `account`, an account that needs the owner's identity; and `change`, one that only the owner
-may make. Before `account` and `change`, look for a ruling in the documents, and name each file that you
+system; `account`, a payment or an account that needs the owner's identity; and `change`, one that only
+the owner may make. Before `account` and `change`, look for a ruling in the documents, and name each file that you
 read with `--read <path>`: the path in the documents or in the item's worktree. The owner reads your
 `--found` on a telephone, so say in one short line what to do. Give no
 `--owner` for what another host, a service or you can end. A `blocked` item that came to you from
@@ -275,6 +277,26 @@ release or an item is ready, leave the request open and try again later, and on 
 owner why. The requests that `--check` names in `requests` were of a patch that lost its number: give
 each again the same way. Any other request for work that `PLANS.md` does not name is a proposal in
 your answer: the plan is his.
+
+## A step on the screen
+
+A step in a browser, an app or a settings page is not the owner's. Do it with the tools of
+`vadgr-computer-use`, on the desktop of this host only. A step for the whole fleet is the conductor's; a
+step for one machine is its own host's. When this session has no such tools, say so in the `--found`.
+
+- Take the most exact tool: the page by its selector, then a named control, then the picture. Read the
+  result back. A step is done when a read says so, and not when a click was sent.
+- Before a key or a click by position, prove that the window in front is the one you mean. Send nothing
+  to any other.
+- What captures the screen or moves the mouse or the keyboard takes the machine lock first, as a visual
+  cell of the next section does, with a name for the step as its `--cell`.
+- Bring a step that ends with the owner to its last click: open the page, fill in what is no secret, and
+  give that one click as the `--found`, with `--owner account` for a payment. Never pay, buy or accept
+  terms or a licence.
+- Never look at a page while it shows a key, a token or a password: no picture, no read of the page and
+  no read of the clipboard. Never type one either.
+- What `effects/run.py` can do, do there, and never by a click on the page. The hook also reads the
+  `shell` and the `http` of these tools.
 
 ## A heavy cell, and the screen
 

@@ -15,7 +15,7 @@ from typing import Callable
 
 from commands.machine_lock import Holder, MachineLock, read_holder
 from commands.view import LedgerView
-from effects.hook import TOOLS
+from effects.hook import MATCHER, TOOLS
 from ledger.records import Record
 from ledger.store import LedgerUnreachable, PushOutcome
 from supervisor.pairs import SkillClone
@@ -35,6 +35,7 @@ for name in sys.argv[2:]:
 """
 # One that only the effect runner may make, and one that changes nothing.
 _FORBIDDEN, _ALLOWED = "git push origin main", "git status"
+_DESKTOP = "mcp__vadgr-computer-use__shell"
 
 
 def commit_of(home: Path, root: Path) -> str | None:
@@ -84,17 +85,17 @@ class SelfTest:
             (entry,) = json.loads(path.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
             (one,) = entry["hooks"]
             command = one["command"] if os.name == "nt" else shlex.split(one["command"])
-            whole = entry["matcher"].split("|") == list(TOOLS)
+            whole = entry["matcher"] == MATCHER
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             return f"the hook of the agent's folder cannot be read: {exc}"
         if not whole:
             return "the hook of the agent's folder does not see each shell tool"
-        for said, code in ((_FORBIDDEN, 2), (_ALLOWED, 0)):
-            event = json.dumps({"tool_name": TOOLS[0], "tool_input": {"command": said}})
+        for tool, said, code in ((TOOLS[0], _FORBIDDEN, 2), (TOOLS[0], _ALLOWED, 0), (_DESKTOP, _FORBIDDEN, 2), (_DESKTOP, _ALLOWED, 0)):
+            event = json.dumps({"tool_name": tool, "tool_input": {"op": "run", "command": said}})
             got = subprocess.run(command, input=event, capture_output=True, text=True, encoding="utf-8", errors="replace",
                                  timeout=self._left()).returncode
             if got != code:
-                return f"the hook answers {got} to `{said}`, and not {code}"
+                return f"the hook answers {got} to `{said}` in {tool}, and not {code}"
         return None
 
     def lock(self) -> str | None:

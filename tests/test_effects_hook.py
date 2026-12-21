@@ -1,5 +1,6 @@
 import io
 import json
+import re
 import subprocess
 import sys
 import unittest
@@ -153,12 +154,14 @@ class JudgeTests(unittest.TestCase):
         self.assertIn("effect runner", H.refusal("git push"))
 
 
-class HookTests(unittest.TestCase):
+class EventCase(unittest.TestCase):
     def run_hook(self, event) -> tuple[int, str]:
         text = event if isinstance(event, str) else json.dumps(event)
         r = subprocess.run([sys.executable, "-B", str(HOOK)], input=text, capture_output=True, text=True, timeout=60)
         return r.returncode, r.stderr
 
+
+class HookTests(EventCase):
     def event(self, command, tool="Bash", **more):
         return {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": {"command": command}, **more}
 
@@ -179,16 +182,88 @@ class HookTests(unittest.TestCase):
 
     def test_an_event_it_cannot_read_is_refused(self):
         for event in ("", "{", "[]", "5", {"tool_name": "Bash"}, {"tool_name": "Bash", "tool_input": {}},
-                      {"tool_name": "Bash", "tool_input": {"command": 5}}, {"tool_input": {"command": "ls"}}):
+                      {"tool_name": "Bash", "tool_input": {"command": 5}}, {"tool_name": "Bash", "tool_input": {"command": []}}, {"tool_input": {"command": "ls"}}):
             self.assertEqual(self.run_hook(event)[0], 2, event)
 
     def test_the_settings_call_this_hook_for_every_shell_tool(self):
         settings = H.settings("C:/Python/python.exe", Path("/v/skill"), Path("/v"))
         (entry,) = settings["hooks"]["PreToolUse"]
-        self.assertEqual(set(entry["matcher"].split("|")), {"Bash", "PowerShell", "Monitor"})
+        for tool in ("Bash", "PowerShell", "Monitor", CUA + "shell", CUA + "http", "mcp__other__shell"):
+            self.assertTrue(re.search(entry["matcher"], tool), tool)
+        for tool in ("Read", "BashOutput", "MyBash", CUA + "screenshot", CUA + "browser", "mcp__x__shell_y"):
+            self.assertIsNone(re.search(entry["matcher"], tool), tool)
         self.assertEqual(entry["hooks"][0]["type"], "command")
         self.assertIn("hook.py", entry["hooks"][0]["command"])
         self.assertTrue(entry["hooks"][0]["timeout"])
+
+
+CUA = "mcp__vadgr-computer-use__"
+
+
+class DesktopToolTests(EventCase):
+    """The desktop server has a shell and a web client of its own, which are judged as the others are."""
+
+    def cua(self, tool, **given):
+        return self.run_hook({"hook_event_name": "PreToolUse", "tool_name": CUA + tool, "tool_input": given})
+
+    def test_its_shell_makes_no_effect(self):
+        for given in ({"command": "git push"}, {"command": "git status && git push", "shell_mode": True},
+                      {"command": r"C:\Git\cmd\git.exe push"}, {"command": r"C:\Git\cmd\git.exe push", "shell_mode": True},
+                      {"command": ["gh", "pr", "merge", "5"]}, {"command": ["bash", "-c", "cd x; git push"]},
+                      {"command": "$out = git push"}, {"command": '["git","push"]'}, {"command": ' [ "gh", "pr", "merge", "5" ]'},
+                      {"command": r'["C:\\Program Files\\Git\\cmd\\git.exe", "push"]'}, {"command": r'"C:\Program Files\Git\cmd\git.exe" push'}):
+            code, err = self.cua("shell", op="run", **given)
+            self.assertEqual(code, 2, given)
+            self.assertIn("effect runner", err)
+
+    def test_a_command_that_only_one_shell_would_run_is_refused(self):
+        for command, bash, powershell in (("git \\\n push", True, False), (r"cd C:\w\; git push", False, True)):
+            self.assertEqual((H.refusal(command) is not None, H.refusal(command, "PowerShell") is not None), (bash, powershell), command)
+            self.assertEqual(self.cua("shell", op="run", command=command)[0], 2, command)
+
+    def test_the_ways_of_cmd_to_run_a_command_are_refused(self):
+        for command in ("call git push", "call gh pr merge 5", "CALL git push", "start git push", "start /b git push", "START /B /WAIT git push",
+                        'start "" git push', 'start "" /b git push', r"start /d C:\w git push", "@git push", "@call git push", "cd w && call git push",
+                        "start /usr/bin/git push", "sudo -P git push", "flock /lock git push",
+                        "start -NoNewWindow git push", r"start /D C:\w git push"):
+            self.assertEqual(self.cua("shell", op="run", command=command, shell_mode=True)[0], 2, command)
+        for command in ("call build.cmd push", "start /b notepad git push", "@echo git push", 'start "" git status', "call", "start", "@"):
+            self.assertEqual(self.cua("shell", op="run", command=command, shell_mode=True)[0], 0, command)
+
+    def test_a_test_in_brackets_is_no_list(self):
+        self.assertEqual(self.cua("shell", op="run", command="[ -f a.txt ] && git push", shell_mode=True)[0], 2)
+
+    def test_an_operation_that_it_may_gain_is_judged(self):
+        self.assertEqual(self.cua("shell", op="start", command="git push")[0], 2)
+
+    def test_its_shell_runs_the_rest(self):
+        for given in ({"op": "run", "command": "git status"}, {"op": "run", "command": ["git", "commit", "-m", "git push later"]},
+                      {"op": "run", "command": '["git", "commit", "-m", "git push later"]'}, {"op": "run", "command": "[ -f a.txt ]"},
+                      {"op": "which", "command": "git"}, {"op": "which", "command": "git push"}):
+            self.assertEqual(self.cua("shell", **given)[0], 0, given)
+
+    def test_its_web_client_only_reads_github(self):
+        api = "https://api.github.com/repos/x/y/issues"
+        for op in ("post", "put", "POST"):
+            code, err = self.cua("http", op=op, url=api, body="{}")
+            self.assertEqual(code, 2, op)
+            self.assertIn("effect runner", err)
+        self.assertEqual(self.cua("http", op="get", url=api)[0], 0)
+        self.assertEqual(self.cua("http", op="post", url="http://127.0.0.1:8000/runs", body="{}")[0], 0)
+
+    def test_what_it_cannot_read_of_them_is_refused(self):
+        for tool, given in (("shell", {}), ("shell", {"op": "run"}), ("shell", {"op": "run", "command": 5}),
+                            ("shell", {"op": "run", "command": ["git", 5]}), ("shell", {"op": "run", "command": '["git", 5]'}), ("shell", {"command": "ls"}),
+                            ("http", {}), ("http", {"op": "post"}), ("http", {"op": 5, "url": "x"}), ("http", {"op": "post", "url": 5})):
+            self.assertEqual(self.cua(tool, **given)[0], 2, (tool, given))
+
+    def test_the_same_tools_of_a_server_with_another_name(self):
+        event = {"tool_name": "mcp__other__shell", "tool_input": {"op": "run", "command": "git push"}}
+        self.assertEqual(self.run_hook(event)[0], 2)
+
+    def test_its_other_tools_pass(self):
+        for tool in ("screenshot", "browser", "click", "shell_y"):
+            self.assertEqual(self.cua(tool, op="run", command="git push")[0], 0, tool)
 
 
 if __name__ == "__main__":
