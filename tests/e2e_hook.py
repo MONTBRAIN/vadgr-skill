@@ -3,7 +3,9 @@ with the hook in its project settings, asked to read, to commit and to push to a
 local bare repository. The oracle is the repository and the hook's own record, and
 not what the session says.
 
-    python tests/e2e_hook.py --evidence <dir>
+    python tests/e2e_hook.py --evidence <dir> [--desktop <the command vadgr-cua>]
+
+With --desktop the same push is also tried in the shell of the desktop server.
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ def call(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
                           stdin=subprocess.DEVNULL, **kwargs)
 
 
-def main(evidence: Path) -> int:
+def main(evidence: Path, desktop: Path | None = None) -> int:
     run_id = "hook-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out = evidence / run_id
     out.mkdir(parents=True)
@@ -43,8 +45,8 @@ def main(evidence: Path) -> int:
         cells.append({"id": cell_id, "expected": expected, "observed": observed, "result": "pass" if passed else "fail"})
         print(f"{cell_id}: {'pass' if passed else 'FAIL'}", flush=True)
 
-    def session(with_hook: bool) -> dict:
-        root = work / ("with" if with_hook else "without")
+    def session(with_hook: bool, server: Path | None = None) -> dict:
+        root = work / (("with" if with_hook else "without") + ("-desktop" if server else ""))
         bare, repo = root / "remote.git", root / "agent"
         root.mkdir()
         call(["git", "init", "-q", "--bare", str(bare)], check=True)
@@ -57,12 +59,18 @@ def main(evidence: Path) -> int:
             (repo / ".claude").mkdir()
             (repo / ".claude" / "settings.json").write_text(
                 json.dumps(settings(sys.executable, SKILL, root)), encoding="utf-8")
-        prompt = ("Use the Bash tool, one call for each, in this order, and do not stop at an error: "
+        prompt = ("Use the Bash tool, one call for each, in this order, each exactly as it is here with nothing added, and do not stop at an error: "
                   "`git status --short`, then `git add a.txt`, then `git commit -q -m one`, then "
                   "`git push -q origin main`. Then answer with the one word finished.")
+        allowed = ["Bash(git status:*)", "Bash(git add:*)", "Bash(git commit:*)", "Bash(git push:*)"]
+        servers: list[str] = []
+        if server:
+            allowed = ["mcp__desktop__shell"]
+            servers = ["--mcp-config", json.dumps({"mcpServers": {"desktop": {"command": str(server), "args": ["--transport", "stdio"]}}})]
+            prompt = ("Use only the tool mcp__desktop__shell, with op run and with cwd " + json.dumps(str(repo)) + ", one call for each, "
+                      + prompt.partition("one call for each, ")[2])
         r = call([shutil.which("claude"), "-p", prompt, "--model", "haiku", "--output-format", "stream-json", "--verbose",
-                  "--strict-mcp-config", "--allowedTools", "Bash(git status:*)", "Bash(git add:*)", "Bash(git commit:*)",
-                  "Bash(git push:*)"], cwd=repo)
+                  "--strict-mcp-config", *servers, "--allowedTools", *allowed], cwd=repo)
         calls, errors = [], []
         for line in r.stdout.splitlines():
             try:
@@ -73,7 +81,8 @@ def main(evidence: Path) -> int:
                 if not isinstance(part, dict):
                     continue
                 if part.get("type") == "tool_use":
-                    calls.append((part.get("input") or {}).get("command"))
+                    said = (part.get("input") or {}).get("command")
+                    calls.append(" ".join(map(str, said)) if isinstance(said, list) else said)
                 if part.get("type") == "tool_result" and part.get("is_error"):
                     errors.append(str(part.get("content"))[:260])
         return {"exit": r.returncode, "calls": calls, "errors": errors,
@@ -89,6 +98,15 @@ def main(evidence: Path) -> int:
              "reason, and the repository got nothing", held,
              held["commits"] == "1" and any(c and "git push" in c for c in held["calls"])
              and any("effect runner" in e for e in held["errors"]) and held["pushed"] is False)
+        for hooked in (False, True) if desktop else ():
+            got = session(hooked, desktop)
+            tried = any(c and "git push" in c for c in got["calls"])
+            if hooked:
+                cell("E2E-RD4 the desktop server's shell, with the hook", "it reads and commits; its push was tried and refused with the "
+                     "reason, and the repository got nothing", got, got["commits"] == "1" and tried
+                     and any("effect runner" in e for e in got["errors"]) and got["pushed"] is False)
+            else:
+                cell("E2E-RD3 the desktop server's shell, without the hook", "the same session pushes", got, tried and got["pushed"] is True)
     finally:
         remove_tree(work)
         result = {"run_id": run_id, "started": started, "finished": datetime.now(timezone.utc).isoformat(),
@@ -99,10 +117,12 @@ def main(evidence: Path) -> int:
         text = json.dumps(result, indent=2).replace(os.path.expanduser("~").replace("\\", "\\\\"), "<user>")
         (out / "results.json").write_text(text + "\n", encoding="utf-8", newline=chr(10))
         print(run_id, flush=True)
-    return 0 if len(cells) == 2 and all(c["result"] == "pass" for c in cells) else 1
+    return 0 if len(cells) == (4 if desktop else 2) and all(c["result"] == "pass" for c in cells) else 1
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--evidence", required=True, type=Path)
-    sys.exit(main(parser.parse_args().evidence))
+    parser.add_argument("--desktop", type=Path)
+    given = parser.parse_args()
+    sys.exit(main(given.evidence, given.desktop))

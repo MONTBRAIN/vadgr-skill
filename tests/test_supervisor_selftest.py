@@ -134,6 +134,15 @@ class SelfTestTests(SelfTestCase):
         (self.home / "agent" / ".claude" / "settings.json").unlink()
         self.fails("cannot be read")
 
+    def test_a_hook_that_does_not_judge_the_desktop_server(self):
+        path = self.skill / "effects" / "hook.py"
+        text = path.read_text(encoding="utf-8")
+        for line, other in (("server = _SERVER.fullmatch(tool)", "server = None"),
+                            ('return refusal(command) or refusal(command, "PowerShell")', 'return "no"')):
+            self.assertEqual(text.count(line), 1)
+            path.write_text(text.replace(line, other), encoding="utf-8")
+            self.fails("mcp__vadgr-computer-use__shell")
+
     def test_the_machine_lock(self):
         held = MachineLock(self.home, Holder(HOST, "s", "E2E-1", "t", 1))
         self.assertIsNone(self.made().lock())

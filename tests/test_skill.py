@@ -160,6 +160,15 @@ class ItemFileTests(unittest.TestCase):
     def test_an_item_that_waits_for_another_host_is_not_blocked(self):
         self.assertIn("never `blocked` to wait for another host", " ".join(self.text.split()))
 
+    def test_a_step_on_the_screen_is_not_the_owners(self):
+        self.assertIn("\n## A step on the screen\n", self.text)
+        text = " ".join(self.text.split())
+        for words in ("is not the owner's", "`vadgr-computer-use`", "The owner is left with a payment, a thing to connect",
+                      "Never pay, buy or accept terms or a licence", "Never look at a page while it shows a key, a token or a password",
+                      "prove that the window in front is the one you mean", "never by a click on the page",
+                      "`account`, a payment or an account that needs the owner's identity", "with a name for the step as its `--cell`"):
+            self.assertIn(words, text)
+
     def test_it_does_not_say_that_the_verifying_job_is_still_to_be_built(self):
         self.assertNotIn("until it is built", " ".join(self.text.split()))
 
