@@ -8,6 +8,7 @@ import http.client
 import json
 import os
 import re
+import tempfile
 import time
 import urllib.request
 from dataclasses import dataclass, field
@@ -48,6 +49,10 @@ class Tool:
     install: dict[str, Install]
     pattern: str = r"\d+(?:\.\d+)+"
     fault: str = "does not run"  # what it means that the check ends with another code
+    # What the answer must name, by platform. It is asked for in an empty folder, because the folder that
+    # setup starts in can have an answer of its own.
+    names: dict[str, str] = field(default_factory=dict)
+    other: str = ""             # what it means that it names something else
     platforms: tuple[str, ...] = field(init=False)
 
     def __post_init__(self):
@@ -142,8 +147,23 @@ def _flutter(platform: str) -> Install:
                    stale=tuple(f"{_FLUTTER}/.git/{name}" for name in (
                        "index.lock", "shallow.lock", "HEAD.lock", "config.lock", "packed-refs.lock",
                        "refs/tags/3.44.0.lock")))
-# What the cua suite needs on Linux, as its test workflow installs it.
-_DESKTOP = ("xvfb", "xdotool", "scrot", "python3-gi", "gir1.2-atspi-2.0")
+# What a session works a screen with, in a folder of the host's own, so no work on that product changes
+# the tools that do it. Each file of it, and of what it needs, is pinned by its digest in desktop.txt.
+_CUA_FILES = str(Path(__file__).with_name("desktop.txt"))
+_CUA_HOME, _CUA_NAME = "{home}/tools/desktop", "vadgr-computer-use"
+_CUA = {"windows": f"{_CUA_HOME}/Scripts/vadgr-cua.exe", **{p: f"{_CUA_HOME}/bin/vadgr-cua" for p in ("linux", "macos")}}
+_CUA_PYTHON = {"windows": ("python", f"{_CUA_HOME}/Scripts/python.exe"), "linux": ("python3", f"{_CUA_HOME}/bin/python"),
+               "macos": ("/opt/homebrew/bin/python3.12", f"{_CUA_HOME}/bin/python")}
+
+
+def _cua(platform: str) -> Install:
+    base, own = _CUA_PYTHON[platform]
+    return Install([[base, "-m", "venv", "--clear", _CUA_HOME],
+                    [own, "-m", "pip", "install", "-q", "--require-hashes", "--only-binary", ":all:", "-r", _CUA_FILES]])
+
+
+# What the cua suite needs on Linux, as its test workflow installs it, and what the released tools need there.
+_DESKTOP = ("xvfb", "xdotool", "scrot", "python3-gi", "gir1.2-atspi-2.0", "at-spi2-core", "wl-clipboard")
 _VSWHERE = r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
 
 # Without the workload the installer ends well and brings no compiler.
@@ -193,6 +213,10 @@ TOOLS: tuple[Tool, ...] = (
     Tool("xcode", 5, "any", {"macos": ["xcodebuild", "-version"]},
          {"macos": _hand(["xcodebuild", "-license", "accept"])}),
     Tool("fuse", 5, "any", {"linux": ["fusermount3", "--version"]}, {"linux": _apt("fuse3", "libfuse2t64")}),
+    Tool("desktop server", 5, "==0.7.8", {p: [_CUA[p], "--version"] for p in NATIVE}, {p: _cua(p) for p in NATIVE}),
+    Tool("desktop server of the sessions", 5, "any", _same(NATIVE, "claude", "mcp", "get", _CUA_NAME),
+         {p: Install([["claude", "mcp", "add", "--scope", "user", _CUA_NAME, "--", _CUA[p], "--transport", "stdio"]]) for p in NATIVE},
+         fault="is not added", names=_CUA, other=f"is another copy: run `claude mcp remove {_CUA_NAME} -s user`, and setup again"),
     # command line only: what the install script needs
     Tool("curl", 5, "any", {"wsl": ["curl", "--version"]}, {"wsl": _apt("curl", "ca-certificates")}),
     Tool("tar", 5, "any", {"wsl": ["tar", "--version"]}, {"wsl": _apt("tar")}),
@@ -230,12 +254,14 @@ def _numbers(text: str) -> tuple[int, ...]:
     return tuple(int(n) for n in text.split("."))
 
 
-def _satisfies(tool: Tool, call: Call) -> str:
+def _satisfies(tool: Tool, call: Call, named: str = "") -> str:
     """The reason the tool does not do, or nothing."""
     if call.code is None:
         return "is not installed"
     if call.code != 0:
         return tool.fault
+    if named not in call.out:
+        return tool.other
     if tool.version == "any":
         return "" if call.out.strip() else "gives no version"
     wanted = _numbers(tool.version[2:])
@@ -272,8 +298,19 @@ def missing(run: Run, platform: str, step: int, home: Path | None = None, *, sti
     for tool in TOOLS:
         if tool.step != step or not applies(tool, platform):
             continue
-        why = _satisfies(tool, _flutter_kept(home) if still and tool.name == "flutter"
-                         else run(_fill(tool.check[platform], home), _CHECK_TIMEOUT_S))
+        command = _fill(tool.check[platform], home)
+        if still and tool.name == "flutter":
+            call = _flutter_kept(home)
+        elif tool.names:
+            try:
+                with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as empty:
+                    call = run(command, _CHECK_TIMEOUT_S, cwd=empty)
+            except OSError:
+                call = None
+        else:
+            call = run(command, _CHECK_TIMEOUT_S)
+        why = ("cannot be asked for: there is no empty folder" if call is None
+               else _satisfies(tool, call, *_fill([tool.names.get(platform, "")], home)))
         if why:
             install = tool.install[platform]
             commands = [_fill(c, home) for c in install.commands]

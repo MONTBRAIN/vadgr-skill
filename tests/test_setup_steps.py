@@ -58,12 +58,15 @@ class FullMachine:
             return Call(0, "", "")
         if args[0] in ("powershell.exe", "pmset", "defaults", "fdesetup"):
             return Awake(**self.is_set)(args, timeout_s)
+        home = self.case.home.as_posix()
+        if args[:3] in (["claude", "mcp", "get"], ["claude", "mcp", "add"]):
+            said = self.machine([part.replace(home, "{home}") for part in args], timeout_s)
+            return Call(said.code, said.out.replace("{home}", home), said.why)
         # What the owner's credentials check reads: git's credential helpers and a Mac's keychain.
         if args[0] in ("gh", "claude", "cmdkey", "security") or args[:2] == ["git", "config"]:
             if args in self.checks:
                 return self.machine(args, timeout_s)
             return self.github(args, timeout_s)
-        home = self.case.home.as_posix()
         return self.machine([part.replace(home, "{home}") for part in args], timeout_s)
 
 
