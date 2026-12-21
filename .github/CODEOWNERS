@@ -1,0 +1,15 @@
+# Set one of this repository: only the owner changes these files.
+# Each line names the owner alone. The paths are the set one workflows and code of the constants
+# on the control branch, the files those workflows run, supervisor/oracle_reading.py, which leaves
+# oracle/ (oracle design), and the three code owners places.
+
+/.github/CODEOWNERS                  @santiagomd11
+/CODEOWNERS                          @santiagomd11
+/docs/CODEOWNERS                     @santiagomd11
+/.github/workflows/secret-scan.yml   @santiagomd11
+/verify/                             @santiagomd11
+/oracle/                             @santiagomd11
+/supervisor/oracle_reading.py        @santiagomd11
+/scripts/scan.py                     @santiagomd11
+/scripts/check_no_ai_attribution.py  @santiagomd11
+/scripts/secret_patterns.py          @santiagomd11
